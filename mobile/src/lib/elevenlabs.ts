@@ -10,6 +10,7 @@ import { onPhone, speakNative, stopNative } from './phone';
 import { UltronAutomation } from '../plugins/automation';
 import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
 import { humanizeSpeech, stripSpeechTags } from './tts/speechHumanizer';
+import { attachElementAnalyser, startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
@@ -213,6 +214,7 @@ let playbackSeq = 0;
 
 export function stopAgentSpeech(): void {
   playbackSeq += 1;
+  stopSpeechLevel();
   if (activeAudio) {
     activeAudio.onended = null;
     activeAudio.onerror = null;
@@ -307,11 +309,16 @@ export async function speakAsAgent(
         activeUrl = url;
         const el = new Audio(url);
         activeAudio = el;
-        await new Promise<void>((resolve, reject) => {
-          el.onended = () => resolve();
-          el.onerror = () => reject(new Error('Audio playback failed'));
-          void el.play().catch(reject);
-        });
+        const stopLevel = attachElementAnalyser(el, norm, nativeSafe);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            el.onended = () => resolve();
+            el.onerror = () => reject(new Error('Audio playback failed'));
+            void el.play().catch(reject);
+          });
+        } finally {
+          stopLevel();
+        }
         return { engine: 'elevenlabs' };
       } catch (e) {
         if (mine !== playbackSeq) return { engine: 'elevenlabs' };
@@ -328,21 +335,31 @@ export async function speakAsAgent(
     }
 
     if (onPhone()) {
-      await speakNative(nativeSafe, /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang, {
-        pitch: voice.fallbackPitch ?? 1.0,
-        rate: voice.fallbackRate ?? voice.speed,
-      }).catch(() => undefined);
+      const stopCadence = startSimulatedCadence(norm, nativeSafe);
+      try {
+        await speakNative(nativeSafe, /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang, {
+          pitch: voice.fallbackPitch ?? 1.0,
+          rate: voice.fallbackRate ?? voice.speed,
+        }).catch(() => undefined);
+      } finally {
+        stopCadence();
+      }
       return { engine: 'native', fallbackReason };
     }
     if (typeof speechSynthesis !== 'undefined') {
-      await new Promise<void>((resolve) => {
-        const u = new SpeechSynthesisUtterance(nativeSafe);
-        u.lang = /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang;
-        u.rate = voice.fallbackRate ?? voice.speed;
-        u.pitch = voice.fallbackPitch ?? 1.0;
-        u.onend = u.onerror = () => resolve();
-        speechSynthesis.speak(u);
-      });
+      const stopCadence = startSimulatedCadence(norm, nativeSafe);
+      try {
+        await new Promise<void>((resolve) => {
+          const u = new SpeechSynthesisUtterance(nativeSafe);
+          u.lang = /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang;
+          u.rate = voice.fallbackRate ?? voice.speed;
+          u.pitch = voice.fallbackPitch ?? 1.0;
+          u.onend = u.onerror = () => resolve();
+          speechSynthesis.speak(u);
+        });
+      } finally {
+        stopCadence();
+      }
     }
     return { engine: 'web', fallbackReason };
   } finally {

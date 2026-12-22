@@ -248,7 +248,7 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     voiceStyle: 'Soft, caring, expressive female voice',
     role: 'Warm & Romantic Companion — affectionate, polite Hindi/Hinglish companion with full access to all phone tools.',
     roleHi: 'Warm & Romantic Companion — pyaar bhare, soft aur polite andaaz me baat kare aur har tool chalaye.',
-    accent: '#ff64b4',
+    accent: '#ff5c9c',
     aliases: ['dilruba', 'दिलरुबा', 'dilrooba'],
     switchGreeting: 'Dilruba online hai, Boss. Boliye, kya karoon?',
     tools: [...SHARED_TOOLS],

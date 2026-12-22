@@ -39,6 +39,7 @@ import {
 } from '../lib/agents/workspaceStore';
 import { onPhone } from '../lib/phone';
 import { UltronAutomation } from '../plugins/automation';
+import { DilrubaAvatar } from './DilrubaAvatar';
 import { Section, msg } from './superagent/ui';
 
 function pad2(n: number) {
@@ -321,9 +322,18 @@ export function WarRoomMeetView({
                 style={{ '--tacc': a.accent } as React.CSSProperties}
               >
                 <div className="wr-tile-top">
-                  <div className="wr-ava" style={{ background: a.accent }}>
-                    {a.name.slice(0, 1).toUpperCase()}
-                  </div>
+                  {a.id === 'dilruba' ? (
+                    <DilrubaAvatar
+                      variant="tile"
+                      phase={speaking ? 'speaking' : 'idle'}
+                      accent="#ff5c9c"
+                      accent2="#ff80b5"
+                    />
+                  ) : (
+                    <div className="wr-ava" style={{ background: a.accent }}>
+                      {a.name.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="wr-name">{a.name}</div>
                     <div className="wr-sub">{speaking ? 'Speaking…' : a.voiceStyle.split(' ')[0]}</div>

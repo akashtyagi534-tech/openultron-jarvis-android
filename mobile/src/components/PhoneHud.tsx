@@ -32,6 +32,7 @@ import { subscribePipeline, type PipelineEvent } from '../lib/agents/pipeline';
 import { ACTIVE_AGENT_EVENT, getActiveAgentId, getAgent, type AgentDef } from '../lib/agents/registry';
 import { getAutonomousState, stopAutonomousGoal, subscribeAutonomous, type AutonomousState } from '../lib/agents/autonomousRunner';
 import { BlueprintHelmet } from './BlueprintHelmet';
+import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
 
@@ -202,18 +203,20 @@ export function PhoneHud(p: {
     (document.activeElement as HTMLElement | null)?.blur();
   };
 
-  const activeAccent = activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
-  const activeAccent2 = theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#ff9a2e' : theme.accent2;
+  const isDilruba = activeAgent.id === 'dilruba';
+  const activeAccent = isDilruba ? '#ff5c9c' : activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
+  const activeAccent2 = isDilruba ? '#ff80b5' : theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#ff9a2e' : theme.accent2;
+  const stateLabel = isDilruba && phase === 'thinking' ? 'Dilruba soch rahi hai...' : state;
 
   return (
     <div
-      className={`ph ph-theme-${theme.id} ${p.vision ? 'ph-seeing' : ''}`}
+      className={`ph ph-theme-${theme.id} ${isDilruba ? 'ph-dilruba' : ''} ${p.vision ? 'ph-seeing' : ''}`}
       style={
         {
           '--acc': activeAccent,
           '--acc2': activeAccent2,
-          '--bg': theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#02070c' : theme.bg,
-          '--bg2': theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#05131c' : theme.bg2,
+          '--bg': isDilruba ? '#0c030a' : theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#02070c' : theme.bg,
+          '--bg2': isDilruba ? '#1b0716' : theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#05131c' : theme.bg2,
         } as React.CSSProperties
       }
     >
@@ -339,13 +342,15 @@ export function PhoneHud(p: {
         </div>
       )}
 
-      {/* Centerpiece: ERA-Style Reactive Core Orb, Blueprint Helmet, or Humanoid */}
+      {/* Centerpiece: Dilruba Hologram (when active), Blueprint Helmet, ERA Core Orb, or Humanoid */}
       <button
-        className={`ph-core ph-look-${p.look}`}
+        className={`ph-core ph-look-${p.look} ${isDilruba ? 'ph-core-dilruba' : ''}`}
         onClick={p.onCore}
         aria-label={phase === 'idle' ? 'Start talking' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}
       >
-        {p.look === 'blueprint' ? (
+        {isDilruba ? (
+          <DilrubaAvatar phase={phase} variant="core" accent={activeAccent} accent2={activeAccent2} />
+        ) : p.look === 'blueprint' ? (
           <BlueprintHelmet phase={phase} accent={activeAccent} accent2={activeAccent2} />
         ) : p.look === 'orb' ? (
           <EraCoreOrb phase={phase} accent={activeAccent} accent2={activeAccent2} label={activeAgent.shortName} />
@@ -368,7 +373,7 @@ export function PhoneHud(p: {
         ) : (
           head && (
             <div className="ph-say">
-              <p className="ph-state">{state}</p>
+              <p className="ph-state">{stateLabel}</p>
               <p className="ph-head">{head}</p>
             </div>
           )
@@ -507,21 +512,27 @@ const CSS = `
   background:#02070c;font-family:"Geist Variable",Roboto,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 .jv-phone .jv-grid{display:none}
 .ph{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;
-  background:#02070c;color:var(--text);
+  background:var(--bg,#02070c);color:var(--text);
+  transition:background-color .6s ease,color .45s ease;
   padding:max(env(safe-area-inset-top),20px) 0 max(env(safe-area-inset-bottom),10px);overflow:hidden}
-.ph-bp-grid{position:absolute!important;inset:0;z-index:-2;pointer-events:none;
+.ph-bp-grid{position:absolute!important;inset:0;z-index:-2;pointer-events:none;transition:opacity .5s ease;
   background-image:
     linear-gradient(to right,color-mix(in srgb,var(--acc) 7%,transparent) 1px,transparent 1px),
     linear-gradient(to bottom,color-mix(in srgb,var(--acc) 7%,transparent) 1px,transparent 1px),
     linear-gradient(to right,color-mix(in srgb,var(--acc) 14%,transparent) 1px,transparent 1px),
     linear-gradient(to bottom,color-mix(in srgb,var(--acc) 14%,transparent) 1px,transparent 1px);
   background-size:18px 18px,18px 18px,90px 90px,90px 90px}
-.ph-bp-glow{position:absolute!important;inset:0;z-index:-1;pointer-events:none;
+.ph-bp-glow{position:absolute!important;inset:0;z-index:-1;pointer-events:none;transition:background .6s ease,opacity .5s ease;
   background:radial-gradient(65% 42% at 50% 42%,color-mix(in srgb,var(--acc) 15%,transparent),transparent 70%)}
+.ph-dilruba .ph-bp-grid{opacity:.42}
+.ph-dilruba .ph-bp-glow{background:radial-gradient(72% 48% at 50% 41%,rgba(255,92,156,.28),rgba(255,128,181,.09) 46%,transparent 76%)}
+.ph-dilruba .ph-look-humanoid{opacity:1}
+.ph-dilruba .ph-sheet{background:#12040e}
+.ph-core-dilruba .dlr-core{width:min(82vw,296px,38dvh);max-width:100%;max-height:100%;aspect-ratio:1}
 .ph>*{position:relative}
 .ph-top{display:flex;align-items:center;gap:6px;padding:4px 10px 4px 16px}
 .ph-id{flex:1;min-width:0}
-.ph-id b{display:block;font-weight:700;font-size:16px;letter-spacing:.26em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 55%,transparent)}
+.ph-id b{display:block;font-weight:700;font-size:16px;letter-spacing:.26em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 55%,transparent);transition:color .5s ease,text-shadow .5s ease}
 .ph-link{display:inline-flex;align-items:center;gap:5px;font-size:10px;letter-spacing:.14em;color:#ff8f8f;margin-top:2px}
 .ph-link i{width:6px;height:6px;border-radius:50%;background:#ff5d5d;box-shadow:0 0 6px #ff5d5d}
 .ph-link.on{color:#69ffa8}

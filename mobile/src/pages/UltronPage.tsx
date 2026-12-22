@@ -2020,7 +2020,11 @@ export function UltronPage() {
   }, [say]);
 
   const theme = getTheme(jp.theme);
-  const accent = activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
+  const isDilruba = activeAgent.id === 'dilruba';
+  const accent = isDilruba ? '#ff5c9c' : activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
+  const accent2 = isDilruba ? '#ff80b5' : theme.accent2;
+  const bg = isDilruba ? '#0c030a' : theme.bg;
+  const bg2 = isDilruba ? '#1b0716' : theme.bg2;
   const aname = jp.assistantName;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
@@ -2031,20 +2035,20 @@ export function UltronPage() {
         : settings.wakeWord
           ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
           : 'Listening',
-    thinking: 'Processing',
+    thinking: isDilruba ? 'Dilruba soch rahi hai...' : 'Processing',
     speaking: 'Speaking',
   }[phase];
 
   return (
     <div
-      className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${look} jv-theme-${theme.id} jv-fx-${theme.effect} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
+      className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${look} jv-theme-${theme.id} jv-fx-${theme.effect} ${isDilruba ? 'jv-dilruba' : ''} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
       data-theme={theme.id}
       style={
         {
           '--acc': accent,
-          '--acc2': theme.accent2,
-          '--bg': theme.bg,
-          '--bg2': theme.bg2,
+          '--acc2': accent2,
+          '--bg': bg,
+          '--bg2': bg2,
         } as React.CSSProperties
       }
     >
@@ -2073,7 +2077,7 @@ export function UltronPage() {
             ))}
         </div>
       )}
-      {look === 'humanoid' && (
+      {look === 'humanoid' && !isDilruba && (
         <div className="jv-humanoid" style={covered ? { display: 'none' } : undefined} aria-hidden>
           <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Ultron humanoid" tabIndex={-1}
             // its own opaque origin: code it loads from the CDN can never call Ultron's API
