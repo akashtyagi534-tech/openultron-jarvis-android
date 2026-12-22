@@ -724,7 +724,7 @@ public class UltronAutomationPlugin extends Plugin {
                 || low.equals("message") || low.equals("msg");
     }
 
-    private boolean openChatByName(UltronAccessibilityService svc, String name) throws InterruptedException {
+    private boolean openChatByName(UltronAccessibilityService svc, String name) throws Exception {
         if (name.isEmpty()) return true; // already in a chat
         if (isStrayWord(name)) throw new Exception("Sahi contact naam batao (e.g. Ayush).");
         if (svc.tapText("Search") || svc.tapText("खोजें") || svc.tapDescription("search")) sleep(700);
