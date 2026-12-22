@@ -357,6 +357,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         }
         stopped = false;
         running = true;
+        KeepAliveWatchdog.setDesiredServices(true, FloatingOrbService.isRunning());
         // Single-instance guard: avoid tearing down and restarting SpeechRecognizer on redundant start intents.
         if (wasRunning && prevMode.equals(listenMode) && (recognizing || gateActive || MODE_SHAKE.equals(listenMode))) {
             updateNotification();

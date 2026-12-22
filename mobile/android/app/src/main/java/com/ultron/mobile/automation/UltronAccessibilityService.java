@@ -228,10 +228,28 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     public boolean typeText(String text) {
         AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
-        if (edit == null) return false;
+        if (edit == null) {
+            // If Accessibility focus missed, try the optional custom IME InputConnection.
+            JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+            if (ime != null && ime.hasInputConnection()) {
+                JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
+                return r == JarvisKeyboardIME.InputResult.VERIFIED
+                        || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED;
+            }
+            return false;
+        }
+        if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+        JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+        if (ime != null && ime.hasInputConnection()) {
+            JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
+            if (r == JarvisKeyboardIME.InputResult.VERIFIED
+                    || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
+                return true;
+            }
+        }
         // Fallback for fields that refuse ACTION_SET_TEXT: focus, paste, then
         // clear the clipboard so private message text does not linger.
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
@@ -250,6 +268,7 @@ public class UltronAccessibilityService extends AccessibilityService {
     public boolean pasteAndClear(String text) {
         AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
         if (edit == null) return false;
+        if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return typeText(text);
@@ -304,7 +323,16 @@ public class UltronAccessibilityService extends AccessibilityService {
      */
     public boolean clearAndTypeText(String text) {
         AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
-        if (edit == null) return false;
+        if (edit == null) {
+            JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+            if (ime != null && ime.hasInputConnection()) {
+                JarvisKeyboardIME.InputResult r = ime.inputText(text, true, false);
+                return r == JarvisKeyboardIME.InputResult.VERIFIED
+                        || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED;
+            }
+            return false;
+        }
+        if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
         Bundle clearArgs = new Bundle();
         clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
         edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);
@@ -312,6 +340,14 @@ public class UltronAccessibilityService extends AccessibilityService {
         Bundle setArgs = new Bundle();
         setArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) return true;
+        JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+        if (ime != null && ime.hasInputConnection()) {
+            JarvisKeyboardIME.InputResult r = ime.inputText(text, true, false);
+            if (r == JarvisKeyboardIME.InputResult.VERIFIED
+                    || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
+                return true;
+            }
+        }
         return pasteAndClear(text);
     }
 
@@ -475,11 +511,20 @@ public class UltronAccessibilityService extends AccessibilityService {
             box = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
         }
         if (box == null) return false;
+        if (PortalSafetyGuard.isSensitiveNode(box)) return false;
         box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         box.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         if (box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+        JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+        if (ime != null && ime.hasInputConnection()) {
+            JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
+            if (r == JarvisKeyboardIME.InputResult.VERIFIED
+                    || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
+                return true;
+            }
+        }
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return false;
         cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));

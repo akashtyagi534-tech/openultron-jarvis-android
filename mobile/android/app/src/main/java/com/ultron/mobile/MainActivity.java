@@ -14,6 +14,7 @@ import com.getcapacitor.BridgeActivity;
 import com.ultron.mobile.automation.BrainMemoryPlugin;
 import com.ultron.mobile.automation.RoutinePlugin;
 import com.ultron.mobile.automation.UltronAutomationPlugin;
+import com.ultron.mobile.automation.UltronPortalPlugin;
 import com.ultron.mobile.automation.UltronScreenPlugin;
 
 public class MainActivity extends BridgeActivity {
@@ -29,6 +30,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UltronScreenPlugin.class);
         registerPlugin(BrainMemoryPlugin.class);
         registerPlugin(RoutinePlugin.class);
+        registerPlugin(UltronPortalPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 

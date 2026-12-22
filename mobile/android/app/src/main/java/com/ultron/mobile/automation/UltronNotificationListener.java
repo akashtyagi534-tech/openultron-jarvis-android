@@ -54,6 +54,7 @@ public class UltronNotificationListener extends NotificationListenerService {
             RECENT.addFirst(o);
             while (RECENT.size() > MAX) RECENT.removeLast();
         }
+        NotificationDebounceQueue.enqueue(o);
         Runnable h = hook;
         if (h != null) h.run();
     }

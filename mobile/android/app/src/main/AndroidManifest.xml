@@ -83,6 +83,20 @@
                 android:value="floating voice assistant orb" />
         </service>
 
+        <!-- Module A (optional): Custom Keyboard IME for reliable focused-field typing. -->
+        <service
+            android:name=".automation.JarvisKeyboardIME"
+            android:exported="true"
+            android:label="@string/jarvis_keyboard_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/jarvis_ime_method" />
+        </service>
+
         <!-- Daily scheduled voice routines: AlarmManager + reboot recovery. -->
         <receiver
             android:name=".automation.RoutineAlarmReceiver"

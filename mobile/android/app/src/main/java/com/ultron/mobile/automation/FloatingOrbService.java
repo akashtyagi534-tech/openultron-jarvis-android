@@ -52,6 +52,10 @@ public class FloatingOrbService extends Service {
     static final int NOTIFICATION_ID = 75;
     static volatile boolean running;
 
+    public static boolean isRunning() {
+        return running;
+    }
+
     private static volatile FloatingOrbService instance;
     private static volatile String hudTitle = "";
     private static volatile String hudLine = "";
@@ -113,6 +117,7 @@ public class FloatingOrbService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = true;
+        KeepAliveWatchdog.setDesiredServices(JarvisVoiceService.isRunning(), true);
         if (!Settings.canDrawOverlays(this)) {
             stopSelf();
             return START_NOT_STICKY;

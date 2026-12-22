@@ -31,6 +31,7 @@ import { APP_VERSION, APP_VERSION_CODE } from '../lib/version';
 import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabilities';
 import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
+import { PortalDeviceControlCard } from './PortalDeviceControlCard';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -46,6 +47,7 @@ export function MobileExtras() {
       <style>{CSS}</style>
       <OnboardingChecklist />
       <SecurityAndSyncSettings />
+      <PortalDeviceControlCard />
       <LanguageField />
       <UpdatePanel />
       <CapabilityPanel />

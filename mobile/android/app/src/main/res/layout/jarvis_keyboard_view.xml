@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#06121A"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="14dp"
+    android:paddingTop="10dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="10dp">
+
+    <TextView
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:letterSpacing="0.08"
+        android:text="J.A.R.V.I.S. IME · SENTINEL ON"
+        android:textColor="#22E6FF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/jarvis_switch_keyboard_btn"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:background="#123042"
+        android:minHeight="0dp"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp"
+        android:text="Switch Keyboard"
+        android:textAllCaps="false"
+        android:textColor="#E9FBFF"
+        android:textSize="11sp" />
+
+</LinearLayout>
