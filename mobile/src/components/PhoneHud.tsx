@@ -1,7 +1,7 @@
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, Camera, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Square, X } from 'lucide-react';
+import { ArrowUp, Camera, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Sparkles, Square, X } from 'lucide-react';
 
 /**
  * The phone's face: one living core, one line of large text, one glass dock in thumb
@@ -10,7 +10,7 @@ import { ArrowUp, Camera, MessageSquareText, Mic, Orbit, PersonStanding, Setting
  */
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string };
-export type Sheet = 'chat' | 'studio' | 'activity' | 'pc';
+export type Sheet = 'chat' | 'jarvis' | 'studio' | 'activity' | 'pc';
 
 const IDEAS = ['Plan my day', 'What’s in the news today?', 'Explain something new to me'];
 
@@ -44,6 +44,7 @@ export function PhoneHud(p: {
   activity: ReactNode;
   pc: ReactNode;
   studio: ReactNode;
+  jarvis: ReactNode;
   sheet: Sheet | null;
   onSheet: (s: Sheet | null) => void;
   onLook: () => void;
@@ -98,6 +99,9 @@ export function PhoneHud(p: {
         <button className="ph-ico" onClick={() => p.onSheet('chat')} aria-label="Chat and activity">
           <MessageSquareText size={22} />
         </button>
+        <button className={`ph-ico ${p.sheet === 'jarvis' ? 'on' : ''}`} onClick={() => p.onSheet('jarvis')} aria-label="Jarvis super-agent">
+          <Sparkles size={22} />
+        </button>
         <button className="ph-ico" onClick={p.onSettings} aria-label="Settings">
           <Settings2 size={22} />
         </button>
@@ -143,12 +147,12 @@ export function PhoneHud(p: {
 
       {p.sheet && (
         <div className="ph-scrim" onClick={() => p.onSheet(null)}>
-          <section className="ph-sheet" role="dialog" aria-label="Chat and activity" onClick={(e) => e.stopPropagation()}>
+          <section className={`ph-sheet ${p.sheet === 'jarvis' ? 'ph-sheet-tall' : ''}`} role="dialog" aria-label="Chat and activity" onClick={(e) => e.stopPropagation()}>
             <header>
               <div className="ph-tabs" role="tablist">
-                {(['chat', 'studio', 'activity', 'pc'] as const).map((t) => (
+                {(['chat', 'jarvis', 'studio', 'activity', 'pc'] as const).map((t) => (
                   <button key={t} role="tab" aria-selected={p.sheet === t} onClick={() => p.onSheet(t)}>
-                    {{ chat: 'Chat', studio: 'Studio', activity: 'Activity', pc: 'My PC' }[t]}
+                    {{ chat: 'Chat', jarvis: 'Jarvis', studio: 'Studio', activity: 'Activity', pc: 'My PC' }[t]}
                   </button>
                 ))}
               </div>
@@ -161,6 +165,7 @@ export function PhoneHud(p: {
                 ) : (
                   <p className="ph-empty">Your chats with Ultron show up here.</p>
                 ))}
+              {p.sheet === 'jarvis' && p.jarvis}
               {p.sheet === 'studio' && p.studio}
               {p.sheet === 'activity' && p.activity}
               {p.sheet === 'pc' && p.pc}
@@ -237,9 +242,12 @@ const CSS = `
 .ph-scrim{position:absolute!important;inset:0;z-index:5;display:flex;align-items:flex-end;background:rgba(0,0,0,.6);animation:jv-fade .2s}
 .ph-sheet{display:flex;flex-direction:column;width:100%;height:78dvh;border-radius:32px 32px 0 0;background:#170808;box-shadow:inset 0 1px 0 rgba(255,255,255,.14);animation:ph-rise .42s cubic-bezier(.2,.9,.25,1)}
 @keyframes ph-rise{from{transform:translateY(100%)}}
-.ph-sheet>header{display:flex;align-items:center;justify-content:space-between;padding:14px 12px 10px 16px}
-.ph-tabs{display:flex;padding:4px;border-radius:28px;background:rgba(255,255,255,.07)}
-.ph-tabs button{min-height:48px;padding:0 17px;border:0;border-radius:24px;background:none;color:var(--muted);font:500 15px "Geist Variable",sans-serif;transition:background .25s,color .25s}
+.ph-sheet>*{min-height:0}
+.ph-sheet-tall{height:88dvh}
+.ph-sheet>header{display:flex;align-items:center;gap:4px;justify-content:space-between;padding:14px 12px 10px 16px}
+.ph-tabs{display:flex;flex:1;min-width:0;overflow-x:auto;padding:4px;border-radius:28px;background:rgba(255,255,255,.07);scrollbar-width:none}
+.ph-tabs::-webkit-scrollbar{display:none}
+.ph-tabs button{flex:none;white-space:nowrap;min-height:46px;padding:0 14px;border:0;border-radius:24px;background:none;color:var(--muted);font:500 14px "Geist Variable",sans-serif;transition:background .25s,color .25s}
 .ph-tabs button[aria-selected=true],.ph-tabs button[aria-pressed=true]{background:var(--text);color:#1a0505}
 .ph-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;padding:8px 18px max(env(safe-area-inset-bottom),24px)}
 .ph-msg{flex:none;margin:0;max-width:86%;font-size:16px;line-height:1.5;overflow-wrap:anywhere}

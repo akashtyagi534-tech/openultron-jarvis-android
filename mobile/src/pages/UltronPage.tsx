@@ -16,6 +16,10 @@ import { UltronTour, VOICE } from '../components/UltronTour';
 import { PhoneHud, useBack, type Sheet } from '../components/PhoneHud';
 import { MobileExtras } from '../components/MobileExtras';
 import { StudioPanel } from '../components/StudioPanel';
+import { SuperAgent } from '../components/SuperAgent';
+import { onOpenJarvis, onOrbVoice, type JarvisTab } from '../lib/jarvis-nav';
+import { UltronAutomation } from '../plugins/automation';
+import { voiceLoop } from '../lib/voice/loop';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
@@ -311,6 +315,7 @@ export function UltronPage() {
   camRef.current = cam;
   const [scan, setScan] = useState(false); // reading the PC's link code
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [jarvisTab, setJarvisTab] = useState<JarvisTab>('voice');
   // Phone: something covers the whole screen, so the orb or humanoid behind it stops drawing (GPU, battery).
   const covered = onPhone() && (vision || scan || showSettings || !!setup);
   const coveredRef = useRef(covered);
@@ -1300,6 +1305,37 @@ export function UltronPage() {
     scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? setShowSettings(false) : sheet ? setSheet(null) : setVision(false),
   );
 
+  // The Jarvis dashboard can be opened from anywhere in the settings drawer.
+  useEffect(
+    () =>
+      onOpenJarvis((tab) => {
+        setJarvisTab(tab);
+        setShowSettings(false);
+        setScan(false);
+        setSheet('jarvis');
+      }),
+    [],
+  );
+  // A tap on the floating orb brings the app forward and starts a one-shot listen.
+  // The native flag is consumed once so the warm event and the cold-start check
+  // never start two listens for the same tap.
+  useEffect(() => {
+    const maybeTalk = () => {
+      void UltronAutomation.consumeOrbVoice()
+        .then((r) => {
+          if (!r.orbVoice) return;
+          setJarvisTab('voice');
+          setShowSettings(false);
+          setScan(false);
+          setSheet('jarvis');
+          if (!voiceLoop.isRunning) void voiceLoop.pushToTalk();
+        })
+        .catch(() => undefined);
+    };
+    maybeTalk();
+    return onOrbVoice(maybeTalk);
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement)?.closest('input, textarea, select');
@@ -1623,6 +1659,7 @@ export function UltronPage() {
             )
           }
           studio={<StudioPanel />}
+          jarvis={<SuperAgent tab={jarvisTab} onTab={setJarvisTab} />}
         />
       ) : (
       <>

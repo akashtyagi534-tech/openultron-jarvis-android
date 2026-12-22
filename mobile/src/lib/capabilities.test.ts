@@ -31,5 +31,12 @@ describe('capability matrix', () => {
     expect(byId['tools'].availability).toBe('needs-link');
     expect(byId['gemma'].availability).toBe('unsupported');
     expect(byId['silent-update'].availability).toBe('unsupported');
+    expect(byId['memory'].availability).toBe('available');
+    expect(byId['hands-free'].availability).toBe('available');
+    expect(byId['whatsapp'].availability).toBe('available');
+    expect(byId['floating-orb'].availability).toBe('available');
+    expect(byId['ai-pool'].availability).toBe('available');
+    expect(byId['workflows'].availability).toBe('available');
+    expect(byId['self-upgrade'].availability).toBe('needs-key');
   });
 });

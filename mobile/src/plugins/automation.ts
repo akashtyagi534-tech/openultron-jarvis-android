@@ -41,7 +41,7 @@ export type AutomationStatus = {
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
 export interface UltronAutomationPlugin {
   status(): Promise<AutomationStatus>;
-  openSettings(options: { what: 'accessibility' | 'notifications' | 'app' }): Promise<void>;
+  openSettings(options: { what: 'accessibility' | 'notifications' | 'app' | 'overlay' | 'install' }): Promise<void>;
   notifications(options?: { limit?: number; pkg?: string }): Promise<{ notifications: NotificationRow[] }>;
   clearNotifications(): Promise<void>;
   screenText(): Promise<{ text: string; pkg: string }>;
@@ -51,9 +51,30 @@ export interface UltronAutomationPlugin {
   typeText(options: { text: string }): Promise<void>;
   press(options: { action: 'back' | 'home' | 'recents' }): Promise<void>;
   openApp(options: { app: TargetApp }): Promise<void>;
+  /** Opens an http(s) URL in the default handler (e.g. YouTube search). */
+  openUrl(options: { url: string }): Promise<void>;
   shareText(options: { app: TargetApp; text: string }): Promise<void>;
   askApp(options: { app: TargetApp; prompt: string }): Promise<{ text: string; screen: string }>;
+
+  // hands-free listener
+  startJarvis(options?: { wakeWord?: boolean }): Promise<{ running: boolean }>;
+  stopJarvis(): Promise<void>;
+  setWakeWord(options: { on: boolean }): Promise<void>;
+  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string }>;
+
+  // floating orb
+  showOrb(): Promise<void>;
+  hideOrb(): Promise<void>;
+  orbStatus(): Promise<{ permission: boolean; running: boolean }>;
+  /** One-shot check for a tap on the floating orb (cold start and warm resume). */
+  consumeOrbVoice(): Promise<{ orbVoice: boolean }>;
+
+  // WhatsApp (compose never sends; send only after confirmation)
+  whatsappCompose(options: { to?: string; message: string }): Promise<void>;
+  whatsappSend(): Promise<void>;
+
   addListener(event: 'notification', cb: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
 }
 
 export const UltronAutomation = registerPlugin<UltronAutomationPlugin>('UltronAutomation');

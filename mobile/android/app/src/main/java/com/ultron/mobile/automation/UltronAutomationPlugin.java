@@ -1,8 +1,8 @@
 package com.ultron.mobile.automation;
 
 import android.accessibilityservice.AccessibilityService;
-import android.content.ComponentName;
 import android.content.Intent;
+import android.net.Uri;
 import android.provider.Settings;
 
 import com.getcapacitor.JSArray;
@@ -48,11 +48,17 @@ public class UltronAutomationPlugin extends Plugin {
     @Override
     public void load() {
         UltronNotificationListener.setHook(() -> notifyListeners("notification", new JSObject()));
+        JarvisVoiceService.setHook(text -> {
+            JSObject o = new JSObject();
+            o.put("text", text);
+            notifyListeners("voiceCommand", o);
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
         UltronNotificationListener.setHook(null);
+        JarvisVoiceService.setHook(null);
         worker.shutdownNow();
     }
 
@@ -74,6 +80,12 @@ public class UltronAutomationPlugin extends Plugin {
             i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
         } else if ("notifications".equals(what)) {
             i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+        } else if ("overlay".equals(what)) {
+            i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:" + getContext().getPackageName()));
+        } else if ("install".equals(what)) {
+            i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:" + getContext().getPackageName()));
         } else {
             i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     .setData(android.net.Uri.parse("package:" + getContext().getPackageName()));
@@ -81,6 +93,80 @@ public class UltronAutomationPlugin extends Plugin {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getContext().startActivity(i);
         call.resolve();
+    }
+
+    // ---------------------------------------------------- hands-free listener
+    @PluginMethod
+    public void startJarvis(PluginCall call) {
+        Intent i = new Intent(getContext(), JarvisVoiceService.class);
+        i.putExtra("wakeWord", call.getBoolean("wakeWord", true));
+        getContext().startForegroundService(i);
+        JSObject ret = new JSObject();
+        ret.put("running", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopJarvis(PluginCall call) {
+        getContext().stopService(new Intent(getContext(), JarvisVoiceService.class));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setWakeWord(PluginCall call) {
+        JarvisVoiceService.setWakeWord(call.getBoolean("on", true));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void jarvisStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("running", JarvisVoiceService.isRunning());
+        ret.put("wakeWord", JarvisVoiceService.wakeWord());
+        ret.put("lastHeard", JarvisVoiceService.lastHeard());
+        call.resolve(ret);
+    }
+
+    // --------------------------------------------------------- floating orb
+    @PluginMethod
+    public void showOrb(PluginCall call) {
+        if (!Settings.canDrawOverlays(getContext())) {
+            call.reject("Overlay permission is off. Enable \"Display over other apps\" for Ultron.");
+            return;
+        }
+        getContext().startForegroundService(new Intent(getContext(), FloatingOrbService.class));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void hideOrb(PluginCall call) {
+        getContext().stopService(new Intent(getContext(), FloatingOrbService.class));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void orbStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("permission", Settings.canDrawOverlays(getContext()));
+        ret.put("running", FloatingOrbService.running);
+        call.resolve(ret);
+    }
+
+    /** True once when the app was opened by tapping the floating orb; clears the flag. */
+    @PluginMethod
+    public void consumeOrbVoice(PluginCall call) {
+        boolean voice = false;
+        try {
+            Intent intent = getActivity().getIntent();
+            if (intent != null && intent.getBooleanExtra("orbVoice", false)) {
+                voice = true;
+                intent.removeExtra("orbVoice");
+            }
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("orbVoice", voice);
+        call.resolve(ret);
     }
 
     // ------------------------------------------------------ notifications
@@ -192,6 +278,24 @@ public class UltronAutomationPlugin extends Plugin {
         call.resolve();
     }
 
+    /** Open an http(s) link in whatever app handles it (YouTube app, browser…). */
+    @PluginMethod
+    public void openUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            call.reject("Only http(s) links are allowed.");
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Koi app is link ko nahi khol paya.");
+        }
+    }
+
     @PluginMethod
     public void shareText(PluginCall call) {
         String app = call.getString("app", "");
@@ -272,6 +376,86 @@ public class UltronAutomationPlugin extends Plugin {
                 call.reject(e.getMessage() == null ? "The app did not answer." : e.getMessage());
             }
         });
+    }
+
+    // ---------------------------------------------------------- WhatsApp
+    private String whatsappPackage() {
+        for (String p : new String[]{"com.whatsapp", "com.whatsapp.w4b"}) {
+            if (getContext().getPackageManager().getLaunchIntentForPackage(p) != null) return p;
+        }
+        return "com.whatsapp";
+    }
+
+    /**
+     * Open a chat and type the message - never sends. With a number, wa.me
+     * lets WhatsApp fill the text itself; with a contact name, accessibility
+     * searches inside WhatsApp.
+     */
+    @PluginMethod
+    public void whatsappCompose(PluginCall call) {
+        final String to = call.getString("to", "").trim();
+        final String message = call.getString("message", "");
+        final String pkg = whatsappPackage();
+        String digits = to.replaceAll("[^0-9]", "");
+        if (!to.isEmpty() && digits.length() >= 7) {
+            String url = "https://wa.me/" + digits + (message.isEmpty() ? "" : "?text=" + Uri.encode(message));
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.setPackage(pkg);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                getContext().startActivity(i);
+            } catch (Exception e) {
+                call.reject("WhatsApp could not open: " + e.getMessage());
+                return;
+            }
+            call.resolve();
+            return;
+        }
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null) {
+            call.reject("WhatsApp is not installed.");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(launch);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                sleep(1800);
+                if (!openChatByName(svc, to)) throw new Exception("Contact nahi mila: " + to);
+                sleep(900);
+                if (!svc.typeText(message)) throw new Exception("Message box nahi mila.");
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "WhatsApp could not be prepared." : e.getMessage());
+            }
+        });
+    }
+
+    /** Press the send button. Only after the user confirmed the drafted message. */
+    @PluginMethod
+    public void whatsappSend(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        worker.execute(() -> {
+            try {
+                sleep(300);
+                if (!svc.clickSendButton()) throw new Exception("Send button nahi mila.");
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    private boolean openChatByName(UltronAccessibilityService svc, String name) throws InterruptedException {
+        if (name.isEmpty()) return true; // already in a chat
+        if (svc.tapText("Search") || svc.tapText("खोजें")) sleep(700);
+        if (!svc.typeText(name)) return false;
+        sleep(1000);
+        return svc.tapText(name);
     }
 
     // ------------------------------------------------------------ helpers

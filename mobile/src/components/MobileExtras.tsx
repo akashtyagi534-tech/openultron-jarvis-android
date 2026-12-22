@@ -24,6 +24,7 @@ import {
 import { openExternal } from '../lib/platform';
 import { APP_VERSION } from '../lib/version';
 import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabilities';
+import { OnboardingChecklist } from './SuperAgent';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -42,6 +43,7 @@ export function MobileExtras() {
   return (
     <div className="mx">
       <style>{CSS}</style>
+      <OnboardingChecklist />
       <LanguageField />
       <UpdatePanel />
       <CapabilityPanel />

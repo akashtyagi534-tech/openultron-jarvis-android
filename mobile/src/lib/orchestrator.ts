@@ -10,7 +10,9 @@
  * Keys never leave the phone except to the provider the user chose.
  */
 import { answer, pcKeys, routes, type Route } from './brain';
+import { askRouted, loadPool } from './ai/router';
 import { loadLink } from './phone';
+import { memoryContext, rememberTurn } from './memory/brain';
 import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
 import { UltronScreen, type ScreenShot } from '../plugins/screen';
 
@@ -47,9 +49,7 @@ export async function askCloud(prompt: string, opts: { system?: string; image?: 
 }
 
 /** Screenshot -> OCR text + JPEG. Never stored. */
-export const captureScreen = (): Promise<ScreenShot> => UltronScreen.capture();
-
-/** Ask the vision model about a screenshot or camera frame. */
+export const captureScreen = (): Promise<ScreenShot> => UltronScreen.capture();/** Ask the vision model about a screenshot or camera frame. */
 export const askAboutImage = (prompt: string, image: string): Promise<string> =>
   askCloud(prompt, {
     image,
@@ -72,3 +72,34 @@ export const readScreen = (): Promise<{ text: string; pkg: string }> => UltronAu
 /** Latest notifications, newest first. */
 export const recentNotifications = (pkg = '', limit = 50) =>
   UltronAutomation.notifications({ pkg, limit });
+
+/**
+ * The main agent entry point: asks the AI with relevant memories injected,
+ * then quietly remembers the exchange for next time.
+ */
+export async function askWithMemory(
+  prompt: string,
+  opts: { system?: string; image?: string | null; signal?: AbortSignal } = {},
+): Promise<string> {
+  const context = await memoryContext(prompt).catch(() => '');
+  const system = [opts.system, context].filter(Boolean).join('\n\n');
+  let text: string;
+  const pool = await loadPool().catch(() => []);
+  if (pool.length) {
+    // The multi-key pool rotates across providers and fails over on errors.
+    // If every pooled key fails and the older routes exist, those are tried too.
+    try {
+      text = (await askRouted(prompt, { system, image: opts.image ?? null })).text;
+    } catch (poolError) {
+      try {
+        text = await askCloud(prompt, { ...opts, system });
+      } catch {
+        throw poolError;
+      }
+    }
+  } else {
+    text = await askCloud(prompt, { ...opts, system });
+  }
+  void rememberTurn(prompt, text);
+  return text;
+}

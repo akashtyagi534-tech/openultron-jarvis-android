@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { advance, askRouted, loadPool, normalizePool, resetRotation, rotation, savePool, type PoolKey } from './router';
+
+class MemoryStorage {
+  private store = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.store.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.store.set(k, v);
+  }
+  removeItem(k: string): void {
+    this.store.delete(k);
+  }
+  clear(): void {
+    this.store.clear();
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', new MemoryStorage());
+  resetRotation();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const pool = (): PoolKey[] =>
+  normalizePool([
+    { provider: 'gemini', key: 'gem-key-111111', label: 'personal' },
+    { provider: 'groq', key: 'groq-key-222222' },
+    { provider: 'deepseek', key: 'ds-key-333333' },
+  ]);
+
+describe('normalizePool', () => {
+  it('trims keys, drops empties, rejects unknown providers and removes duplicates', () => {
+    const out = normalizePool([
+      { provider: 'gemini', key: '  key-a11111  ' },
+      { provider: 'gemini', key: 'key-a11111', label: 'dup' },
+      { provider: 'nope', key: 'key-b22222' },
+      { provider: 'groq', key: '   ' },
+      { provider: 'groq', key: 'key-c33333', label: ' office ' },
+    ]);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ provider: 'gemini', key: 'key-a11111', label: 'Gemini' });
+    expect(out[1]).toMatchObject({ provider: 'groq', key: 'key-c33333', label: 'office' });
+    expect(out[0].id).not.toBe(out[1].id);
+  });
+});
+
+describe('rotation', () => {
+  it('walks the ring from the cursor and wraps around', () => {
+    const keys = pool();
+    expect(rotation(keys).map((k) => k.provider)).toEqual(['gemini', 'groq', 'deepseek']);
+    advance();
+    expect(rotation(keys).map((k) => k.provider)).toEqual(['groq', 'deepseek', 'gemini']);
+    advance();
+    advance();
+    expect(rotation(keys).map((k) => k.provider)).toEqual(['gemini', 'groq', 'deepseek']);
+  });
+
+  it('skips keys that already failed during this call', () => {
+    const keys = pool();
+    const failed = new Set([keys[0].id]);
+    expect(rotation(keys, failed).map((k) => k.provider)).toEqual(['groq', 'deepseek']);
+    expect(rotation(keys, new Set(keys.map((k) => k.id)))).toEqual([]);
+  });
+});
+
+describe('savePool / loadPool', () => {
+  it('round-trips through SecureKeys and clears the entry for an empty pool', async () => {
+    await savePool(pool());
+    const loaded = await loadPool();
+    expect(loaded.map((k) => k.provider)).toEqual(['gemini', 'groq', 'deepseek']);
+    expect(localStorage.getItem('ultron.secure.ai.keypool')).toContain('gem-key-111111');
+
+    await savePool([]);
+    expect(await loadPool()).toEqual([]);
+    expect(localStorage.getItem('ultron.secure.ai.keypool')).toBeNull();
+  });
+
+  it('returns an empty pool when storage holds junk', async () => {
+    localStorage.setItem('ultron.secure.ai.keypool', '{not json');
+    expect(await loadPool()).toEqual([]);
+  });
+});
+
+describe('askRouted', () => {
+  it('throws a helpful error when the pool is empty', async () => {
+    await expect(askRouted('hi')).rejects.toThrow(/pool khali/i);
+  });
+
+  it('fails over to the next provider when a key errors, and rotates on the next call', async () => {
+    await savePool(pool());
+    const calls: Array<{ url: string; auth: string; body: { model: string } }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { headers: Record<string, string>; body: string }) => {
+        calls.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+        if (init.headers.Authorization.includes('gem-key-111111')) {
+          return { ok: false, status: 429, json: async () => ({ error: { message: 'rate limited' } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Namaste from Ultron' } }] }) };
+      }),
+    );
+
+    const first = await askRouted('hello', { system: 'be brief' });
+    expect(first.text).toBe('Namaste from Ultron');
+    expect(first.via).toMatch(/Groq/);
+    expect(calls.map((c) => c.auth)).toEqual(['Bearer gem-key-111111', 'Bearer groq-key-222222']);
+    expect(calls[0].url).toContain('generativelanguage.googleapis.com');
+    expect(calls[1].body.model).toBeDefined();
+
+    // Cursor advanced past the successful key: next call starts with DeepSeek.
+    calls.length = 0;
+    const second = await askRouted('hello again');
+    expect(second.via).toMatch(/DeepSeek/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].auth).toBe('Bearer ds-key-333333');
+  });
+
+  it('reports every provider error when all keys fail', async () => {
+    await savePool(pool());
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ error: { message: url.includes('groq') ? 'groq down' : 'boom' } }),
+      })),
+    );
+    await expect(askRouted('hi')).rejects.toThrow(/Saari AI keys fail ho gayi[\s\S]*Gemini[\s\S]*Groq[\s\S]*DeepSeek/);
+  });
+
+  it('uses the vision model when an image is attached', async () => {
+    await savePool(normalizePool([{ provider: 'gemini', key: 'only-key-444444' }]));
+    let body: { model: string; messages: Array<{ content: unknown }> } | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        body = JSON.parse(init.body);
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'a cat' } }] }) };
+      }),
+    );
+    const out = await askRouted('what is this?', { image: 'data:image/jpeg;base64,xxxx' });
+    expect(out.text).toBe('a cat');
+    expect(body?.model).toBe('gemini-3.5-flash');
+    const content = body?.messages[0].content as Array<{ type: string }>;
+    expect(content.some((c) => c.type === 'image_url')).toBe(true);
+  });
+});

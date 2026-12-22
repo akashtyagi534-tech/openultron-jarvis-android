@@ -79,6 +79,17 @@ Command mapping in `tauri-core.ts`:
 
 `isTauri()` stays **false** on Android, so every desktop-only code path falls back to its normal browser/HTTP path instead of pretending to have a native backend.
 
+### 3.3 Super-agent layer
+
+On top of the HUD and the automation modules sits a voice-first super-agent layer:
+
+- **Native additions:** `BrainMemoryPlugin` + `MemoryDb` (SQLite memory), `JarvisVoiceService` (wake-word microphone foreground service), `FloatingOrbService` (overlay orb), extended `UltronAutomationPlugin` (voice/orb control, `openUrl`, WhatsApp send button, `consumeOrbVoice`), and `MainActivity.onNewIntent` (orb tap → `ultron:orb-voice`).
+- **Web layer:** `lib/voice/*` (parser + singleton loop + confirmation gate), `lib/memory/brain.ts`, `lib/ai/router.ts` (multi-key pool in `SecureKeys`), `lib/agent/{executor,research}.ts` (intents + draft-only GitHub R&D), `lib/workflows/*` (pure e-commerce/XLSX/invoice/integration helpers), `lib/files.ts`, `lib/jarvis-settings.ts`, `lib/jarvis-nav.ts`.
+- **UI:** `SuperAgent.tsx` renders the `jarvis` sheet tab (opened by the Sparkles top-bar button or `openJarvis()`), and `OnboardingChecklist` appears at the top of the Settings drawer. The dashboard is bilingual (Hinglish/Hindi/English).
+- **AI path:** `askWithMemory()` in `lib/orchestrator.ts` tries `askRouted()` (multi-key pool) first, then falls back to `askCloud()`, and injects relevant Brain memories into the system prompt via `memoryContext()`.
+
+Details, permissions and security rules: `docs/AUTOMATION.md` §7.
+
 ### 3.3 Native code written here
 
 | Plugin | File | Purpose |
@@ -165,7 +176,7 @@ Still in localStorage (not secrets): the PC address, model choice, flags, chat h
 
 ## 11. Testing strategy
 
-- **Unit:** the upstream frontend suite plus new tests for updater signature verification, version ordering and the capability matrix (222 tests). `npm test`.
+- **Unit:** the upstream frontend suite plus new tests for updater signature verification, version ordering and the capability matrix (322 tests). `npm test`.
 - **Type-check:** `tsc -b` in the same build.
 - **Native:** CI compiles the Android project (Java plugins included) and produces the APK.
 - **Manual:** install the artifact, test voice, key save, PC link, update approve/reject. Not automated on a real device.
@@ -186,7 +197,7 @@ Copied from `upstream/OpenUltron-main/frontend` into `mobile/`; everything else 
 | `src/components/PhoneHud.tsx` | adds the Studio tab |
 | `src/main.tsx` | hydrates secure keys before render |
 
-New files: `src/shims/*`, `src/plugins/*`, `src/lib/{platform,secure-keys,updater,capabilities,i18n,version,orchestrator}.ts`, `src/lib/social/*`, `src/components/{MobileExtras,StudioPanel}.tsx`, tests, `capacitor.config.ts`, `scripts/sign-update.mjs`, and the Android project under `mobile/android` (including the automation services and the two app-local plugins).
+New files: `src/shims/*`, `src/plugins/*`, `src/lib/{platform,secure-keys,updater,capabilities,i18n,version,orchestrator,files,jarvis-settings,jarvis-nav}.ts`, `src/lib/{social,voice,ai,agent,memory,workflows}/*`, `src/components/{MobileExtras,StudioPanel,SuperAgent,SuperAgentApps}.tsx`, `src/components/superagent/ui.tsx`, tests, `capacitor.config.ts`, `scripts/sign-update.mjs`, and the Android project under `mobile/android` (including the automation services and the app-local plugins `SecureKeysPlugin`, `ApkInstallerPlugin`, `UltronAutomationPlugin`, `UltronScreenPlugin`, `BrainMemoryPlugin`).
 
 ## 13. Known limits / next work
 

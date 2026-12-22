@@ -15,7 +15,7 @@ Both original projects are preserved **unmodified** under [`upstream/`](upstream
    - **Link my PC** - if Ultron runs on your PC: Tailscale on both devices, `tailscale serve --bg 8001` on the PC, then scan the pairing code from the PC app.
 4. Tap the core to talk, or type. Swipe through the settings sheet for voice, language, updates and the capability list.
 
-Keys are stored encrypted by the Android Keystore, never in plain preferences. The app has no server of its own and cannot control the phone.
+Keys are stored encrypted by the Android Keystore, never in plain preferences. The app has no server of its own. Phone automation is opt-in through Android's own permission screens and never acts without a user command (and, for sending/publishing, a confirmation).
 
 ## Automation layer
 
@@ -27,6 +27,18 @@ On top of the HUD, the app adds a modular Android Automation & Integration Layer
 4. **AI orchestrator bridge** - direct Gemini/OpenRouter reasoning plus an Intent/accessibility bridge to AntiGem, Gemini and ChatGPT.
 5. **Social studio** - YouTube Data API + Instagram Graph API (accessibility as fallback), daily script generation, video pipeline hook, approval-gated posting.
 6. **Permission-based self-upgrade** - checks GitHub Releases of `akashtyagi534-tech/openultron-jarvis-android`, verifies a signed manifest, and installs only after your explicit approval.
+
+## Super-agent layer (voice-first)
+
+Open the **Jarvis** tab (Sparkles button in the top bar) for the five-tab super-agent dashboard: `Voice Orb`, `Notes & Brain`, `Apps & Workflows`, `Self-Upgrade`, `Settings & Permissions`.
+
+- **Hands-free voice loop** - wake-word listening ("Jarvis …") in a visible foreground service, Hinglish spoken replies, and a read-back + spoken/tap yes gate before any WhatsApp message is sent. Optional best-effort speaker check via a linked PC.
+- **Persistent memory brain** - SQLite on the phone (`BrainMemoryPlugin`) for notes, tasks, reminders, ideas, configs and learned rules, auto-injected into AI prompts. Passwords/OTPs/API keys are refused and stay in `SecureKeys`.
+- **WhatsApp automation** - read notifications aloud, compose by contact or number, send only after confirmation.
+- **Full phone control + floating orb** - accessibility screen read/tap/type/scroll, MediaProjection + OCR + vision, and a draggable orb that opens onto a one-shot listen. Guided permission checklist in Settings.
+- **Multi-AI failover router + app macros** - Gemini/Groq/DeepSeek/OpenRouter key pool with rotation and failover; voice macros for Gemini, ChatGPT and YouTube; headless web search.
+- **Autonomous R&D (draft-only)** - voice "Khud ko upgrade karo: <topic>" researches GitHub + the web, writes a Hindi Upgrade Report, and only after an explicit confirm press opens a **draft** PR or **draft** release with your GitHub token. Nothing merges or installs by itself.
+- **Unified workflow modules** - E-Commerce Auto-Lister Hub (with `FLIPKART_BULK_READY.xlsx` export), Shree Balaji Security Services Ops, CinePop AI Studio, Truth Lens Pro, JhatpatCompare and Clone X Pro.
 
 Every permission is optional and revocable; the details, module APIs and security rules are in [`docs/AUTOMATION.md`](docs/AUTOMATION.md).
 

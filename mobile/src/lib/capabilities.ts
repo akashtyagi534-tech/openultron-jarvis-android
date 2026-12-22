@@ -87,8 +87,8 @@ export const CAPABILITIES: Capability[] = [
     name: 'Hinglish / English / Hindi',
     nameHi: 'Hinglish / English / Hindi',
     availability: 'available',
-    detail: 'Language setting for the mobile screens; the upstream HUD stays English for now.',
-    detailHi: 'Mobile screens ke liye language setting; upstream HUD abhi English hai.',
+    detail: 'Bilingual dashboard and settings (Hinglish / English / Hindi); the original HUD screens stay English.',
+    detailHi: 'Bilingual dashboard aur settings (Hinglish / English / Hindi); original HUD screens abhi English hain.',
   },
   {
     id: 'notifications',
@@ -136,6 +136,83 @@ export const CAPABILITIES: Capability[] = [
     detailHi: 'Daily script, pipeline hook, aur posting sirf aapki explicit approval ke baad. Aapke apne API tokens.',
   },
   {
+    id: 'hands-free',
+    group: 'phone',
+    name: 'Hands-free Jarvis loop',
+    nameHi: 'Hands-free Jarvis loop',
+    availability: 'available',
+    detail:
+      'Wake-word listening with Android’s recognizer, Hinglish spoken replies, and a read-back plus yes/tap gate before any WhatsApp send. Optional speaker check uses a linked PC and stays fail-open.',
+    detailHi:
+      'Wake-word listening Android recognizer se, Hinglish spoken reply, aur WhatsApp send se pehle read-back + haan/tap gate. Optional speaker check linked PC se chalta hai aur fail-open rehta hai.',
+  },
+  {
+    id: 'whatsapp',
+    group: 'phone',
+    name: 'WhatsApp automation',
+    nameHi: 'WhatsApp automation',
+    availability: 'available',
+    detail:
+      'Reads WhatsApp notifications aloud, drafts a message by contact or number, and taps send only after you confirm (needs accessibility for sending).',
+    detailHi:
+      'WhatsApp notifications bolke padhta hai, contact ya number par draft banata hai, aur send sirf aapke confirm ke baad dabata hai (send ke liye accessibility chahiye).',
+  },
+  {
+    id: 'floating-orb',
+    group: 'phone',
+    name: 'Floating orb',
+    nameHi: 'Floating orb',
+    availability: 'available',
+    detail:
+      'A draggable orb floats over other apps (Display over other apps permission + foreground service). Tap to talk, long-press to remove.',
+    detailHi:
+      'Ek draggable orb doosre apps ke upar tairta hai (Display over other apps permission + foreground service). Tap karke bolo, long-press se hatao.',
+  },
+  {
+    id: 'ai-pool',
+    group: 'phone',
+    name: 'Multi-AI failover pool',
+    nameHi: 'Multi-AI failover pool',
+    availability: 'available',
+    detail:
+      'Gemini, Groq, DeepSeek and OpenRouter keys rotate and fail over instantly. Keys stay encrypted in the Android Keystore.',
+    detailHi:
+      'Gemini, Groq, DeepSeek aur OpenRouter keys rotate hoti hain aur turant failover karti hain. Keys Android Keystore me encrypted rehti hain.',
+  },
+  {
+    id: 'app-macros',
+    group: 'phone',
+    name: 'App macros (Gemini / ChatGPT / YouTube)',
+    nameHi: 'App macros (Gemini / ChatGPT / YouTube)',
+    availability: 'available',
+    detail:
+      'Voice macros ask Gemini or ChatGPT, type the prompt, send it and read the answer back (best effort, needs accessibility). YouTube opens a search directly.',
+    detailHi:
+      'Voice macro Gemini ya ChatGPT se poochhte hain, prompt type karke bhejte hain aur jawab padhte hain (best effort, accessibility chahiye). YouTube seedha search kholta hai.',
+  },
+  {
+    id: 'self-upgrade',
+    group: 'phone',
+    name: 'Self-upgrade research',
+    nameHi: 'Self-upgrade research',
+    availability: 'needs-key',
+    detail:
+      'Researches GitHub and the web and writes a Hindi Upgrade Report. A draft PR or draft release is created only after your confirm press and needs a GitHub token; nothing merges or installs by itself.',
+    detailHi:
+      'GitHub aur web par research karke Hindi Upgrade Report likhta hai. Draft PR ya draft release sirf aapke confirm ke baad banta hai aur GitHub token chahiye; kuch bhi apne aap merge/install nahi hota.',
+  },
+  {
+    id: 'workflows',
+    group: 'phone',
+    name: 'Business workflow modules',
+    nameHi: 'Business workflow modules',
+    availability: 'available',
+    detail:
+      'E-Commerce Auto-Lister Hub, Shree Balaji Security Services Ops, CinePop AI, Truth Lens Pro, JhatpatCompare and Clone X Pro. They work on the phone; deployed backends are optional.',
+    detailHi:
+      'E-Commerce Auto-Lister Hub, Shree Balaji Security Services Ops, CinePop AI, Truth Lens Pro, JhatpatCompare aur Clone X Pro. Phone par chalte hain; deployed backend optional hai.',
+  },
+  {
     id: 'pc-link',
     group: 'pc',
     name: 'PC link',
@@ -164,12 +241,14 @@ export const CAPABILITIES: Capability[] = [
   },
   {
     id: 'memory',
-    group: 'pc',
-    name: 'Memory',
-    nameHi: 'Memory',
-    availability: 'needs-link',
-    detail: 'Long-term memory lives in the PC/server database.',
-    detailHi: 'Long-term memory PC/server ke database me rehti hai.',
+    group: 'phone',
+    name: 'Memory brain',
+    nameHi: 'Memory brain',
+    availability: 'available',
+    detail:
+      'Notes, tasks, reminders, ideas, configs and learned rules live in on-phone SQLite and are injected into prompts. Passwords and OTPs are refused. PC-side memory still needs a PC link.',
+    detailHi:
+      'Notes, tasks, reminders, ideas, config, aur learned rules phone ke SQLite me rehte hain aur prompts me inject hote hain. Password aur OTP refuse hote hain. PC memory ke liye PC link chahiye.',
   },
   {
     id: 'local-models',
@@ -186,8 +265,8 @@ export const CAPABILITIES: Capability[] = [
     name: 'Telegram / WhatsApp / mail channels',
     nameHi: 'Telegram / WhatsApp / mail channels',
     availability: 'companion',
-    detail: 'They need the always-on PC server and its credentials.',
-    detailHi: 'Always-on PC server aur uski credentials chahiye.',
+    detail: 'Telegram, Gmail sending and other always-on channels live on the PC server and need its credentials. On-phone WhatsApp automation is listed above.',
+    detailHi: 'Telegram, Gmail sending aur doosre always-on channels PC server par hain aur uski credentials chahiye. On-phone WhatsApp automation upar listed hai.',
   },
   {
     id: 'pilot',
@@ -195,8 +274,8 @@ export const CAPABILITIES: Capability[] = [
     name: 'PC control / Pilot mode',
     nameHi: 'PC control / Pilot mode',
     availability: 'companion',
-    detail: 'Controls the mouse and windows on the PC only. The phone cannot act on itself.',
-    detailHi: 'Sirf PC ka mouse aur windows control karta hai. Phone apne aap pe act nahi karta.',
+    detail: 'Controls the mouse and windows on the PC only. Phone-side actions use the accessibility modules above.',
+    detailHi: 'Sirf PC ka mouse aur windows control karta hai. Phone ke actions upar wale accessibility modules se hote hain.',
   },
   {
     id: 'gemma',

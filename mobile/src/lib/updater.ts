@@ -194,8 +194,9 @@ export type GitHubRelease = {
  * What's new, from GitHub Releases. Informational only: installing still needs
  * the signed manifest and your approval.
  */
-export async function latestGitHubRelease(): Promise<GitHubRelease> {
-  const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+export async function latestGitHubRelease(repo: string = GITHUB_REPO): Promise<GitHubRelease> {
+  const slug = /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : GITHUB_REPO;
+  const res = await fetch(`https://api.github.com/repos/${slug}/releases/latest`, {
     headers: { Accept: 'application/vnd.github+json' },
     cache: 'no-store',
   });
@@ -216,7 +217,7 @@ export async function latestGitHubRelease(): Promise<GitHubRelease> {
     tag: j.tag_name ?? '',
     name: j.name ?? j.tag_name ?? '',
     body: j.body ?? '',
-    url: j.html_url ?? `https://github.com/${GITHUB_REPO}/releases`,
+    url: j.html_url ?? `https://github.com/${slug}/releases`,
     publishedAt: j.published_at ?? '',
     assets,
     hasManifest: assets.some((a) => a.name === 'update-manifest.json'),

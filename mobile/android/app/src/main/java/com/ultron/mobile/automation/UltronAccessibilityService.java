@@ -240,4 +240,32 @@ public class UltronAccessibilityService extends AccessibilityService {
     public boolean pressAction(int action) {
         return performGlobalAction(action);
     }
+
+    /** Click the chat's send button, by view id then by label. */
+    public boolean clickSendButton() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        for (String id : new String[]{"com.whatsapp:id/send", "com.whatsapp.w4b:id/send"}) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null) {
+                for (AccessibilityNodeInfo n : nodes) {
+                    if (clickSelfOrParent(n)) return true;
+                }
+            }
+        }
+        for (String label : new String[]{"Send", "भेजें", "Bhejo"}) {
+            if (tapText(label)) return true;
+        }
+        return clickByIdSuffix(root, "send", 0);
+    }
+
+    private boolean clickByIdSuffix(AccessibilityNodeInfo n, String suffix, int depth) {
+        if (n == null || depth > 40) return false;
+        String id = n.getViewIdResourceName();
+        if (id != null && id.endsWith(":id/" + suffix) && clickSelfOrParent(n)) return true;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            if (clickByIdSuffix(n.getChild(i), suffix, depth + 1)) return true;
+        }
+        return false;
+    }
 }
