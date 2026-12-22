@@ -16,6 +16,9 @@ import { loadJarvisSettings } from './jarvis-settings';
 import { loadExtendedPrefs } from './jarvis-prefs';
 import { loadLink } from './phone';
 import { memoryContext, rememberTurn } from './memory/brain';
+import { buildAgentSystemPrompt, getActiveAgentId, type AgentId } from './agents/registry';
+import { agentMemoryContext, recordAgentTurn } from './agents/agentMemory';
+import type { ThemeId } from './themes';
 import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
 import { UltronScreen, type ScreenShot } from '../plugins/screen';
 
@@ -148,10 +151,15 @@ export async function askLocalLlm(
  */
 export async function askWithMemory(
   prompt: string,
-  opts: { system?: string; image?: string | null; signal?: AbortSignal } = {},
+  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
 ): Promise<string> {
-  const context = await memoryContext(prompt, 700).catch(() => '');
-  const system = withIdentity([opts.system, context].filter(Boolean).join('\n\n'));
+  const activeId = opts.agentId ?? getActiveAgentId();
+  const [sharedCtx, agentCtx] = await Promise.all([
+    memoryContext(prompt, 600).catch(() => ''),
+    agentMemoryContext(activeId, prompt, 700).catch(() => ''),
+  ]);
+  const agentPersona = buildAgentSystemPrompt(activeId, loadJarvisSettings().assistantName);
+  const system = withIdentity([agentPersona, opts.system, agentCtx, sharedCtx].filter(Boolean).join('\n\n'));
   const ext = loadExtendedPrefs();
   let text: string;
   if (ext.brainMode === 'privacy') {
@@ -174,5 +182,6 @@ export async function askWithMemory(
   }
   text = stripVendorSelfIntro(text, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
   void rememberTurn(prompt, text);
+  void recordAgentTurn(activeId, prompt, text);
   return text;
 }

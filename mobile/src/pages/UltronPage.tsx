@@ -34,6 +34,9 @@ import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, type ExtendedJarvisPrefs } fro
 import { buildMorningBriefing, shouldAutoRunMorningBriefing } from '../lib/agent/morningBriefing';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
 import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
+import { ACTIVE_AGENT_EVENT, buildAgentSystemPrompt, getActiveAgentId, getAgent, type AgentDef, type AgentId } from '../lib/agents/registry';
+import { agentMemoryContext, recordAgentTurn } from '../lib/agents/agentMemory';
+import { memoryContext, rememberTurn } from '../lib/memory/brain';
 import { askAboutImage, captureScreen, readScreen } from '../lib/orchestrator';
 import { AI_KEYS_EVENT, loadPool } from '../lib/ai/router';
 import { checkCloudLink } from '../lib/linkStatus';
@@ -275,6 +278,9 @@ export function UltronPage() {
   const [jp, setJp] = useState<JarvisSettings>(loadJarvisSettings);
   const jpRef = useRef(jp);
   jpRef.current = jp;
+  const [activeAgent, setActiveAgent] = useState<AgentDef>(() => getAgent(getActiveAgentId()));
+  const activeAgentRef = useRef(activeAgent);
+  activeAgentRef.current = activeAgent;
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const pendingActionRef = useRef<PendingAction | null>(null);
   const setPendingBoth = useCallback((v: PendingAction | null) => {
@@ -285,6 +291,7 @@ export function UltronPage() {
   const [extPrefs, setExtPrefs] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
   useEffect(() => {
     const sync = () => setJp(loadJarvisSettings());
+    const syncAgent = () => setActiveAgent(getAgent(getActiveAgentId()));
     const syncExt = () => {
       const next = loadExtendedPrefs();
       setExtPrefs(next);
@@ -294,9 +301,11 @@ export function UltronPage() {
     };
     syncExt();
     window.addEventListener(JARVIS_SETTINGS_EVENT, sync);
+    window.addEventListener(ACTIVE_AGENT_EVENT, syncAgent);
     window.addEventListener(EXTENDED_PREFS_EVENT, syncExt);
     return () => {
       window.removeEventListener(JARVIS_SETTINGS_EVENT, sync);
+      window.removeEventListener(ACTIVE_AGENT_EVENT, syncAgent);
       window.removeEventListener(EXTENDED_PREFS_EVENT, syncExt);
     };
   }, []);
@@ -954,7 +963,7 @@ export function UltronPage() {
       }
 
       const allowBackend = userAskedBackendApi(text);
-      const localReply = async (raw: string, keepPending: PendingAction | null = null, agentId?: ThemeId) => {
+      const localReply = async (raw: string, keepPending: PendingAction | null = null, agentId?: AgentId | ThemeId) => {
         const aname = jpRef.current.assistantName;
         const shown = cleanForSpeech(raw, s.creator, aname, allowBackend);
         say({ role: 'ultron', text: shown });
@@ -962,7 +971,7 @@ export function UltronPage() {
         replyRef.current = shown;
         go('speaking');
         if (onPhone()) {
-          await speakAsAgent(shown, agentId ?? jpRef.current.theme ?? 'jarvis', /[\u0900-\u097f]/.test(shown) ? 'hi-IN' : s.lang).catch(() => undefined);
+          await speakAsAgent(shown, agentId ?? getActiveAgentId(), /[\u0900-\u097f]/.test(shown) ? 'hi-IN' : s.lang).catch(() => undefined);
         } else {
           await playBrowser(shown, runId);
         }
@@ -980,33 +989,33 @@ export function UltronPage() {
         const currentPending = pendingActionRef.current;
         const yn = yesNo(text, jpRef.current.assistantName);
         if (yn === 'unknown') {
-          await localReply('Haan ya nahi?', currentPending, 'emerald');
+          await localReply('Haan ya nahi?', currentPending);
           return;
         }
         setPendingBoth(null);
         if (yn === 'no') {
           const where = currentPending === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
-          await localReply(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`, null, 'emerald');
+          await localReply(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`);
           return;
         }
         try {
           if (currentPending === 'sendWhatsApp') {
             await UltronAutomation.whatsappSend();
-            await localReply('Bhej diya.', null, 'spider');
+            await localReply('Bhej diya.');
           } else if (currentPending === 'sendInstagram') {
             await UltronAutomation.instagramSend();
-            await localReply('Instagram par bhej diya.', null, 'spider');
+            await localReply('Instagram par bhej diya.');
           } else if (currentPending === 'publishReel') {
             await UltronAutomation.tap({ text: 'Publish' })
               .catch(() => UltronAutomation.tap({ text: 'Share' }))
               .catch(() => UltronAutomation.tap({ text: 'Post' }));
-            await localReply('Publish / Share tap kar diya.', null, 'spider');
+            await localReply('Publish / Share tap kar diya.');
           } else {
             await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
-            await localReply('Instagram share tap kar diya.', null, 'spider');
+            await localReply('Instagram share tap kar diya.');
           }
         } catch (e) {
-          await localReply(`Send nahi hua: ${(e as Error)?.message || String(e)}`, null, 'emerald');
+          await localReply(`Send nahi hua: ${(e as Error)?.message || String(e)}`);
         }
         return;
       }
@@ -1020,15 +1029,17 @@ export function UltronPage() {
             onCameraAsk: () => setVision(true),
           });
           setJp(loadJarvisSettings());
+          const curAgent = getAgent(getActiveAgentId());
+          setActiveAgent(curAgent);
           if (reply.openCamera) setVision(true);
           if (reply.pending) setPendingBoth(reply.pending);
           void UltronAutomation.updateOverlay({
-            title: jpRef.current.assistantName,
+            title: curAgent.id === 'jarvis' ? jpRef.current.assistantName : curAgent.name,
             line: reply.text.slice(0, 160),
-            color: getTheme(loadJarvisSettings().theme).accent,
+            color: curAgent.id === 'jarvis' ? getTheme(loadJarvisSettings().theme).accent : curAgent.accent,
             visible: true,
           }).catch(() => undefined);
-          await localReply(reply.text, reply.pending ?? null, reply.agent);
+          await localReply(reply.text, reply.pending ?? null, reply.agent ?? curAgent.id);
         } catch (e) {
           await localReply(`Ye nahi ho paya: ${(e as Error)?.message || String(e)}`);
         }
@@ -1042,13 +1053,34 @@ export function UltronPage() {
         h.push({ role: 'assistant', content: `${replyRef.current} (cut off: the user spoke again)`.trim() });
       replyRef.current = '';
       historyRef.current.push({ role: 'user', content: text });
-      // A short worked example keeps cloud models anchored to the configured assistant name.
+      // Inject active agent persona + independent adaptive memory + relevant shared core memory.
+      const activeId = getActiveAgentId();
       const aname = jpRef.current.assistantName;
+      const agentDef = getAgent(activeId);
+      const agentPersona = buildAgentSystemPrompt(activeId, aname);
+      const [agentMem, coreMem] = await Promise.all([
+        agentMemoryContext(activeId, text, 650).catch(() => ''),
+        memoryContext(text, 550).catch(() => ''),
+      ]);
+      const sysContent = [
+        systemPrompt(s, false, aname),
+        agentPersona,
+        agentMem ? `[${activeId.toUpperCase()} ADAPTIVE MEMORY]\n${agentMem}` : '',
+        coreMem ? `[SHARED CORE MEMORY]\n${coreMem}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       const persona = [
         { role: 'user', content: 'Who are you?' },
-        { role: 'assistant', content: `Main ${aname} hoon, aapka personal hands-free Android assistant.` },
+        {
+          role: 'assistant',
+          content:
+            activeId === 'jarvis'
+              ? `Main ${aname} hoon, aapka personal hands-free Android assistant.`
+              : `Main ${agentDef.name} hoon (${aname} system), aapka personal Android assistant.`,
+        },
       ];
-      const messages = [{ role: 'system', content: systemPrompt(s, false, aname) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      const messages = [{ role: 'system', content: sysContent }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
@@ -1070,7 +1102,7 @@ export function UltronPage() {
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
           if (onPhone()) {
-            await speakAsAgent(clean, jpRef.current.theme ?? 'jarvis', /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : s.lang).catch(() => undefined);
+            await speakAsAgent(clean, activeId, /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : s.lang).catch(() => undefined);
           } else if (engine !== 'browser' && blob) {
             await playKokoro(blob, runId);
           } else {
@@ -1195,8 +1227,11 @@ export function UltronPage() {
       for (const route of alone) {
         setLocal(route.name === 'Gemma');
         try {
-          // Gemma gets the short rules and no worked example: every word costs it time.
-          const asked = route.name === 'Gemma' ? [{ role: 'system', content: systemPrompt(s, true, jpRef.current.assistantName) }, ...historyRef.current.slice(-HISTORY_LIMIT)] : messages;
+          // Gemma gets the short rules + active agent persona: every word costs it time.
+          const asked =
+            route.name === 'Gemma'
+              ? [{ role: 'system', content: `${systemPrompt(s, true, jpRef.current.assistantName)}\n\n${agentPersona}` }, ...historyRef.current.slice(-HISTORY_LIMIT)]
+              : messages;
           for await (const delta of answer(route, asked, image, abort.signal)) {
             if (runId !== runIdRef.current) return;
             feed(delta);
@@ -1242,8 +1277,13 @@ export function UltronPage() {
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
-      historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full, s.creator, aname, allowBackend) });
-      if (full && !onPhone()) void logTurn(text, cleanForSpeech(full, s.creator, aname, allowBackend));
+      const cleanFull = cleanForSpeech(full, s.creator, aname, allowBackend);
+      historyRef.current.push({ role: 'assistant', content: cleanFull });
+      if (full) {
+        void rememberTurn(text, cleanFull).catch(() => undefined);
+        void recordAgentTurn(activeId, text, cleanFull).catch(() => undefined);
+      }
+      if (full && !onPhone()) void logTurn(text, cleanFull);
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
@@ -1262,9 +1302,12 @@ export function UltronPage() {
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
+      const activeSpeaker = getActiveAgentId();
       for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
+        if (onPhone()) {
+          await speakAsAgent(part, activeSpeaker, /[\u0900-\u097f]/.test(part) ? 'hi-IN' : s.lang).catch(() => undefined);
+        } else if (s.engine !== 'browser') {
           const blob = await (s.engine === 'ultron'
             ? ultronSpeech(part)
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
@@ -1382,7 +1425,7 @@ export function UltronPage() {
           setAwakeUntil(awakeRef.current);
           go('speaking');
           if (onPhone()) {
-            await speakAsAgent(ack, 'jarvis', jpRef.current.ttsLang).catch(() => undefined);
+            await speakAsAgent(ack, getActiveAgentId(), jpRef.current.ttsLang).catch(() => undefined);
           } else {
             await playBrowser(ack, runIdRef.current);
           }
@@ -1607,7 +1650,7 @@ export function UltronPage() {
       void buildMorningBriefing({ markDone: true })
         .then((res) => {
           say({ role: 'ultron', text: res.text });
-          void speakAsAgent(res.text, 'jarvis', jpRef.current.ttsLang);
+          void speakAsAgent(res.text, getActiveAgentId(), jpRef.current.ttsLang);
         })
         .catch(() => undefined);
     };
@@ -1815,7 +1858,7 @@ export function UltronPage() {
           listen: tour ? tour.listen : p === 'listening' ? lvl : 0,
           sinceWake: tour ? tour.sinceWake : (t - o.wakeAt) / 1000,
           sinceDone: tour ? tour.sinceDone : (t - o.doneAt) / 1000,
-          accent: getTheme(jpRef.current.theme).accent,
+          accent: activeAgentRef.current.id === 'jarvis' ? getTheme(jpRef.current.theme).accent : activeAgentRef.current.accent,
         });
         return;
       }
@@ -1823,7 +1866,7 @@ export function UltronPage() {
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, size, size);
       const c = size / 2;
-      const col = getTheme(jpRef.current.theme).accent;
+      const col = activeAgentRef.current.id === 'jarvis' ? getTheme(jpRef.current.theme).accent : activeAgentRef.current.accent;
 
       // Ultron's mind: synapses fire on each change of state, with the voice, and nonstop while thinking
       if (p !== lastPhase) {
@@ -1878,18 +1921,19 @@ export function UltronPage() {
 
   const onScreenVision = useCallback(async () => {
     say({ role: 'system', text: 'Scanning live screen…' });
+    const activeId = getActiveAgentId();
     try {
       const shot = await captureScreen();
       const ans = await askAboutImage('Is screen par kya open hai? Short Hindi/Hinglish mein batao.', shot.image);
       const shown = cleanForSpeech(ans, settingsRef.current.creator, jpRef.current.assistantName);
       say({ role: 'ultron', text: shown });
-      void speakAsAgent(shown, 'ultron', jpRef.current.ttsLang);
+      void speakAsAgent(shown, activeId, jpRef.current.ttsLang);
     } catch {
       const r = await readScreen().catch(() => null);
       if (r?.text) {
         const shown = `Screen text (${r.pkg}): ${r.text.slice(0, 400)}`;
         say({ role: 'ultron', text: shown });
-        void speakAsAgent(shown, 'ultron', jpRef.current.ttsLang);
+        void speakAsAgent(shown, activeId, jpRef.current.ttsLang);
       } else {
         say({ role: 'system', text: 'Screen Vision failed — Accessibility ya MediaProjection permission enable karo.' });
       }
@@ -1897,7 +1941,7 @@ export function UltronPage() {
   }, [say]);
 
   const theme = getTheme(jp.theme);
-  const accent = theme.accent;
+  const accent = activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
   const aname = jp.assistantName;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {

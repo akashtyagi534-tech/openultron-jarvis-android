@@ -214,4 +214,26 @@ describe('executor — honest real-tool behaviour', () => {
     expect(cam.openCamera).toBe(true);
     expect(onCam).toHaveBeenCalled();
   });
+
+  it('switches among 9 agents, remembers active agent across tools, and grants full shared tool access to Dilruba', async () => {
+    const sw = await runIntent(parseCommand('Switch to Dilruba'));
+    expect(sw.agent).toBe('dilruba');
+    expect(sw.text).toContain('Dilruba online');
+    expect(mocked.setAssistantName).toHaveBeenCalledWith({ name: 'Dilruba' });
+
+    // Dilruba can run EVERY phone tool directly (music, WhatsApp, etc.) with no restrictions
+    mocked.playMusic.mockResolvedValue({ opened: 'youtube-play' });
+    const song = await runIntent(parseCommand('Gaana bajao Tum Hi Ho'));
+    expect(song.agent).toBe('dilruba');
+    expect(mocked.playMusic).toHaveBeenCalledWith({ query: 'Tum Hi Ho' });
+
+    mocked.whatsappCompose.mockResolvedValue(undefined);
+    const wa = await runIntent(parseCommand('WhatsApp par Amit ko hello bhejo'));
+    expect(wa.agent).toBe('dilruba');
+    expect(wa.pending).toBe('sendWhatsApp');
+
+    const ul = await runIntent(parseCommand('Switch to Ultron'));
+    expect(ul.agent).toBe('ultron');
+    expect(ul.text).toContain('Ultron online');
+  });
 });

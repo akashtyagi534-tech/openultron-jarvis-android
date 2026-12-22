@@ -29,6 +29,7 @@ import type { ListenMode } from '../lib/jarvis-settings';
 import type { Theme } from '../lib/themes';
 import { fetchWeather, readCachedWeather, type WeatherInfo } from '../lib/weather';
 import { subscribePipeline, type PipelineEvent } from '../lib/agents/pipeline';
+import { ACTIVE_AGENT_EVENT, getActiveAgentId, getAgent, type AgentDef } from '../lib/agents/registry';
 import { BlueprintHelmet } from './BlueprintHelmet';
 import { OfflineTools } from './OfflineTools';
 
@@ -106,6 +107,7 @@ export function PhoneHud(p: {
   const [weather, setWeather] = useState<WeatherInfo | null>(() => readCachedWeather());
   const [stats, setStats] = useState<DeviceStats>({ power: null, charging: false, memoryPct: null });
   const [agentEv, setAgentEv] = useState<PipelineEvent | null>(null);
+  const [activeAgent, setActiveAgent] = useState<AgentDef>(() => getAgent(getActiveAgentId()));
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 30000);
@@ -141,6 +143,16 @@ export function PhoneHud(p: {
   }, []);
 
   useEffect(() => subscribePipeline((ev) => setAgentEv(ev)), []);
+
+  useEffect(() => {
+    const sync = () => setActiveAgent(getAgent(getActiveAgentId()));
+    window.addEventListener(ACTIVE_AGENT_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(ACTIVE_AGENT_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   useEffect(() => {
     if (phase === 'thinking') setTalked(true);
@@ -183,15 +195,18 @@ export function PhoneHud(p: {
     (document.activeElement as HTMLElement | null)?.blur();
   };
 
+  const activeAccent = activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
+  const activeAccent2 = theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#ff9a2e' : theme.accent2;
+
   return (
     <div
       className={`ph ph-theme-${theme.id} ${p.vision ? 'ph-seeing' : ''}`}
       style={
         {
-          '--acc': theme.accent,
-          '--acc2': theme.id === 'jarvis' ? '#ff9a2e' : theme.accent2,
-          '--bg': theme.id === 'jarvis' ? '#02070c' : theme.bg,
-          '--bg2': theme.id === 'jarvis' ? '#05131c' : theme.bg2,
+          '--acc': activeAccent,
+          '--acc2': activeAccent2,
+          '--bg': theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#02070c' : theme.bg,
+          '--bg2': theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#05131c' : theme.bg2,
         } as React.CSSProperties
       }
     >
@@ -202,7 +217,7 @@ export function PhoneHud(p: {
       {/* Top HUD Bar: Brand, live Clock/Date, Weather, Controls */}
       <header className="ph-top">
         <div className="ph-id">
-          <b>{p.assistantName.toUpperCase()}</b>
+          <b>{activeAgent.id === 'jarvis' ? p.assistantName.toUpperCase() : activeAgent.shortName}</b>
           <span className={`ph-link ${p.linked ? 'on' : ''}`}>
             <i aria-hidden /> {p.linked ? 'LINK ONLINE' : 'LINK OFFLINE'}
           </span>
@@ -277,11 +292,11 @@ export function PhoneHud(p: {
       {/* Live Multi-Agent Activity Strip */}
       <button type="button" className="ph-agent-strip" onClick={() => p.onSheet('agents')}>
         <span className="ph-agent-dot" aria-hidden />
-        <b>{agentEv ? agentEv.agentName : '8 AGENTS'}</b>
+        <b>{agentEv ? agentEv.agentName : `${activeAgent.shortName} ★`}</b>
         <span className="ph-agent-text">
           {agentEv
             ? `${agentEv.fromAgent ? `${agentEv.fromAgent.toUpperCase()} → ` : ''}${agentEv.label}`
-            : 'Pipeline standby · Tap to manage voices & rules'}
+            : `9 Agents · ${activeAgent.name} active · Tap to manage voices`}
         </span>
       </button>
 
@@ -292,7 +307,7 @@ export function PhoneHud(p: {
         aria-label={phase === 'idle' ? 'Start talking' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}
       >
         {p.look === 'blueprint' ? (
-          <BlueprintHelmet phase={phase} accent={theme.accent} accent2={theme.id === 'jarvis' ? '#ff9a2e' : theme.accent2} />
+          <BlueprintHelmet phase={phase} accent={activeAccent} accent2={activeAccent2} />
         ) : (
           p.orb
         )}

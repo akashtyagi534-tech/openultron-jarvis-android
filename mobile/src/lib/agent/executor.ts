@@ -25,10 +25,11 @@ import {
   sanitizeFileName,
   undoDeleteOfflineFile,
 } from '../offline/files';
-import { getTheme, themeVoiceLine, type ThemeId } from '../themes';
+import { getTheme, themeVoiceLine } from '../themes';
 import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../identity';
 import { agentPipeline } from '../agents/pipeline';
+import { getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../agents/registry';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
 import { buildMorningBriefing } from './morningBriefing';
@@ -42,7 +43,7 @@ export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' |
 export type AgentReply = {
   text: string;
   pending?: PendingAction;
-  agent?: ThemeId;
+  agent?: AgentId;
   openCamera?: boolean;
   cameraAsk?: string;
 };
@@ -123,10 +124,65 @@ async function readAlerts(app?: TargetApp): Promise<AgentReply> {
 }
 
 export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<AgentReply> {
+  const activeAgent = getActiveAgentId();
   switch (intent.kind) {
+    case 'switchAgent': {
+      const switched = setActiveAgentId(intent.agent);
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      saveJarvisSettings({ theme: switched.themeId, assistantName: switched.name });
+      await UltronAutomation.setAssistantName({ name: switched.name }).catch(() => undefined);
+      const greeting = switched.switchGreeting.replace(/Boss/g, owner);
+      void UltronAutomation.updateOverlay({
+        title: switched.name,
+        line: greeting,
+        color: switched.accent,
+        visible: true,
+      }).catch(() => undefined);
+      return { text: greeting, agent: switched.id };
+    }
+    case 'agentHandoff': {
+      deps.onStatus?.('Multi-agent handoff start ho raha hai…');
+      let lastPending: PendingAction | undefined;
+      const res = await agentPipeline.run(
+        intent.tasks.map((t) => t.task).join(' → '),
+        intent.tasks.map((t) => ({
+          agent: t.agent,
+          label: t.task,
+          run: async (ctx) => {
+            const cleanedTask = t.task
+              .replace(new RegExp(`\\b${getAgent(t.agent).name}\\b(?:\\s+(?:se|ko|par))?`, 'gi'), ' ')
+              .trim();
+            const parsed = (await import('../voice/commands')).parseCommand(cleanedTask || t.task, {
+              assistantName: loadJarvisSettings().assistantName,
+            });
+            // Switch speaking context momentarily to sub-agent for this task
+            const prev = getActiveAgentId();
+            setActiveAgentId(t.agent);
+            try {
+              if (parsed.kind !== 'agentHandoff' && parsed.kind !== 'switchAgent') {
+                const sub = await runIntent(parsed, deps);
+                if (sub.pending) {
+                  lastPending = sub.pending;
+                  ctx.pendingAction = sub.pending;
+                }
+                return sub.text;
+              }
+            } finally {
+              setActiveAgentId(prev);
+            }
+            return `Completed by ${getAgent(t.agent).name}`;
+          },
+        })),
+      );
+      return {
+        text: res.summary || 'Multi-agent handoff complete.',
+        pending: lastPending,
+        agent: lastPending ? 'sentinel' : activeAgent,
+      };
+    }
     case 'note': {
       const m = await remember({ kind: 'note', title: short(intent.body, 90), body: intent.body });
-      return { text: `Note save ho gaya: ${short(m.title, 120)}` };
+      return { text: `Note save ho gaya: ${short(m.title, 120)}`, agent: activeAgent };
     }
     case 'remember': {
       await learnRule(intent.body);
@@ -142,61 +198,60 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       };
     }
     case 'whatsapp': {
-      if (!intent.to && !intent.message) return { text: 'Kisko message bhejna hai aur kya likhna hai?', agent: 'spider' };
-      if (!intent.message) return { text: `${intent.to || 'Contact'} ko kya message bhejna hai?`, agent: 'spider' };
+      if (!intent.to && !intent.message) return { text: 'Kisko message bhejna hai aur kya likhna hai?', agent: activeAgent };
+      if (!intent.message) return { text: `${intent.to || 'Contact'} ko kya message bhejna hai?`, agent: activeAgent };
       deps.onStatus?.('WhatsApp khol raha hoon…');
       try {
         await UltronAutomation.whatsappCompose({ to: intent.to, message: intent.message });
       } catch (e) {
-        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: 'spider' };
+        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: activeAgent };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
       if (deps.confirm) {
         const ok = await deps.confirm(`Bhej doon? ${draft}`);
-        if (!ok) return { text: 'Theek hai, nahi bheja. Message draft me rakha hai.', agent: 'emerald' };
+        if (!ok) return { text: 'Theek hai, nahi bheja. Message draft me rakha hai.', agent: activeAgent };
         try {
           await UltronAutomation.whatsappSend();
         } catch (e) {
-          return { text: `Send nahi hua: ${short(errMsg(e), 160)}`, agent: 'spider' };
+          return { text: `Send nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
         }
-        return { text: 'Bhej diya.', agent: 'spider' };
+        return { text: 'Bhej diya.', agent: activeAgent };
       }
-      return { text: `Bhej doon? ${draft}`, pending: 'sendWhatsApp', agent: 'emerald' };
+      return { text: `Bhej doon? ${draft}`, pending: 'sendWhatsApp', agent: activeAgent };
     }
     case 'instagram': {
-      if (!intent.to && !intent.message) return { text: 'Instagram par kisko message bhejna hai aur kya likhna hai?', agent: 'spider' };
+      if (!intent.to && !intent.message) return { text: 'Instagram par kisko message bhejna hai aur kya likhna hai?', agent: activeAgent };
       deps.onStatus?.('Instagram DM khol raha hoon…');
       try {
         await UltronAutomation.instagramCompose({ to: intent.to, message: intent.message });
       } catch (e) {
-        return { text: `Instagram draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: 'spider' };
+        return { text: `Instagram draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: activeAgent };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
       if (deps.confirm) {
         const ok = await deps.confirm(`Instagram par bhej doon? ${draft}`);
-        if (!ok) return { text: 'Theek hai, nahi bheja. Instagram draft khula rakha hai.', agent: 'emerald' };
+        if (!ok) return { text: 'Theek hai, nahi bheja. Instagram draft khula rakha hai.', agent: activeAgent };
         try {
           await UltronAutomation.instagramSend();
         } catch (e) {
-          return { text: `Instagram send nahi hua: ${short(errMsg(e), 160)}`, agent: 'spider' };
+          return { text: `Instagram send nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
         }
-        return { text: 'Instagram par bhej diya.', agent: 'spider' };
+        return { text: 'Instagram par bhej diya.', agent: activeAgent };
       }
-      return { text: `Bhej doon? ${draft}`, pending: 'sendInstagram', agent: 'emerald' };
+      return { text: `Bhej doon? ${draft}`, pending: 'sendInstagram', agent: activeAgent };
     }
     case 'music': {
       deps.onStatus?.(`Music chala raha hoon: ${short(intent.query, 40)}…`);
       try {
         await UltronAutomation.playMusic({ query: intent.query });
-        return { text: `Gaana chala diya: ${short(intent.query, 80)}. Mic background me chalu rahega.`, agent: 'thunder' };
+        return { text: `Gaana chala diya: ${short(intent.query, 80)}. Mic background me chalu rahega.`, agent: activeAgent };
       } catch {
-        // Fallback to YouTube search URL
         try {
           const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(intent.query)}`;
           await UltronAutomation.openUrl({ url });
-          return { text: `YouTube par "${short(intent.query, 80)}" khol diya.`, agent: 'thunder' };
+          return { text: `YouTube par "${short(intent.query, 80)}" khol diya.`, agent: activeAgent };
         } catch (e) {
-          return { text: `Music nahi chala paya: ${short(errMsg(e), 160)}`, agent: 'thunder' };
+          return { text: `Music nahi chala paya: ${short(errMsg(e), 160)}`, agent: activeAgent };
         }
       }
     }
@@ -204,7 +259,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       deps.onCameraAsk?.(intent.ask);
       return {
         text: 'Camera Vision khol raha hoon. Frame capture karke batata hoon.',
-        agent: 'ultron',
+        agent: activeAgent,
         openCamera: true,
         cameraAsk: intent.ask,
       };
@@ -224,10 +279,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         const when = `${saved.recurrence === 'daily' ? 'Roz' : 'Ek baar'} ${formatRoutineTime(saved.hour, saved.minute)}`;
         return {
           text: `Routine save ho gaya! ${when}: ${short(saved.command, 100)}. ${saved.steps.length} agent steps scheduled.`,
-          agent: 'jarvis',
+          agent: activeAgent,
         };
       } catch (e) {
-        return { text: `Routine save nahi ho paya: ${short(errMsg(e), 160)}`, agent: 'jarvis' };
+        return { text: `Routine save nahi ho paya: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
     }
     case 'pipeline': {
@@ -238,7 +293,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
           {
             agent: 'jarvis',
             label: 'Mission plan kar raha hoon',
-            run: async () => 'Gemini → Vision → Instagram chain ready',
+            run: async () => 'Gemini → Vision → Spidey chain ready',
           },
           {
             agent: 'thunder',
@@ -252,7 +307,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
             },
           },
           {
-            agent: 'ultron',
+            agent: 'vision',
             label: 'Screen inspect kar raha hoon',
             run: async (ctx) => {
               const r = await readScreen().catch(() => null);
@@ -261,7 +316,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
             },
           },
           {
-            agent: 'spider',
+            agent: 'spidey',
             label: intent.target ? `Instagram par ${intent.target} khol raha hoon` : 'Instagram post screen ready kar raha hoon',
             run: async (ctx) => {
               ctx.targetApp = 'instagram';
@@ -277,7 +332,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
             },
           },
           {
-            agent: 'emerald',
+            agent: 'sentinel',
             label: 'Final confirmation gate',
             run: async (ctx) => {
               ctx.pendingAction = intent.target ? 'sendInstagram' : 'postInstagram';
@@ -290,9 +345,9 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         const q = intent.target
           ? `Instagram par ${intent.target} ko bhej doon? "Haan" bolo ya tap karo.`
           : 'Instagram par post/share finalize kar doon? Screen check karke "Haan" bolo.';
-        return { text: `${q}`, pending: result.pending, agent: 'emerald' };
+        return { text: `${q}`, pending: result.pending, agent: activeAgent };
       }
-      return { text: result.summary || 'Pipeline complete.', agent: 'jarvis' };
+      return { text: result.summary || 'Pipeline complete.', agent: activeAgent };
     }
     case 'readWhatsApp': {
       return readAlerts('whatsapp');
@@ -306,28 +361,28 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       try {
         await UltronAutomation.openApp({ app: intent.app });
       } catch (e) {
-        return { text: `${label} khol nahi paya: ${short(errMsg(e), 160)}` };
+        return { text: `${label} khol nahi paya: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
-      return { text: `${label} khol diya.` };
+      return { text: `${label} khol diya.`, agent: activeAgent };
     }
     case 'torch': {
       if (!isSkillEnabled('torch')) {
-        return { text: 'Torch skill off hai. Skills & Routines me enable karo.', agent: 'emerald' };
+        return { text: 'Torch skill off hai. Skills & Routines me enable karo.', agent: activeAgent };
       }
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       try {
         const res = await UltronAutomation.setTorch({ on: intent.on });
         return {
           text: res.on ? `Torch on kar diya ${owner}.` : `Torch band kar diya ${owner}.`,
-          agent: 'emerald',
+          agent: activeAgent,
         };
       } catch (e) {
-        return { text: `Torch toggle nahi hua: ${short(errMsg(e), 160)}`, agent: 'emerald' };
+        return { text: `Torch toggle nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
     }
     case 'deviceControl': {
       if (!isSkillEnabled(intent.action === 'set_alarm' ? 'reminder' : 'torch')) {
-        return { text: 'Ye hardware skill off hai. Skills & Routines me on karo.', agent: 'emerald' };
+        return { text: 'Ye hardware skill off hai. Skills & Routines me on karo.', agent: activeAgent };
       }
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       try {
@@ -340,35 +395,35 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         if (intent.action === 'set_alarm') {
           return {
             text: `Alarm set kar diya ${owner}: ${formatRoutineTime(intent.hour ?? 7, intent.minute ?? 0)}.`,
-            agent: 'jarvis',
+            agent: activeAgent,
           };
         }
-        return { text: `Ho gaya ${owner}: ${intent.action.replace(/_/g, ' ')}.`, agent: 'emerald' };
+        return { text: `Ho gaya ${owner}: ${intent.action.replace(/_/g, ' ')}.`, agent: activeAgent };
       } catch (e) {
-        return { text: `Device action fail hua: ${short(errMsg(e), 160)}`, agent: 'emerald' };
+        return { text: `Device action fail hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
     }
     case 'morningBriefing': {
       if (!isSkillEnabled('morning_briefing')) {
-        return { text: 'Morning Briefing skill off hai. Skills & Routines me on karo.', agent: 'neon' };
+        return { text: 'Morning Briefing skill off hai. Skills & Routines me on karo.', agent: activeAgent };
       }
       deps.onStatus?.('Overnight messages aur reminders check kar raha hoon…');
       const brief = await buildMorningBriefing({ markDone: true });
-      return { text: brief.text, agent: 'jarvis' };
+      return { text: brief.text, agent: activeAgent };
     }
     case 'reel': {
       if (!isSkillEnabled('daily_reel_post')) {
-        return { text: 'Daily Reel / Short skill off hai. Skills & Routines me enable karo.', agent: 'thunder' };
+        return { text: 'Daily Reel / Short skill off hai. Skills & Routines me enable karo.', agent: activeAgent };
       }
       deps.onStatus?.(`${intent.topic} ke liye 4-step Reel pipeline start…`);
       const out = await runReelPipeline(intent.topic, intent.platform, deps.onStatus);
-      return { text: out.text, pending: out.pending, agent: 'emerald' };
+      return { text: out.text, pending: out.pending, agent: activeAgent };
     }
     case 'openUnknown': {
       if (isSkillEnabled('open_app')) {
         try {
           const opened = await UltronAutomation.openAppByName({ name: intent.heard });
-          return { text: `${opened.app} khol diya.`, agent: 'spider' };
+          return { text: `${opened.app} khol diya.`, agent: activeAgent };
         } catch {
           // Fall through to suggestion / honest reply
         }
@@ -376,9 +431,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       if (intent.suggestion && intent.label) {
         return {
           text: `Did you mean ${intent.label}? "${short(intent.heard, 40)}" sahi naam nahi laga. Bolo "${intent.label} kholo".`,
+          agent: activeAgent,
         };
       }
-      return { text: `"${short(intent.heard, 40)}" naam ka app samajh nahi aaya. Exact naam bolo, jaise YouTube ya WhatsApp.` };
+      return { text: `"${short(intent.heard, 40)}" naam ka app samajh nahi aaya. Exact naam bolo, jaise YouTube ya WhatsApp.`, agent: activeAgent };
     }
     case 'askApp': {
       const name = intent.app === 'gemini' ? 'Gemini' : 'ChatGPT';
@@ -475,34 +531,35 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'screen': {
       const r = await readScreen().catch(() => null);
-      if (r?.text) return { text: r.text.slice(0, 1500), agent: 'ultron' };
+      if (r?.text) return { text: r.text.slice(0, 1500), agent: activeAgent };
       const shot = await captureScreen();
       const ans = await askWithMemory(intent.ask || 'Is screen par kya hai? Hindi me short batao.', {
         image: shot.image,
+        agentId: activeAgent,
         system: truthSystem(loadJarvisSettings().assistantName),
       });
-      return { text: stripVendorSelfIntro(ans, loadJarvisSettings().assistantName), agent: 'ultron' };
+      return { text: stripVendorSelfIntro(ans, loadJarvisSettings().assistantName), agent: activeAgent };
     }
     case 'upgrade': {
       deps.onStatus?.('Internet par research chal raha hai…');
       const rep = await researchUpgrades(intent.topic);
-      return { text: rep.hindi, agent: 'doom' };
+      return { text: rep.hindi, agent: activeAgent };
     }
     case 'search': {
       const aname = loadJarvisSettings().assistantName;
       const ans = await askWithMemory(
         `Search these for: ${intent.query}. Gar latest info pata ho to batao, warna clearly bolo ki live search nahi hua. Hindi me chhota jawab.`,
-        { system: truthSystem(aname) },
+        { agentId: activeAgent, system: truthSystem(aname) },
       );
-      return { text: stripVendorSelfIntro(ans, aname, userAskedBackendApi(intent.query)), agent: 'jarvis' };
+      return { text: stripVendorSelfIntro(ans, aname, userAskedBackendApi(intent.query)), agent: activeAgent };
     }
     case 'chat':
     default: {
-      if (!intent.text) return { text: `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: 'jarvis' };
+      if (!intent.text) return { text: `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent };
       const aname = loadJarvisSettings().assistantName;
       let raw = '';
       try {
-        raw = await askWithMemory(intent.text, { system: truthSystem(aname) });
+        raw = await askWithMemory(intent.text, { agentId: activeAgent, system: truthSystem(aname) });
       } catch (e) {
         if (loadExtendedPrefs().autoGeminiFallback && isSkillEnabled('gemini_fallback')) {
           const fb = await runGeminiWebFallback(intent.text, { onStatus: deps.onStatus });
@@ -511,7 +568,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
               return runIntent({ kind: 'openApp', app: fb.action.app as TargetApp }, deps);
             }
           }
-          return { text: fb.text, agent: fb.source === 'gemini' ? 'thunder' : 'jarvis' };
+          return { text: fb.text, agent: activeAgent };
         }
         throw e;
       }
@@ -533,7 +590,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
           return runIntent({ kind: 'screen', ask: action.ask || intent.text }, deps);
         }
       }
-      return { text: stripVendorSelfIntro(raw, aname, userAskedBackendApi(intent.text)), agent: 'jarvis' };
+      return { text: stripVendorSelfIntro(raw, aname, userAskedBackendApi(intent.text)), agent: activeAgent };
     }
   }
 }

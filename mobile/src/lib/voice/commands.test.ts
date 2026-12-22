@@ -246,4 +246,18 @@ describe('upgraded phone intents', () => {
     });
     expect(parseCommand('WhatsApp bhejo').kind).toBe('chat');
   });
+
+  it('parses live 9-agent switching and interconnected handoff commands without breaking theme phrases', () => {
+    expect(parseCommand('Switch to Ultron')).toEqual({ kind: 'switchAgent', agent: 'ultron' });
+    expect(parseCommand('Ultron par switch karo')).toEqual({ kind: 'switchAgent', agent: 'ultron' });
+    expect(parseCommand('Dilruba ko bulao')).toEqual({ kind: 'switchAgent', agent: 'dilruba' });
+    expect(parseCommand('Spidey aao')).toEqual({ kind: 'switchAgent', agent: 'spidey' });
+    expect(parseCommand('Spider Mode')).toEqual({ kind: 'theme', theme: 'spider' });
+
+    const handoff = parseCommand('Jarvis, Ultron se debug karwao aur Spidey se WhatsApp bhej do');
+    expect(handoff.kind).toBe('agentHandoff');
+    if (handoff.kind === 'agentHandoff') {
+      expect(handoff.tasks.map((t) => t.agent)).toEqual(['ultron', 'spidey']);
+    }
+  });
 });

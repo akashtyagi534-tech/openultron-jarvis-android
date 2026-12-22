@@ -49,7 +49,8 @@ export interface MemoryStore {
   clear(): Promise<void>;
 }
 
-const SECRET = /(password|passwd|pwd|otp|pin|api[_-]?key|secret|token)\s*[:=]\s*\S{4,}/i;
+const SECRET =
+  /(?:(password|passwd|pwd|api[_-]?key|secret|token)\s*(?::|=|\bis\b|\bhai\b)\s*\S{4,}|\b(?:otp|pin)\s*(?::|=|\bis\b|\bhai\b)?\s*\d{4,8}\b)/i;
 
 export function looksLikeSecret(text: string): boolean {
   return SECRET.test(text);

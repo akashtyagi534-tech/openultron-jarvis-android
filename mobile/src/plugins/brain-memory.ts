@@ -10,6 +10,17 @@ export type NativeMemory = {
   updated: number;
 };
 
+export type NativeAgentMemory = {
+  id: string;
+  agentId: string;
+  kind: string;
+  title: string;
+  body: string;
+  tags: string;
+  created: number;
+  updated: number;
+};
+
 /** Native SQLite-backed memory brain (BrainMemoryPlugin.java). */
 export interface BrainMemoryPlugin {
   put(options: { id?: string; kind?: string; title: string; body?: string; tags?: string[] }): Promise<{ memory: NativeMemory }>;
@@ -19,6 +30,12 @@ export interface BrainMemoryPlugin {
   delete(options: { id: string }): Promise<{ deleted: number }>;
   clear(): Promise<void>;
   stats(): Promise<{ count: number; db: string }>;
+
+  // Per-agent adaptive memory (`agent_memory` table keyed by `agent_id`)
+  putAgentMemory(options: { id?: string; agentId: string; kind?: string; title: string; body?: string; tags?: string }): Promise<{ memory: NativeAgentMemory }>;
+  allAgentMemory(options: { agentId: string; limit?: number }): Promise<{ memories: NativeAgentMemory[] }>;
+  searchAgentMemory(options: { agentId: string; query: string; limit?: number }): Promise<{ memories: NativeAgentMemory[] }>;
+  clearAgentMemory(options: { agentId: string }): Promise<void>;
 }
 
 export const BrainMemory = registerPlugin<BrainMemoryPlugin>('BrainMemory');

@@ -1,21 +1,32 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Play, Save, ShieldCheck, Volume2, Workflow, KeyRound, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Check, KeyRound, Play, RefreshCw, Save, ShieldCheck, Square, Trash2, Volume2, Workflow } from 'lucide-react';
 import {
+  ACTIVE_AGENT_EVENT,
   AGENTS_CHANGED_EVENT,
+  getActiveAgentId,
   loadAgents,
   loadPipelineRules,
   saveAgentOverride,
   savePipelineRules,
+  setActiveAgentId,
   type AgentDef,
+  type AgentId,
   type PipelineRules,
 } from '../lib/agents/registry';
 import {
+  clearAgentMemories,
+  listAgentMemories,
+  type AgentMemoryRow,
+} from '../lib/agents/agentMemory';
+import {
   ELEVENLABS_CHANGED_EVENT,
+  fetchAndAssignElevenLabsVoices,
   getElevenLabsKey,
   loadVoiceConfigs,
   saveAgentVoice,
   setElevenLabsKey,
   speakAsAgent,
+  stopAgentSpeech,
   type AgentVoiceConfig,
 } from '../lib/elevenlabs';
 import {
@@ -24,46 +35,58 @@ import {
   subscribePipeline,
   type PipelineEvent,
 } from '../lib/agents/pipeline';
-import { loadJarvisSettings } from '../lib/jarvis-settings';
-import type { ThemeId } from '../lib/themes';
+import { loadJarvisSettings, saveJarvisSettings } from '../lib/jarvis-settings';
+import { UltronAutomation } from '../plugins/automation';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
 /**
  * Agents & Pipeline screen:
- *  - Secure Android Keystore ElevenLabs API key
- *  - 8 customizable Jarvis agents (role, prompt, enable switch, Voice ID, stability, speed)
- *  - "Test Voice / Suno" preview button next to each agent
- *  - Multi-agent pipeline rules & live handoff tester
+ *  - Secure Android Keystore ElevenLabs API key (never hardcoded)
+ *  - Auto-fetch & assign 9 unique voices via GET /v1/voices
+ *  - "Test All 9 Voices" + per-agent "Suno" preview
+ *  - 9 customizable Shared-Tool Agents (Jarvis, Ultron, Spidey, Thunder, Vision,
+ *    Memory, Biz, Sentinel, Dilruba)
+ *  - Independent Per-Agent Adaptive Memory inspector (`agent_memory`)
  */
 export function AgentsPipelineTab() {
   const [agents, setAgents] = useState<AgentDef[]>(loadAgents);
-  const [voices, setVoices] = useState<Record<ThemeId, AgentVoiceConfig>>(loadVoiceConfigs);
+  const [activeAgent, setActiveAgent] = useState<AgentId>(getActiveAgentId);
+  const [voices, setVoices] = useState<Record<AgentId, AgentVoiceConfig>>(loadVoiceConfigs);
   const [rules, setRules] = useState<PipelineRules>(loadPipelineRules);
   const [hasKey, setHasKey] = useState(false);
   const [keyDraft, setKeyDraft] = useState('');
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
-  const [speakingId, setSpeakingId] = useState<ThemeId | null>(null);
+  const [speakingId, setSpeakingId] = useState<AgentId | null>(null);
+  const [testingAll, setTestingAll] = useState(false);
+  const cancelTestRef = useRef(false);
   const [demoRunning, setDemoRunning] = useState(false);
   const [events, setEvents] = useState<PipelineEvent[]>(() => getPipelineHistory().slice(-8));
-  const [expanded, setExpanded] = useState<ThemeId | null>('jarvis');
+  const [expanded, setExpanded] = useState<AgentId | null>('jarvis');
+  const [agentMems, setAgentMems] = useState<AgentMemoryRow[]>([]);
 
   const refresh = useCallback(async () => {
     setAgents(loadAgents());
+    setActiveAgent(getActiveAgentId());
     setVoices(loadVoiceConfigs());
     setRules(loadPipelineRules());
     const k = await getElevenLabsKey();
     setHasKey(!!k);
-  }, []);
+    if (expanded) {
+      setAgentMems(await listAgentMemories(expanded, 10).catch(() => []));
+    }
+  }, [expanded]);
 
   useEffect(() => {
     void refresh();
     const onSync = () => void refresh();
     window.addEventListener(AGENTS_CHANGED_EVENT, onSync);
+    window.addEventListener(ACTIVE_AGENT_EVENT, onSync);
     window.addEventListener(ELEVENLABS_CHANGED_EVENT, onSync);
     const unsub = subscribePipeline((_ev, hist) => setEvents(hist.slice(-8)));
     return () => {
       window.removeEventListener(AGENTS_CHANGED_EVENT, onSync);
+      window.removeEventListener(ACTIVE_AGENT_EVENT, onSync);
       window.removeEventListener(ELEVENLABS_CHANGED_EVENT, onSync);
       unsub();
     };
@@ -71,13 +94,40 @@ export function AgentsPipelineTab() {
 
   const saveKey = async (e: FormEvent) => {
     e.preventDefault();
+    const raw = keyDraft.trim();
     setErr('');
     setNote('');
     try {
-      await setElevenLabsKey(keyDraft);
-      setHasKey(!!keyDraft.trim());
+      await setElevenLabsKey(raw);
+      setHasKey(!!raw);
       setKeyDraft('');
-      setNote(keyDraft.trim() ? 'ElevenLabs API key securely saved in Android Keystore.' : 'ElevenLabs key removed.');
+      if (raw) {
+        try {
+          const synced = await fetchAndAssignElevenLabsVoices(raw);
+          setVoices(loadVoiceConfigs());
+          setNote(
+            synced.assigned
+              ? `ElevenLabs key saved & ${synced.assigned}/9 unique voices auto-assigned from your account.`
+              : 'ElevenLabs API key saved in Android Keystore. Built-in 9 distinct Voice IDs ready.',
+          );
+        } catch {
+          setNote('ElevenLabs API key saved in Android Keystore. Built-in 9 unique Voice IDs ready.');
+        }
+      } else {
+        setNote('ElevenLabs key removed — native Android TTS fallback active.');
+      }
+    } catch (ex) {
+      setErr(msg(ex));
+    }
+  };
+
+  const syncVoicesNow = async () => {
+    setErr('');
+    setNote('');
+    try {
+      const r = await fetchAndAssignElevenLabsVoices();
+      setVoices(loadVoiceConfigs());
+      setNote(r.assigned ? `Synced ${r.assigned} distinct voices from ElevenLabs.` : 'No ElevenLabs voices returned.');
     } catch (ex) {
       setErr(msg(ex));
     }
@@ -94,6 +144,15 @@ export function AgentsPipelineTab() {
     }
   };
 
+  const activateAgent = async (a: AgentDef) => {
+    setActiveAgentId(a.id);
+    setActiveAgent(a.id);
+    saveJarvisSettings({ theme: a.themeId, assistantName: a.name });
+    await UltronAutomation.setAssistantName({ name: a.name }).catch(() => undefined);
+    setNote(`${a.name} active! Every command aur tool ab ${a.name} chalayega.`);
+    await speakAsAgent(a.switchGreeting, a.id, loadJarvisSettings().ttsLang).catch(() => undefined);
+  };
+
   const testVoice = async (agent: AgentDef) => {
     setErr('');
     setNote('');
@@ -104,7 +163,7 @@ export function AgentsPipelineTab() {
       if (res.engine === 'elevenlabs') {
         setNote(`${agent.name} played via ElevenLabs.`);
       } else if (res.fallbackReason) {
-        setNote(`ElevenLabs fallback (${res.fallbackReason}) → ${res.engine} TTS used.`);
+        setNote(`${agent.name} fallback (${res.fallbackReason}) → ${res.engine} TTS used.`);
       } else {
         setNote(`${agent.name} played via ${res.engine} TTS (add ElevenLabs key for custom AI voice).`);
       }
@@ -115,19 +174,42 @@ export function AgentsPipelineTab() {
     }
   };
 
+  const testAllNineVoices = async () => {
+    if (testingAll) {
+      cancelTestRef.current = true;
+      stopAgentSpeech();
+      setTestingAll(false);
+      setSpeakingId(null);
+      return;
+    }
+    setTestingAll(true);
+    cancelTestRef.current = false;
+    setErr('');
+    const lang = loadJarvisSettings().ttsLang;
+    for (const a of agents) {
+      if (cancelTestRef.current) break;
+      setSpeakingId(a.id);
+      setNote(`Testing ${a.name} (${voices[a.id].voiceName || voices[a.id].voiceId})…`);
+      await speakAsAgent(a.switchGreeting, a.id, lang).catch(() => undefined);
+    }
+    setSpeakingId(null);
+    setTestingAll(false);
+    if (!cancelTestRef.current) setNote('Tested all 9 agent voices!');
+  };
+
   const runDemoPipeline = async () => {
     setDemoRunning(true);
     setErr('');
     setNote('');
     try {
-      const res = await agentPipeline.run('Gemini video → Instagram post (dry run)', [
-        { agent: 'jarvis', label: 'Breaking down mission steps', run: async () => 'Plan ready: Thunder → Vision → Spidey → Sentinel' },
-        { agent: 'thunder', label: 'Drafting Gemini video prompt', run: async (ctx) => { ctx.draft = 'Cinematic Hindi tech reel'; return 'Video prompt drafted'; } },
-        { agent: 'ultron', label: 'Checking screen layout for Share button', run: async () => 'Ready for MediaProjection/accessibility scan' },
-        { agent: 'spider', label: 'Preparing Instagram destination', run: async () => 'Target ready (dry run — app untouched)' },
-        { agent: 'emerald', label: 'Safety gate check', run: async (ctx) => { ctx.pendingAction = 'postInstagram'; return 'Confirmation enforced before any post'; } },
+      const res = await agentPipeline.run('Ultron audit → Spidey action → Dilruba report', [
+        { agent: 'jarvis', label: 'Orchestrating 9-agent handoff', run: async () => 'Plan ready: Ultron → Spidey → Vision → Dilruba' },
+        { agent: 'ultron', label: 'Running deep system/code analysis', run: async (ctx) => { ctx.draft = 'Audit clear'; return 'System analysis complete'; } },
+        { agent: 'spidey', label: 'Preparing shared app/tech action', run: async () => 'App bridge ready (shared tools)' },
+        { agent: 'dilruba', label: 'Warm Hindi status wrap-up ready', run: async () => 'Boss ke liye warm summary ready hai' },
+        { agent: 'sentinel', label: 'Final safety gate check', run: async (ctx) => { ctx.pendingAction = 'postInstagram'; return 'Approval gate enforced'; } },
       ]);
-      setNote(res.ok ? 'Demo pipeline complete — saare active agents connected hain.' : res.summary);
+      setNote(res.ok ? 'Demo pipeline complete — saare 9 shared-tool agents connected hain.' : res.summary);
     } finally {
       setDemoRunning(false);
     }
@@ -138,23 +220,23 @@ export function AgentsPipelineTab() {
       <style>{SA_CSS}</style>
 
       <Section
-        title="ElevenLabs Multi-Voice TTS"
-        hint="Secure Android Keystore me API key save karo. Key missing, quota khatam ya offline hone par Android native TTS automatically fallback ho jata hai."
+        title="ElevenLabs Multi-Voice TTS (9 Unique Voices)"
+        hint="Secure Android Keystore me API key paste karo (source code me kabhi store nahi hoti). Key save karte hi GET /v1/voices se 9 alag voices auto-assign hoti hain."
       >
         <form className="sa-card" onSubmit={(e) => void saveKey(e)}>
           <div className="sa-row">
             <KeyRound size={15} aria-hidden />
             <b>API Key</b>
-            <span className={`sa-badge ${hasKey ? 'on' : ''}`}>{hasKey ? 'SAVED' : 'NATIVE FALLBACK'}</span>
+            <span className={`sa-badge ${hasKey ? 'on' : ''}`}>{hasKey ? 'KEYSTORE SAVED' : 'NATIVE FALLBACK'}</span>
           </div>
           <div className="sa-row">
             <input
               type="password"
               className="sa-in"
-              style={{ flex: 1, minWidth: 160 }}
+              style={{ flex: 1, minWidth: 150 }}
               value={keyDraft}
               onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder={hasKey ? 'Replace ElevenLabs key (xi-…)' : 'Paste ElevenLabs API key'}
+              placeholder={hasKey ? 'Replace ElevenLabs key' : 'Paste ElevenLabs API key'}
               autoComplete="off"
             />
             <button type="submit" className="sa-btn primary sm" disabled={!keyDraft.trim()}>
@@ -166,35 +248,46 @@ export function AgentsPipelineTab() {
               </button>
             )}
           </div>
+          <div className="sa-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <button type="button" className="sa-btn sm primary" onClick={() => void testAllNineVoices()}>
+              {testingAll ? <Square size={12} aria-hidden /> : <Volume2 size={13} aria-hidden />}
+              {testingAll ? 'Stop Test' : 'Test All 9 Voices'}
+            </button>
+            {hasKey && (
+              <button type="button" className="sa-btn sm" onClick={() => void syncVoicesNow()}>
+                <RefreshCw size={12} aria-hidden /> Refresh /v1/voices
+              </button>
+            )}
+          </div>
         </form>
         {note && <p className="sa-ok">{note}</p>}
         {err && <p className="sa-err">{err}</p>}
       </Section>
 
       <Section
-        title="Pipeline Rules"
-        hint="8 agents aapas me context share karte hain. Sentinel confirmation gate hamesha ON rehta hai."
+        title="9-Agent Interconnected Pipeline"
+        hint="Har ek agent ke paas SAARE phone tools hain (no restrictions) aur apni independent adaptive SQLite memory hai. Bolkar switch karo: 'Switch to Ultron', 'Dilruba ko bulao'."
       >
         <div className="sa-card">
           <Toggle
             checked={rules.speakHandoffs}
             onChange={(speakHandoffs) => setRules(savePipelineRules({ speakHandoffs }))}
             label="Speak agent handoffs"
-            hint="Har agent apni ElevenLabs voice me status bolega jab task transfer hoga."
+            hint="Jab ek agent doosre ko task dega to apni ElevenLabs voice me bolega."
           />
           <Toggle
             checked={rules.injectMemory}
             onChange={(injectMemory) => setRules(savePipelineRules({ injectMemory }))}
-            label="Auto-inject Memory context"
-            hint="Har multi-agent task ke start me SQLite Brain context jodega."
+            label="Auto-inject Shared + Per-Agent Memory"
+            hint="Har turn me agent ki apni adaptive habits aur Shared Core notes inject honge."
           />
           <div className="sa-row" style={{ opacity: 0.9 }}>
             <ShieldCheck size={15} aria-hidden />
-            <small>Sentinel Safety Gate: <b>LOCKED ON</b> (Send / Post se pehle approval compulsory).</small>
+            <small>Sentinel Safety Gate: <b>LOCKED ON</b> (Send / Post se pehle Boss ka approval compulsory).</small>
           </div>
           <div className="sa-row">
             <button type="button" className="sa-btn primary sm" disabled={demoRunning} onClick={() => void runDemoPipeline()}>
-              <Workflow size={13} aria-hidden /> {demoRunning ? 'Running…' : 'Test 8-Agent Pipeline'}
+              <Workflow size={13} aria-hidden /> {demoRunning ? 'Running…' : 'Test 9-Agent Pipeline'}
             </button>
           </div>
           {events.length > 0 && (
@@ -210,20 +303,24 @@ export function AgentsPipelineTab() {
       </Section>
 
       <Section
-        title="8 Specialized Agents"
-        hint="Har agent ka role, system prompt, ElevenLabs Voice ID, stability aur speed customize karo."
+        title="All 9 Agents (Shared Tools + Unique Voices + Adaptive Memory)"
+        hint="Kisi bhi agent ko Activate karo ya uska naam, role, prompt, Voice ID aur adaptive memory dekho/edit karo."
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {agents.map((a) => {
             const v = voices[a.id];
             const open = expanded === a.id;
+            const isActive = activeAgent === a.id;
             return (
               <div
                 key={a.id}
                 className="sa-card"
-                style={{ borderColor: open ? a.accent : undefined, boxShadow: open ? `inset 0 0 0 1px ${a.accent}55` : undefined }}
+                style={{
+                  borderColor: isActive || open ? a.accent : undefined,
+                  boxShadow: isActive ? `inset 0 0 0 1.5px ${a.accent}` : undefined,
+                }}
               >
-                <div className="sa-row" style={{ justifyContent: 'space-between' }}>
+                <div className="sa-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                   <button
                     type="button"
                     onClick={() => setExpanded(open ? null : a.id)}
@@ -237,6 +334,7 @@ export function AgentsPipelineTab() {
                       padding: 0,
                       textAlign: 'left',
                       flex: 1,
+                      minWidth: 120,
                     }}
                   >
                     <span
@@ -250,9 +348,18 @@ export function AgentsPipelineTab() {
                       }}
                     />
                     <span>
-                      <b style={{ display: 'block', fontSize: 14 }}>{a.name}</b>
-                      <small style={{ opacity: 0.72, fontSize: 11 }}>{a.tools.join(' · ')}</small>
+                      <b style={{ display: 'block', fontSize: 14 }}>
+                        {a.name} {isActive ? '★' : ''}
+                      </b>
+                      <small style={{ opacity: 0.72, fontSize: 11 }}>{a.voiceStyle}</small>
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`sa-btn sm ${isActive ? 'primary' : ''}`}
+                    onClick={() => void activateAgent(a)}
+                  >
+                    {isActive && <Check size={12} aria-hidden />} {isActive ? 'Active' : 'Use'}
                   </button>
                   <button
                     type="button"
@@ -271,17 +378,30 @@ export function AgentsPipelineTab() {
                     />
                   )}
                 </div>
-                <small style={{ opacity: 0.8, fontSize: 12, lineHeight: 1.35 }}>{a.roleHi}</small>
+                <small style={{ opacity: 0.82, fontSize: 12, lineHeight: 1.35 }}>{a.roleHi}</small>
 
                 {open && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
+                    <small style={{ opacity: 0.7, fontSize: 10.5 }}>
+                      Shared Tools: ALL ({a.tools.join(', ')})
+                    </small>
                     <label style={{ fontSize: 11.5, opacity: 0.85 }}>
-                      ElevenLabs Voice ID
+                      Agent Name
+                      <input
+                        className="sa-in"
+                        style={{ width: '100%', marginTop: 4 }}
+                        value={a.name}
+                        maxLength={24}
+                        onChange={(e) => setAgents(saveAgentOverride(a.id, { name: e.target.value }))}
+                      />
+                    </label>
+                    <label style={{ fontSize: 11.5, opacity: 0.85 }}>
+                      ElevenLabs Voice ID {v.voiceName ? `(${v.voiceName})` : ''}
                       <input
                         className="sa-in"
                         style={{ width: '100%', marginTop: 4 }}
                         value={v.voiceId}
-                        onChange={(e) => setVoices(saveAgentVoice(a.id, { voiceId: e.target.value }))}
+                        onChange={(e) => setVoices(saveAgentVoice(a.id, { voiceId: e.target.value, voiceName: undefined }))}
                         placeholder="Voice ID"
                       />
                     </label>
@@ -312,15 +432,6 @@ export function AgentsPipelineTab() {
                       </label>
                     </div>
                     <label style={{ fontSize: 11.5, opacity: 0.85 }}>
-                      Role / Description
-                      <input
-                        className="sa-in"
-                        style={{ width: '100%', marginTop: 4 }}
-                        value={a.role}
-                        onChange={(e) => setAgents(saveAgentOverride(a.id, { role: e.target.value }))}
-                      />
-                    </label>
-                    <label style={{ fontSize: 11.5, opacity: 0.85 }}>
                       System Prompt
                       <textarea
                         className="sa-in"
@@ -330,6 +441,30 @@ export function AgentsPipelineTab() {
                         onChange={(e) => setAgents(saveAgentOverride(a.id, { systemPrompt: e.target.value }))}
                       />
                     </label>
+                    <div style={{ padding: '6px 8px', borderRadius: 8, background: 'rgba(255,255,255,0.04)' }}>
+                      <div className="sa-row" style={{ justifyContent: 'space-between' }}>
+                        <small><b>Adaptive Memory ({agentMems.length})</b></small>
+                        {agentMems.length > 0 && (
+                          <button
+                            type="button"
+                            className="sa-btn sm danger"
+                            onClick={() => void clearAgentMemories(a.id).then(() => setAgentMems([]))}
+                          >
+                            Clear {a.name} memory
+                          </button>
+                        )}
+                      </div>
+                      {agentMems.slice(0, 4).map((m) => (
+                        <small key={m.id} style={{ display: 'block', opacity: 0.78, fontSize: 11, marginTop: 3 }}>
+                          • [{m.kind}] {m.title}
+                        </small>
+                      ))}
+                      {!agentMems.length && (
+                        <small style={{ opacity: 0.6, fontSize: 11 }}>
+                          Is agent se baat karne par yeh aapki habits & tone automatically seekhega.
+                        </small>
+                      )}
+                    </div>
                     <div className="sa-row">
                       <button type="button" className="sa-btn sm" onClick={() => void testVoice(a)}>
                         <Play size={12} aria-hidden /> Test Voice / Suno

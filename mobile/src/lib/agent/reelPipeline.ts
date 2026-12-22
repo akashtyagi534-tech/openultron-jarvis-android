@@ -84,7 +84,7 @@ export async function runReelPipeline(
       },
     },
     {
-      agent: 'ultron',
+      agent: 'vision',
       label: 'Video generation (CinePop / Gemini) check kar raha hoon',
       run: async (ctx) => {
         const cineCfg = loadIntegrationConfig().cinepop;
@@ -105,7 +105,7 @@ export async function runReelPipeline(
       },
     },
     {
-      agent: 'spider',
+      agent: 'spidey',
       label: `${appLabel} upload screen & caption ready kar raha hoon`,
       run: async () => {
         const staged = await UltronAutomation.prepareReelUpload({ app: platform, caption: generatedCaption }).catch(() => ({
@@ -116,7 +116,7 @@ export async function runReelPipeline(
       },
     },
     {
-      agent: 'emerald',
+      agent: 'sentinel',
       label: 'Public post safety confirmation gate',
       run: async (ctx) => {
         ctx.pendingAction = 'postInstagram';

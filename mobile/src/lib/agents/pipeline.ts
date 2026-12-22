@@ -7,7 +7,7 @@
  * ElevenLabs voice.
  */
 import type { ThemeId } from '../themes';
-import { getAgent, loadPipelineRules } from './registry';
+import { getAgent, loadPipelineRules, normalizeAgentId, type AgentId } from './registry';
 import { speakAsAgent } from '../elevenlabs';
 import { memoryContext } from '../memory/brain';
 
@@ -16,9 +16,9 @@ export type PipelineStatus = 'idle' | 'working' | 'handoff' | 'confirming' | 'do
 export type PipelineEvent = {
   id: number;
   ts: number;
-  agent: ThemeId;
+  agent: AgentId;
   agentName: string;
-  fromAgent?: ThemeId;
+  fromAgent?: AgentId;
   label: string;
   detail?: string;
   status: PipelineStatus;
@@ -33,12 +33,12 @@ export type PipelineContext = {
   targetApp?: string;
   targetUser?: string;
   message?: string;
-  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram';
+  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel';
   logs: string[];
 };
 
 export type PipelineStep = {
-  agent: ThemeId;
+  agent: AgentId | ThemeId;
   label: string;
   /** Optional parallel group key; consecutive steps sharing a key run via Promise.all. */
   parallelGroup?: string;
@@ -49,7 +49,7 @@ export type PipelineRunResult = {
   ok: boolean;
   summary: string;
   ctx: PipelineContext;
-  pending?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram';
+  pending?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel';
 };
 
 let seq = 1;
@@ -78,10 +78,21 @@ export function subscribePipeline(fn: (event: PipelineEvent, history: PipelineEv
   };
 }
 
-export function emitPipelineEvent(ev: Omit<PipelineEvent, 'id' | 'ts' | 'agentName'>): PipelineEvent {
-  const agent = getAgent(ev.agent);
+export function emitPipelineEvent(ev: {
+  agent: AgentId | ThemeId;
+  fromAgent?: AgentId | ThemeId;
+  label: string;
+  detail?: string;
+  status: PipelineStatus;
+}): PipelineEvent {
+  const norm = normalizeAgentId(ev.agent);
+  const agent = getAgent(norm);
   const full: PipelineEvent = {
-    ...ev,
+    agent: norm,
+    fromAgent: ev.fromAgent ? normalizeAgentId(ev.fromAgent) : undefined,
+    label: ev.label,
+    detail: ev.detail,
+    status: ev.status,
     id: seq++,
     ts: Date.now(),
     agentName: agent.shortName,
@@ -93,7 +104,7 @@ export function emitPipelineEvent(ev: Omit<PipelineEvent, 'id' | 'ts' | 'agentNa
   return full;
 }
 
-async function maybeSpeak(agentId: ThemeId, text: string, speak?: boolean): Promise<void> {
+async function maybeSpeak(agentId: AgentId | ThemeId, text: string, speak?: boolean): Promise<void> {
   const rules = loadPipelineRules();
   if (!(speak ?? rules.speakHandoffs)) return;
   await speakAsAgent(text, agentId).catch(() => undefined);
@@ -116,15 +127,15 @@ export async function runAgentPipeline(
   };
 
   if (rules.injectMemory && !ctx.memory) {
-    const memAgent = getAgent('neon');
+    const memAgent = getAgent('memory');
     if (memAgent.enabled) {
-      emitPipelineEvent({ agent: 'neon', fromAgent: 'jarvis', label: 'Loading memory context', status: 'working' });
+      emitPipelineEvent({ agent: 'memory', fromAgent: 'jarvis', label: 'Loading memory context', status: 'working' });
       ctx.memory = await memoryContext(goal).catch(() => '');
       if (ctx.memory) ctx.logs.push('Memory injected context.');
     }
   }
 
-  let prevAgent: ThemeId = 'jarvis';
+  let prevAgent: AgentId = 'jarvis';
   let i = 0;
   try {
     while (i < steps.length) {
@@ -143,33 +154,34 @@ export async function runAgentPipeline(
 
       await Promise.all(
         batch.map(async (s) => {
-          const def = getAgent(s.agent);
+          const agentId = normalizeAgentId(s.agent);
+          const def = getAgent(agentId);
           if (!def.enabled && !def.locked) {
             ctx.logs.push(`${def.shortName} skipped (disabled).`);
             return;
           }
           emitPipelineEvent({
-            agent: s.agent,
-            fromAgent: prevAgent !== s.agent ? prevAgent : undefined,
+            agent: agentId,
+            fromAgent: prevAgent !== agentId ? prevAgent : undefined,
             label: s.label,
-            status: prevAgent !== s.agent ? 'handoff' : 'working',
+            status: prevAgent !== agentId ? 'handoff' : 'working',
           });
-          await maybeSpeak(s.agent, s.label, opts.speak);
+          await maybeSpeak(agentId, s.label, opts.speak);
           const note = await s.run(ctx);
           if (note) ctx.logs.push(`${def.shortName}: ${note}`);
           emitPipelineEvent({
-            agent: s.agent,
+            agent: agentId,
             label: note || s.label,
-            status: ctx.pendingAction && s.agent === 'emerald' ? 'confirming' : 'working',
+            status: ctx.pendingAction && agentId === 'sentinel' ? 'confirming' : 'working',
           });
         }),
       );
-      prevAgent = batch[batch.length - 1].agent;
+      prevAgent = normalizeAgentId(batch[batch.length - 1].agent);
     }
 
     const finalMsg = ctx.logs[ctx.logs.length - 1] || 'Pipeline complete.';
     emitPipelineEvent({
-      agent: ctx.pendingAction ? 'emerald' : 'jarvis',
+      agent: ctx.pendingAction ? 'sentinel' : 'jarvis',
       label: ctx.pendingAction ? 'Waiting for confirmation' : 'Pipeline complete',
       detail: finalMsg,
       status: ctx.pendingAction ? 'confirming' : 'done',

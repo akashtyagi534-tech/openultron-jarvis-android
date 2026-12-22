@@ -41,7 +41,7 @@ describe('agentPipeline — 8-agent handoff bus', () => {
     const res = await runAgentPipeline('Gemini video to Instagram', [
       { agent: 'jarvis', label: 'Plan', run: async () => 'Planned' },
       { agent: 'thunder', label: 'Draft A', parallelGroup: 'prep', run: async (ctx) => { ctx.draft = 'prompt'; return 'Drafted'; } },
-      { agent: 'ultron', label: 'Scan B', parallelGroup: 'prep', run: async (ctx) => { ctx.screenText = 'Share'; return 'Scanned'; } },
+      { agent: 'vision', label: 'Scan B', parallelGroup: 'prep', run: async (ctx) => { ctx.screenText = 'Share'; return 'Scanned'; } },
       { agent: 'spider', label: 'Open IG', run: async () => 'Ready' },
       { agent: 'emerald', label: 'Confirm', run: async (ctx) => { ctx.pendingAction = 'postInstagram'; return 'Waiting'; } },
     ]);
@@ -70,5 +70,23 @@ describe('agentPipeline — 8-agent handoff bus', () => {
     expect(res.ok).toBe(true);
     expect(ran).toEqual(['emerald']);
     expect(res.summary).toContain('THUNDER skipped');
+  });
+
+  it('supports Dilruba, Ultron, and Spidey handoffs across all 9 shared-tool agents', async () => {
+    const seen: string[] = [];
+    const unsub = subscribePipeline((ev) => {
+      if (ev.status === 'handoff' || ev.status === 'working') seen.push(`${ev.fromAgent ?? ''}->${ev.agentName}`);
+    });
+    const res = await runAgentPipeline('Ultron se debug aur Dilruba se reply', [
+      { agent: 'jarvis', label: 'Route', run: async () => 'Routed' },
+      { agent: 'ultron', label: 'Debug', run: async () => 'Analyzed' },
+      { agent: 'dilruba', label: 'Comfort & Music', run: async () => 'Playing' },
+    ]);
+    unsub();
+
+    expect(res.ok).toBe(true);
+    expect(seen).toContain('->JARVIS');
+    expect(seen).toContain('jarvis->ULTRON');
+    expect(seen).toContain('ultron->DILRUBA');
   });
 });

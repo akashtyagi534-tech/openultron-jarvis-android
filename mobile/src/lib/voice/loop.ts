@@ -17,7 +17,7 @@ import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { stripVendorSelfIntro } from '../identity';
 import { speakAsAgent } from '../elevenlabs';
-import { getTheme, type ThemeId } from '../themes';
+import { getActiveAgentId, getAgent, type AgentId } from '../agents/registry';
 import { parseCommand, yesNo } from './commands';
 
 export type LoopStateName = 'off' | 'listening' | 'thinking' | 'confirming';
@@ -49,7 +49,7 @@ export class VoiceLoop {
   private wake = true;
   private handle?: PluginListenerHandle;
   private pending?: PendingAction;
-  private activeAgent: ThemeId = 'jarvis';
+  private activeAgent: AgentId = getActiveAgentId();
   private listeners = new Set<(s: LoopState) => void>();
   private current: LoopState = { state: 'off', turns: [] };
   private nextTurnId = 1;
@@ -90,11 +90,11 @@ export class VoiceLoop {
   private overlay(line: string): void {
     try {
       const prefs = loadJarvisSettings();
-      const theme = getTheme(prefs.theme);
+      const agent = getAgent(getActiveAgentId());
       void UltronAutomation.updateOverlay({
-        title: prefs.assistantName,
+        title: agent.name || prefs.assistantName,
         line: short(line, 160),
-        color: theme.accent,
+        color: agent.accent,
         visible: !!line.trim(),
       }).catch(() => undefined);
     } catch {
@@ -190,11 +190,11 @@ export class VoiceLoop {
     }
   }
 
-  private async say(text: string, agentId?: ThemeId): Promise<void> {
+  private async say(text: string, agentId?: AgentId): Promise<void> {
     if (!text) return;
     const prefs = loadJarvisSettings();
     const safe = stripVendorSelfIntro(short(text, 600), prefs.assistantName);
-    const speaker = agentId ?? this.activeAgent ?? prefs.theme ?? 'jarvis';
+    const speaker = agentId ?? getActiveAgentId();
     await speakAsAgent(safe, speaker, prefs.ttsLang).catch(() => undefined);
   }
 
@@ -216,9 +216,10 @@ export class VoiceLoop {
     if (text === '__WAKE__') {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       const ack = `Haan bolo, ${owner}`;
+      const active = getActiveAgentId();
       this.overlay(ack);
       this.set({ state: 'listening', reply: ack });
-      await this.say(ack, 'jarvis');
+      await this.say(ack, active);
       return;
     }
     this.turn('you', text);
@@ -251,7 +252,7 @@ export class VoiceLoop {
       const safeText = stripVendorSelfIntro(reply.text, prefs.assistantName);
       this.turn('jarvis', safeText);
       this.overlay(safeText);
-      await this.say(safeText, reply.agent ?? prefs.theme);
+      await this.say(safeText, reply.agent ?? getActiveAgentId());
       this.set({
         state: reply.pending ? 'confirming' : this.running ? 'listening' : 'off',
         heard: text,
@@ -281,7 +282,7 @@ export class VoiceLoop {
       const msg = `Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`;
       this.turn('jarvis', msg);
       this.overlay(msg);
-      await this.say(msg, 'emerald');
+      await this.say(msg, getActiveAgentId());
       this.set({ state: doneState, pending: undefined, reply: msg });
       return;
     }
@@ -303,13 +304,13 @@ export class VoiceLoop {
       }
       this.turn('jarvis', msg);
       this.overlay(msg);
-      await this.say(msg, 'spider');
+      await this.say(msg, getActiveAgentId());
       this.set({ state: doneState, pending: undefined, reply: msg });
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Send nahi hua: ${short(m, 240)}`);
       this.overlay(`Send nahi hua: ${short(m, 120)}`);
-      await this.say(`Send nahi hua: ${short(m, 180)}`, 'emerald');
+      await this.say(`Send nahi hua: ${short(m, 180)}`, getActiveAgentId());
       this.set({ state: doneState, pending: undefined, reply: m });
     }
   }

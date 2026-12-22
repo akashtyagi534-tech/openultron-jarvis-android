@@ -9,6 +9,7 @@ import type { TargetApp } from '../../plugins/automation';
 import { matchThemeSpeech, type ThemeId } from '../themes';
 import { parseMathRequest } from '../offline/math';
 import { parseRoutinePhrase, type RoutineStepSpec } from '../routines/scheduler';
+import { loadAgents, matchAgentSwitchSpeech, type AgentId } from '../agents/registry';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -67,6 +68,8 @@ export type Intent =
   | { kind: 'screen'; ask: string }
   | { kind: 'upgrade'; topic: string }
   | { kind: 'search'; query: string }
+  | { kind: 'switchAgent'; agent: AgentId }
+  | { kind: 'agentHandoff'; tasks: Array<{ agent: AgentId; task: string }> }
   | { kind: 'theme'; theme: ThemeId }
   | { kind: 'setName'; name: string }
   | { kind: 'math'; raw: string; expr: string; value: number }
@@ -133,6 +136,26 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       label: routine.label,
       steps: routine.steps,
     };
+  }
+
+  // 0a1. Interconnected multi-agent handoff ("Ultron se debug karwao aur Spidey se WhatsApp bhej do")
+  if (/\b(?:aur|then|phir|and)\b/i.test(low)) {
+    const clauses = clean
+      .split(/\s+(?:aur|and|then|phir)\s+|,\s*/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (clauses.length >= 2) {
+      const agents = loadAgents();
+      const tasks: Array<{ agent: AgentId; task: string }> = [];
+      for (const c of clauses) {
+        const hit = agents.find((a) => new RegExp(`\\b${a.name}\\b`, 'i').test(c));
+        if (hit) tasks.push({ agent: hit.id, task: c });
+      }
+      const uniqueIds = new Set(tasks.map((t) => t.agent));
+      if (uniqueIds.size >= 2) {
+        return { kind: 'agentHandoff', tasks };
+      }
+    }
   }
 
   // 0a. Torch / flashlight ("torch on kar do", "flashlight band karo").
@@ -364,7 +387,17 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'camera', ask: clean };
   }
 
-  // 2d. HUD / voice mode by name ("Spider Mode", "activate Doom Mode"…).
+  // 2d. Live 9-Agent voice switching ("Switch to Ultron", "Ultron par switch karo", "Dilruba ko bulao")
+  // runs before theme matching unless the user explicitly asked for a HUD "mode"/"theme".
+  const explicitHudTheme = /\b(mode|theme|arc reactor|makkad|jaala|neon blue)\b/i.test(raw);
+  if (!explicitHudTheme) {
+    const switched =
+      matchAgentSwitchSpeech(clean) ??
+      (/\b(switch|change|activate|call|bulao|lao|aao)\b/i.test(raw) ? matchAgentSwitchSpeech(raw) : null);
+    if (switched) return { kind: 'switchAgent', agent: switched.id };
+  }
+
+  // 2d2. HUD / voice mode by name ("Spider Mode", "activate Doom Mode"…).
   // Also check the raw phrase so "Jarvis Mode" works even though "Jarvis" is
   // normally stripped as the wake word.
   const theme =

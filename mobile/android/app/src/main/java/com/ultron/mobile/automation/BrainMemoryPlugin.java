@@ -115,4 +115,62 @@ public class BrainMemoryPlugin extends Plugin {
         ret.put("db", "sqlite:ultron-memory.db");
         call.resolve(ret);
     }
+
+    // --------------------------------------------------- Per-Agent Adaptive Memory
+    @PluginMethod
+    public void putAgentMemory(PluginCall call) {
+        String agentId = call.getString("agentId", "jarvis");
+        String title = call.getString("title", "");
+        String body = call.getString("body", "");
+        if (looksLikeSecret(title, body)) {
+            call.reject("Password/OTP/PIN agent memory me save nahi hota.");
+            return;
+        }
+        try {
+            org.json.JSONObject m = db.putAgent(
+                    call.getString("id", ""),
+                    agentId,
+                    call.getString("kind", "habit"),
+                    title,
+                    body,
+                    call.getString("tags", "")
+            );
+            JSObject ret = new JSObject();
+            ret.put("memory", m);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not save agent memory.", e);
+        }
+    }
+
+    @PluginMethod
+    public void allAgentMemory(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("memories", db.allAgent(call.getString("agentId", "jarvis"), call.getInt("limit", 40)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not read agent memory.", e);
+        }
+    }
+
+    @PluginMethod
+    public void searchAgentMemory(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("memories", db.searchAgent(
+                    call.getString("agentId", "jarvis"),
+                    call.getString("query", ""),
+                    call.getInt("limit", 12)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not search agent memory.", e);
+        }
+    }
+
+    @PluginMethod
+    public void clearAgentMemory(PluginCall call) {
+        db.clearAgent(call.getString("agentId", "jarvis"));
+        call.resolve();
+    }
 }
