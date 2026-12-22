@@ -356,16 +356,15 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
 
   // 2. WhatsApp compose / send.
   if (waWord) {
-    // Drop leading filler + "WhatsApp" + open/bridge phrases like:
+    // Drop leading filler phrases, open/launch verbs, and Hinglish conjunctions like:
     // "mere phone mein WhatsApp kholo aur Neelam ko hay bhejo" -> "Neelam ko hay bhejo".
+    // "Whatsapp open karo or Amit big basket ko hi send karo" -> "Amit big basket ko hi send karo".
+    const leadingWaNoise =
+      /^(?:[\s,]+|(?:mere|mera|meri|my)\s+(?:phone|mobile)\s+(?:me|mein|par|pe)\b\s*|(?:(?:ko|app)\s+)?(?:kholo|khol\s*do|khol\s*kar|kholkar|open(?:\s*karo|\s*kar\s*do|\s*karke)?|launch(?:\s*karo)?|chalu\s*karo)\b\s*|(?:or|aur|and|then|phir|fir)\b\s*)+/i;
+    const stripWaLead = (s: string) => s.replace(leadingWaNoise, '').trim();
+
     let wa = clean.replace(/^.*?whats\s?app(?:\s+(?:par|pe|se|pr|me|mein|on))?\s*/i, '').trim();
-    wa = wa
-      .replace(
-        /^(?:(?:ko|app)\s+)?(?:kholo|khol\s*do|khol\s*kar|kholkar|open(?:\s*karo|\s*kar\s*do|\s*karke)?|launch(?:\s*karo)?|chalu\s*karo)\s*(?:aur|and|then|phir|,)?\s*/i,
-        '',
-      )
-      .replace(/^(?:aur|and|then|phir)\s+/i, '')
-      .trim();
+    wa = stripWaLead(wa);
 
     let to = '';
     let message = '';
@@ -375,21 +374,20 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     // Pattern C: "WhatsApp pe Ayush search karke hi bhejo"
     const searchThenSend = wa.match(/^(.+?)\s+(?:ko\s+)?search\s+(?:karke|kar\s*ke)\s+(.+?)\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)?$/i);
     if (colon) {
-      to = cleanText(colon[1].replace(/\s+ko$/i, ''));
+      to = cleanText(stripWaLead(colon[1].replace(/\s+ko$/i, '')));
       message = cleanText(colon[2].replace(/\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)$/i, ''));
     } else if (searchThenSend) {
-      to = cleanText(searchThenSend[1].replace(/\b(search|karo|karke)\b/gi, ' '));
+      to = cleanText(stripWaLead(searchThenSend[1].replace(/\b(search|karo|karke)\b/gi, ' ')));
       message = cleanText(searchThenSend[2].replace(/\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)$/i, ''));
     } else {
       // Pattern B: "WhatsApp par Amit ko message bhejo ki kal aaunga"
       const toMatch = wa.match(/(.+?)\s+ko\b/i);
       to = cleanText(
-        (toMatch?.[1] ?? '')
-          .replace(/^(?:mere|mera|meri|my)\s+(?:phone|mobile)\s+(?:me|mein|par|pe)\s+/i, '')
-          .replace(/^(?:kholo|khol\s*kar|kholkar|open|aur|and|then|phir)\s+/i, '')
+        stripWaLead(toMatch?.[1] ?? '')
           .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho|kaho|search|karke|kholo|kholkar|open|aur)\b/gi, ' ')
           .replace(/[:\-]+/g, ' '),
       );
+      to = cleanText(stripWaLead(to));
       const msgMatch =
         wa.match(/(?:message|msg|sandesh|text)?\s*(?:bhejo|bhej do|send karo|likho|kaho)\s*(?:ki|:|-)?\s*(.+)$/i) ??
         wa.match(/(?:ki|:)\s*(.+)$/i);

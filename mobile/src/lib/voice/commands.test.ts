@@ -274,6 +274,24 @@ describe('upgraded phone intents', () => {
       message: 'hello',
       send: true,
     });
+    expect(parseCommand('Whatsapp open karo or Amit big basket ko hi send karo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Amit big basket',
+      message: 'hi',
+      send: true,
+    });
+    expect(parseCommand('mere phone mein WhatsApp kholo fir Neelam ko hello bhejo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Neelam',
+      message: 'hello',
+      send: true,
+    });
+    expect(parseCommand('WhatsApp open karo and Rahul ko ok bhejo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Rahul',
+      message: 'ok',
+      send: true,
+    });
   });
 
   it('parses War Room meeting, daily scheduling, and multi-agent co-creation commands', () => {
