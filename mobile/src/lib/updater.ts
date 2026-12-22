@@ -1,31 +1,27 @@
 /**
- * Approval-based self-updater.
+ * In-app updater backed by GitHub Releases (with optional Ed25519 manifest
+ * verification for power users).
  *
- * Rules it follows (see docs/ARCHITECTURE.md):
- *  - a check may only recommend, never install;
- *  - the manifest must be signed by the user's trusted Ed25519 key;
- *  - the APK is downloaded only after the user approves, and is checked
- *    against the signed SHA-256 before anything is handed to Android;
- *  - Android's own installer confirmation is the last step;
- *  - every step is written to a visible audit log.
+ * Default flow (1-tap auto-update):
+ *  - checks GitHub Releases (`latest`) on app launch, setup/link completion,
+ *    app resume, and manual check;
+ *  - compares the real installed Android versionCode / versionName against the
+ *    latest release (`update-info.json` + GitHub asset metadata);
+ *  - downloads the APK natively over HTTPS (GitHub domains only) into app
+ *    cache while computing SHA-256 and checking package identity;
+ *  - hands the APK to Android's system installer via FileProvider +
+ *    REQUEST_INSTALL_PACKAGES (Android verifies the persistent keystore
+ *    signature before installing in-place over the existing app).
  *
- * Manifest envelope (served as JSON):
- *   {
- *     "payload":   "<base64 of the manifest JSON>",
- *     "signature": "<base64 Ed25519 signature over the payload bytes>"
- *   }
- * Manifest JSON:
- *   {
- *     "version": "1.1.0", "versionCode": 2,
- *     "apkUrl": "https://…/ultron.apk", "sha256": "<hex>", "size": 12345,
- *     "notes": "what changed", "securityChanges": ["…"], "minAndroid": 26,
- *     "recommended": "why you should care", "publishedAt": "2026-12-22"
- *   }
+ * Optional signed manifest flow (Ed25519):
+ *  - when the user sets a trusted public key, checkForUpdate() verifies the
+ *    signed envelope before downloading.
  */
+import { Capacitor } from '@capacitor/core';
 import { verifyAsync } from '@noble/ed25519';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { ApkInstaller } from '../plugins/apk-installer';
-import { APP_VERSION } from './version';
+import { APP_VERSION, APP_VERSION_CODE } from './version';
 
 export type UpdateManifest = {
   version: string;
@@ -42,6 +38,27 @@ export type UpdateManifest = {
 
 export type SignedManifest = { payload: string; signature: string };
 
+export type AvailableReleaseUpdate = {
+  version: string;
+  versionCode?: number;
+  tag: string;
+  apkUrl: string;
+  apkName: string;
+  sha256?: string;
+  size?: number;
+  notes?: string;
+  minAndroid?: number;
+  publishedAt?: string;
+  releaseUrl: string;
+};
+
+export type InstalledVersion = {
+  version: string;
+  versionCode: number;
+};
+
+export const CHECK_UPDATE_EVENT = 'ultron:check-update';
+
 const PUBKEY_KEY = 'ultron.update.pubkey';
 const URL_KEY = 'ultron.update.url';
 const AUDIT_KEY = 'ultron.update.audit';
@@ -49,6 +66,8 @@ const AUDIT_KEY = 'ultron.update.audit';
 export const GITHUB_REPO = 'akashtyagi534-tech/openultron-jarvis-android';
 const DEFAULT_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/update-manifest.json`;
 const APK_FILE = 'ultron-update.apk';
+const PREFERRED_APK_NAME = 'ultron-mobile.apk';
+const UPDATE_INFO_NAME = 'update-info.json';
 
 // ------------------------------------------------------------------ settings
 export const getUpdatePublicKey = (): string =>
@@ -67,6 +86,12 @@ export const setManifestUrl = (url: string): void => {
   if (u) localStorage.setItem(URL_KEY, u);
   else localStorage.removeItem(URL_KEY);
 };
+
+/** Trigger an immediate background update check (used after setup/link/sign-in). */
+export function triggerUpdateCheck(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(CHECK_UPDATE_EVENT));
+}
 
 // ------------------------------------------------------------------ audit log
 export type AuditEntry = { ts: number; action: string; version?: string; detail: string };
@@ -106,18 +131,41 @@ const toBase64 = (b: Uint8Array): string => {
   return btoa(s);
 };
 
+export function normalizeSha256(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().toLowerCase().replace(/^sha256:/, '').trim();
+  return /^[0-9a-f]{64}$/.test(clean) ? clean : undefined;
+}
+
+export function isAllowedApkUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return h === 'github.com' || h === 'api.github.com' || h.endsWith('.githubusercontent.com');
+  } catch {
+    return false;
+  }
+}
+
+export function parseReleaseVersion(tagOrName: string): string {
+  return tagOrName.trim().replace(/^v/i, '');
+}
+
 /** -1 / 0 / 1 for dotted versions like 1.10.2 vs 1.9.0, with semver-style prereleases. */
 export function compareVersions(a: string, b: string): number {
+  const cleanA = parseReleaseVersion(a);
+  const cleanB = parseReleaseVersion(b);
   const core = (v: string) => v.split('-')[0].split('.').map((x) => parseInt(x, 10) || 0);
   const pre = (v: string) => (v.includes('-') ? v.slice(v.indexOf('-') + 1) : '');
-  const pa = core(a);
-  const pb = core(b);
+  const pa = core(cleanA);
+  const pb = core(cleanB);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const d = (pa[i] ?? 0) - (pb[i] ?? 0);
     if (d) return d > 0 ? 1 : -1;
   }
-  const ra = pre(a);
-  const rb = pre(b);
+  const ra = pre(cleanA);
+  const rb = pre(cleanB);
   if (!ra && !rb) return 0;
   if (!ra) return 1; // a release beats a prerelease of the same core
   if (!rb) return -1;
@@ -136,6 +184,44 @@ export function compareVersions(a: string, b: string): number {
     }
   }
   return 0;
+}
+
+export function isUpdateNewer(
+  candidate: { version: string; versionCode?: number },
+  installed: InstalledVersion,
+): boolean {
+  if (candidate.versionCode && installed.versionCode && candidate.versionCode > 0 && installed.versionCode > 0) {
+    if (candidate.versionCode !== installed.versionCode) {
+      return candidate.versionCode > installed.versionCode;
+    }
+    return false;
+  }
+  return compareVersions(candidate.version, installed.version) > 0;
+}
+
+export async function getInstalledVersion(): Promise<InstalledVersion> {
+  if (Capacitor.getPlatform() === 'android') {
+    try {
+      const info = await ApkInstaller.appInfo();
+      if (info?.versionName) {
+        return {
+          version: info.versionName,
+          versionCode: Number(info.versionCode) || APP_VERSION_CODE,
+        };
+      }
+    } catch {
+      // Fallback to build-time constants.
+    }
+  }
+  return { version: APP_VERSION, versionCode: APP_VERSION_CODE };
+}
+
+export function isNeedsInstallPermissionError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'NEEDS_PERMISSION') {
+    return true;
+  }
+  const m = err instanceof Error ? err.message : String(err);
+  return /install unknown apps|NEEDS_PERMISSION/i.test(m);
 }
 
 // ----------------------------------------------------------------- verification
@@ -170,29 +256,49 @@ export async function checkForUpdate(): Promise<{ manifest: UpdateManifest; enve
   if (!res.ok) throw new Error(`The update server answered ${res.status}.`);
   const envelope = (await res.json()) as SignedManifest;
   const manifest = await verifyManifest(envelope, getUpdatePublicKey());
-  if (compareVersions(manifest.version, APP_VERSION) <= 0) {
-    audit('up-to-date', `Checked ${url}; ${manifest.version} is not newer than ${APP_VERSION}.`);
+  const installed = await getInstalledVersion();
+  if (!isUpdateNewer(manifest, installed)) {
+    audit('up-to-date', `Checked ${url}; ${manifest.version} is not newer than ${installed.version}.`);
     return null;
   }
-  audit('update-found', `Signed manifest offers ${manifest.version} (you have ${APP_VERSION}).`, manifest.version);
+  audit('update-found', `Signed manifest offers ${manifest.version} (you have ${installed.version}).`, manifest.version);
   return { manifest, envelope };
 }
 
 // ------------------------------------------------------- GitHub release info
+export type GitHubReleaseAsset = {
+  name: string;
+  url: string;
+  size: number;
+  sha256?: string;
+};
+
 export type GitHubRelease = {
   tag: string;
   name: string;
   body: string;
   url: string;
   publishedAt: string;
-  assets: Array<{ name: string; url: string; size: number }>;
+  assets: GitHubReleaseAsset[];
   hasManifest: boolean;
   hasApk: boolean;
+  apkAsset?: GitHubReleaseAsset;
+  infoAsset?: GitHubReleaseAsset;
+};
+
+type ReleaseInfoJson = {
+  version?: string;
+  versionCode?: number;
+  apkUrl?: string;
+  sha256?: string;
+  size?: number;
+  notes?: string;
+  minAndroid?: number;
+  publishedAt?: string;
 };
 
 /**
- * What's new, from GitHub Releases. Informational only: installing still needs
- * the signed manifest and your approval.
+ * Latest release info from GitHub Releases.
  */
 export async function latestGitHubRelease(repo: string = GITHUB_REPO): Promise<GitHubRelease> {
   const slug = /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : GITHUB_REPO;
@@ -208,11 +314,20 @@ export async function latestGitHubRelease(repo: string = GITHUB_REPO): Promise<G
     body?: string;
     html_url?: string;
     published_at?: string;
-    assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+    assets?: Array<{ name?: string; browser_download_url?: string; size?: number; digest?: string }>;
   };
-  const assets = (j.assets ?? [])
+  const assets: GitHubReleaseAsset[] = (j.assets ?? [])
     .filter((a) => a.name && a.browser_download_url)
-    .map((a) => ({ name: a.name!, url: a.browser_download_url!, size: a.size ?? 0 }));
+    .map((a) => ({
+      name: a.name!,
+      url: a.browser_download_url!,
+      size: a.size ?? 0,
+      sha256: normalizeSha256(a.digest),
+    }));
+  const apkAsset =
+    assets.find((a) => a.name === PREFERRED_APK_NAME) ??
+    assets.find((a) => a.name.toLowerCase().endsWith('.apk'));
+  const infoAsset = assets.find((a) => a.name === UPDATE_INFO_NAME);
   return {
     tag: j.tag_name ?? '',
     name: j.name ?? j.tag_name ?? '',
@@ -221,12 +336,121 @@ export async function latestGitHubRelease(repo: string = GITHUB_REPO): Promise<G
     publishedAt: j.published_at ?? '',
     assets,
     hasManifest: assets.some((a) => a.name === 'update-manifest.json'),
-    hasApk: assets.some((a) => a.name.endsWith('.apk')),
+    hasApk: !!apkAsset,
+    apkAsset,
+    infoAsset,
   };
+}
+
+/**
+ * Checks GitHub Releases (`latest`) against the installed Android version.
+ * Returns null when already up to date (or when no APK asset exists).
+ */
+export async function checkGitHubReleaseUpdate(repo: string = GITHUB_REPO): Promise<AvailableReleaseUpdate | null> {
+  const release = await latestGitHubRelease(repo);
+  if (!release.apkAsset) {
+    audit('up-to-date', `Latest release ${release.tag || release.name} has no APK asset.`);
+    return null;
+  }
+
+  let info: ReleaseInfoJson | null = null;
+  if (release.infoAsset && isAllowedApkUrl(release.infoAsset.url)) {
+    try {
+      const r = await fetch(release.infoAsset.url, { cache: 'no-store' });
+      if (r.ok) info = (await r.json()) as ReleaseInfoJson;
+    } catch {
+      // Fall back to GitHub release API metadata.
+    }
+  }
+
+  const apkUrl = info?.apkUrl && isAllowedApkUrl(info.apkUrl) ? info.apkUrl : release.apkAsset.url;
+  if (!isAllowedApkUrl(apkUrl)) {
+    throw new Error('Release APK URL is not a trusted GitHub HTTPS link.');
+  }
+
+  const version = parseReleaseVersion(info?.version || release.tag || release.name);
+  const versionCode = typeof info?.versionCode === 'number' && info.versionCode > 0 ? info.versionCode : undefined;
+  const installed = await getInstalledVersion();
+
+  if (!version || !isUpdateNewer({ version, versionCode }, installed)) {
+    audit(
+      'up-to-date',
+      `Checked GitHub Releases; v${version || release.tag} (code ${versionCode ?? '?'}) is not newer than v${installed.version} (code ${installed.versionCode}).`,
+    );
+    return null;
+  }
+
+  const update: AvailableReleaseUpdate = {
+    version,
+    versionCode,
+    tag: release.tag || `v${version}`,
+    apkUrl,
+    apkName: release.apkAsset.name,
+    sha256: normalizeSha256(info?.sha256) ?? release.apkAsset.sha256,
+    size: info?.size || release.apkAsset.size || undefined,
+    notes: (info?.notes || release.body || '').trim(),
+    minAndroid: info?.minAndroid,
+    publishedAt: info?.publishedAt || release.publishedAt,
+    releaseUrl: release.url,
+  };
+  audit(
+    'update-found',
+    `GitHub release offers v${update.version}${update.versionCode ? ` (build ${update.versionCode})` : ''} — installed v${installed.version} (build ${installed.versionCode}).`,
+    update.version,
+  );
+  return update;
 }
 
 // --------------------------------------------------------------------- download
 export type DownloadProgress = (got: number, total: number) => void;
+
+/**
+ * Download a GitHub release APK natively on Android (streaming straight to
+ * app cache with live progress events and SHA-256 + package verification).
+ */
+export async function downloadReleaseApk(
+  update: AvailableReleaseUpdate,
+  onProgress?: DownloadProgress,
+): Promise<string> {
+  if (!isAllowedApkUrl(update.apkUrl)) {
+    throw new Error('Updates can only be downloaded over HTTPS from GitHub.');
+  }
+  if (Capacitor.getPlatform() === 'android') {
+    const handle = await ApkInstaller.addListener('downloadProgress', (ev) => {
+      onProgress?.(ev.received, ev.total || update.size || 0);
+    });
+    try {
+      const res = await ApkInstaller.download({
+        url: update.apkUrl,
+        expectedSha256: update.sha256,
+      });
+      audit(
+        'downloaded',
+        `${update.version}: ${res.size} bytes downloaded${update.sha256 ? ', SHA-256 verified' : ''}.`,
+        update.version,
+      );
+      return res.path;
+    } finally {
+      await handle.remove().catch(() => undefined);
+    }
+  }
+  if (!update.sha256) {
+    throw new Error('Direct APK download requires Android.');
+  }
+  return downloadUpdate(
+    {
+      version: update.version,
+      versionCode: update.versionCode,
+      apkUrl: update.apkUrl,
+      sha256: update.sha256,
+      size: update.size,
+      notes: update.notes,
+      minAndroid: update.minAndroid,
+      publishedAt: update.publishedAt,
+    },
+    onProgress,
+  );
+}
 
 /**
  * Download after approval, streaming into the app cache, hashing as it goes.
@@ -234,6 +458,22 @@ export type DownloadProgress = (got: number, total: number) => void;
  * update is refused.
  */
 export async function downloadUpdate(manifest: UpdateManifest, onProgress?: DownloadProgress): Promise<string> {
+  if (Capacitor.getPlatform() === 'android' && isAllowedApkUrl(manifest.apkUrl)) {
+    const handle = await ApkInstaller.addListener('downloadProgress', (ev) => {
+      onProgress?.(ev.received, ev.total || manifest.size || 0);
+    });
+    try {
+      const res = await ApkInstaller.download({
+        url: manifest.apkUrl,
+        expectedSha256: manifest.sha256,
+      });
+      audit('downloaded', `${manifest.version}: ${res.size} bytes, SHA-256 verified.`, manifest.version);
+      return res.path;
+    } finally {
+      await handle.remove().catch(() => undefined);
+    }
+  }
+
   const res = await fetch(manifest.apkUrl, { cache: 'no-store' });
   if (!res.ok || !res.body) throw new Error(`The download failed (${res.status}).`);
   const total = Number(res.headers.get('content-length') || manifest.size || 0);
@@ -270,8 +510,10 @@ export async function downloadUpdate(manifest: UpdateManifest, onProgress?: Down
 }
 
 /** Hand the verified APK to Android's installer (the user still confirms there). */
-export async function installUpdate(apkUri: string, version: string): Promise<void> {
-  const path = decodeURIComponent(apkUri.replace(/^file:\/\//, ''));
+export async function installUpdate(apkUriOrPath: string, version: string): Promise<void> {
+  const path = apkUriOrPath.startsWith('file://')
+    ? decodeURIComponent(apkUriOrPath.slice('file://'.length))
+    : apkUriOrPath;
   await ApkInstaller.install({ path });
   audit('install-requested', `Android's installer was opened for ${version}; the OS asks for final confirmation.`, version);
 }

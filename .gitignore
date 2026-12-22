@@ -13,9 +13,13 @@ mobile/android/app/src/main/assets/public/
 mobile/android/app/src/main/assets/capacitor.config.json
 mobile/android/app/src/main/assets/capacitor.plugins.json
 
-# secrets: update signing key and generated manifest
+# secrets: update signing key, generated manifest, and Android keystores
 mobile/update-key.json
 mobile/update-manifest.json
+*.jks
+*.keystore
+*.p12
+keystore.properties
 
 # local env
 .env

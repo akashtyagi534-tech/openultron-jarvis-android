@@ -628,7 +628,9 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         return false;
     }
 
-    private static final Pattern TOKEN = Pattern.compile("[\\p{L}\\p{M}\\p{N}]+", Pattern.UNICODE_CHARACTER_CLASS);
+    // Android's ICU regex engine enables Unicode character classes by default and
+    // throws IllegalArgumentException if Pattern.UNICODE_CHARACTER_CLASS is passed.
+    private static final Pattern TOKEN = Pattern.compile("[\\p{L}\\p{M}\\p{N}]+");
 
     /** Index just after the wake token in the phrase, or -1 when none matched. */
     private static int wakeEndIndex(String text, String name) {

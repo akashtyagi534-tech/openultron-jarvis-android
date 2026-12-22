@@ -3,6 +3,10 @@ dist/
 *.tsbuildinfo
 update-key.json
 update-manifest.json
+*.jks
+*.keystore
+*.p12
+keystore.properties
 android/.gradle/
 android/build/
 android/app/build/

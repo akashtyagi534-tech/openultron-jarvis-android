@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keygenAsync, signAsync } from '@noble/ed25519';
-import { checkForUpdate, compareVersions, readAudit, verifyManifest } from './updater';
+import {
+  checkForUpdate,
+  checkGitHubReleaseUpdate,
+  compareVersions,
+  isAllowedApkUrl,
+  isUpdateNewer,
+  parseReleaseVersion,
+  readAudit,
+  verifyManifest,
+} from './updater';
 
 class MemoryStorage {
   private store = new Map<string, string>();
@@ -128,5 +137,78 @@ describe('checkForUpdate', () => {
     serve(fake);
 
     await expect(checkForUpdate()).rejects.toThrow(/signature/i);
+  });
+});
+
+describe('GitHub Releases auto-updater helpers', () => {
+  it('parses release versions and enforces trusted GitHub HTTPS URLs', () => {
+    expect(parseReleaseVersion('v1.2.15')).toBe('1.2.15');
+    expect(parseReleaseVersion('V2.0.0')).toBe('2.0.0');
+    expect(isAllowedApkUrl('https://github.com/akashtyagi534-tech/openultron-jarvis-android/releases/download/v1.2.0/ultron-mobile.apk')).toBe(true);
+    expect(isAllowedApkUrl('https://objects.githubusercontent.com/some/file.apk')).toBe(true);
+    expect(isAllowedApkUrl('http://github.com/foo/bar.apk')).toBe(false);
+    expect(isAllowedApkUrl('https://evil.example/ultron-mobile.apk')).toBe(false);
+  });
+
+  it('prefers versionCode when available and falls back to semver comparison', () => {
+    expect(isUpdateNewer({ version: '1.2.0', versionCode: 105 }, { version: '1.2.0', versionCode: 104 })).toBe(true);
+    expect(isUpdateNewer({ version: '1.2.9', versionCode: 104 }, { version: '1.2.0', versionCode: 104 })).toBe(false);
+    expect(isUpdateNewer({ version: '1.3.0' }, { version: '1.2.9', versionCode: 104 })).toBe(true);
+    expect(isUpdateNewer({ version: '1.1.0' }, { version: '1.2.0', versionCode: 104 })).toBe(false);
+  });
+
+  it('returns an available GitHub release update using update-info.json metadata', async () => {
+    const sha = 'cd'.repeat(32);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('api.github.com')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v9.9.9',
+              name: 'Ultron Mobile v9.9.9',
+              body: 'Release notes here',
+              html_url: 'https://github.com/akashtyagi534-tech/openultron-jarvis-android/releases/tag/v9.9.9',
+              published_at: '2026-12-22T09:00:00Z',
+              assets: [
+                {
+                  name: 'ultron-mobile.apk',
+                  browser_download_url: 'https://github.com/akashtyagi534-tech/openultron-jarvis-android/releases/download/v9.9.9/ultron-mobile.apk',
+                  size: 50_000_000,
+                  digest: `sha256:${sha}`,
+                },
+                {
+                  name: 'update-info.json',
+                  browser_download_url: 'https://github.com/akashtyagi534-tech/openultron-jarvis-android/releases/download/v9.9.9/update-info.json',
+                  size: 320,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            version: '9.9.9',
+            versionCode: 999,
+            apkUrl: 'https://github.com/akashtyagi534-tech/openultron-jarvis-android/releases/download/v9.9.9/ultron-mobile.apk',
+            sha256: sha,
+            size: 50_000_000,
+            minAndroid: 26,
+            notes: 'Bug fixes and auto-update',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const found = await checkGitHubReleaseUpdate();
+    expect(found).not.toBeNull();
+    expect(found?.version).toBe('9.9.9');
+    expect(found?.versionCode).toBe(999);
+    expect(found?.sha256).toBe(sha);
+    expect(found?.notes).toBe('Bug fixes and auto-update');
+    expect(readAudit()[0].action).toBe('update-found');
   });
 });

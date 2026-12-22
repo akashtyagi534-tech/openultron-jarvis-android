@@ -114,6 +114,11 @@ public class UltronAutomationPlugin extends Plugin {
     // ---------------------------------------------------- hands-free listener
     @PluginMethod
     public void startJarvis(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            call.reject("Microphone permission is off. Allow Microphone for Ultron first.");
+            return;
+        }
         Intent i = new Intent(getContext(), JarvisVoiceService.class);
         i.putExtra("wakeWord", call.getBoolean("wakeWord", true));
         String mode = call.getString("listenMode", "");

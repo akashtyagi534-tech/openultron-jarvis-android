@@ -1,2 +1,3 @@
-/** The version this build reports. Keep in sync with mobile/package.json. */
-export const APP_VERSION = '1.0.0';
+/** The version this build reports. Overridden in CI via VITE_APP_VERSION / VITE_APP_VERSION_CODE. */
+export const APP_VERSION = (import.meta.env.VITE_APP_VERSION as string | undefined) || '1.2.0';
+export const APP_VERSION_CODE = Number(import.meta.env.VITE_APP_VERSION_CODE || 2) || 2;

@@ -4,25 +4,29 @@
  *  - the approval-based updater (signed manifest + checksum + audit log)
  *  - the honest capability list
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLang, bi, LANGS, setLang } from '../lib/i18n';
 import {
   audit,
   checkForUpdate,
+  checkGitHubReleaseUpdate,
+  downloadReleaseApk,
   downloadUpdate,
+  getInstalledVersion,
   installUpdate,
+  isNeedsInstallPermissionError,
   getManifestUrl,
   setManifestUrl,
   getUpdatePublicKey,
   setUpdatePublicKey,
-  latestGitHubRelease,
   readAudit,
   clearAudit,
-  type GitHubRelease,
+  type AvailableReleaseUpdate,
+  type InstalledVersion,
   type UpdateManifest,
 } from '../lib/updater';
 import { openExternal } from '../lib/platform';
-import { APP_VERSION } from '../lib/version';
+import { APP_VERSION, APP_VERSION_CODE } from '../lib/version';
 import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabilities';
 import { OnboardingChecklist } from './SuperAgent';
 
@@ -73,7 +77,12 @@ type Phase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'inst
 
 function UpdatePanel() {
   const [phase, setPhase] = useState<Phase>('idle');
+  const [installed, setInstalled] = useState<InstalledVersion>({
+    version: APP_VERSION,
+    versionCode: APP_VERSION_CODE,
+  });
   const [manifest, setManifest] = useState<UpdateManifest | null>(null);
+  const [releaseUpdate, setReleaseUpdate] = useState<AvailableReleaseUpdate | null>(null);
   const [got, setGot] = useState(0);
   const [total, setTotal] = useState(0);
   const [apkUri, setApkUri] = useState('');
@@ -82,23 +91,46 @@ function UpdatePanel() {
   const [url, setUrl] = useState(getManifestUrl());
   const [pubkey, setPubkey] = useState(getUpdatePublicKey());
   const [updateLog, setUpdateLog] = useState(readAudit());
-  const [release, setRelease] = useState<GitHubRelease | null>(null);
-  const [releaseBusy, setReleaseBusy] = useState(false);
   const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing';
-  const compatible = !manifest?.minAndroid || (androidVersion() ?? 99) >= manifest.minAndroid;
+  const activeMinAndroid = releaseUpdate?.minAndroid ?? manifest?.minAndroid;
+  const compatible = !activeMinAndroid || (androidVersion() ?? 99) >= activeMinAndroid;
+
+  useEffect(() => {
+    void getInstalledVersion().then(setInstalled);
+  }, []);
 
   const refreshAudit = () => setUpdateLog(readAudit());
 
   const checkRelease = async () => {
-    setReleaseBusy(true);
+    setPhase('checking');
     setError('');
     setNote('');
+    setManifest(null);
+    setReleaseUpdate(null);
+    setApkUri('');
     try {
-      setRelease(await latestGitHubRelease());
+      const current = await getInstalledVersion();
+      setInstalled(current);
+      const found = await checkGitHubReleaseUpdate();
+      refreshAudit();
+      if (!found) {
+        setPhase('idle');
+        setNote(
+          bi(
+            `You are up to date (v${current.version}).`,
+            `Aap latest version pe ho (v${current.version}).`,
+            `आप नवीनतम संस्करण पर हैं (v${current.version})।`,
+          ),
+        );
+        return;
+      }
+      setReleaseUpdate(found);
+      setTotal(found.size ?? 0);
+      setPhase('available');
     } catch (e) {
       setError(msg(e));
-    } finally {
-      setReleaseBusy(false);
+      setPhase('idle');
+      refreshAudit();
     }
   };
 
@@ -107,6 +139,7 @@ function UpdatePanel() {
     setError('');
     setNote('');
     setManifest(null);
+    setReleaseUpdate(null);
     setApkUri('');
     try {
       const found = await checkForUpdate();
@@ -121,6 +154,61 @@ function UpdatePanel() {
     } catch (e) {
       setError(msg(e));
       setPhase('idle');
+      refreshAudit();
+    }
+  };
+
+  const installPath = async (path: string, version: string) => {
+    setError('');
+    setPhase('installing');
+    try {
+      await installUpdate(path, version);
+      setNote(
+        bi(
+          'Android’s installer is open. Confirm there to finish.',
+          'Android ka installer khul gaya. Finish karne ke liye wahan confirm karo.',
+        ),
+      );
+    } catch (e) {
+      if (isNeedsInstallPermissionError(e)) {
+        setNote(
+          bi(
+            'Allow "Install unknown apps" for Ultron, then tap Install Now.',
+            'Ultron ke liye "Install unknown apps" allow karo, phir Install Now tap karo.',
+          ),
+        );
+      } else {
+        setError(msg(e));
+      }
+    } finally {
+      setPhase('ready');
+      refreshAudit();
+    }
+  };
+
+  const approveRelease = async () => {
+    if (!releaseUpdate) return;
+    if (apkUri) {
+      await installPath(apkUri, releaseUpdate.version);
+      return;
+    }
+    audit('approved', `Update Now tapped for v${releaseUpdate.version}.`, releaseUpdate.version);
+    setError('');
+    setNote('');
+    setGot(0);
+    setTotal(releaseUpdate.size ?? 0);
+    setPhase('downloading');
+    try {
+      const path = await downloadReleaseApk(releaseUpdate, (g, t) => {
+        setGot(g);
+        if (t) setTotal(t);
+      });
+      setApkUri(path);
+      refreshAudit();
+      await installPath(path, releaseUpdate.version);
+    } catch (e) {
+      setError(msg(e));
+      setPhase('available');
       refreshAudit();
     }
   };
@@ -148,36 +236,29 @@ function UpdatePanel() {
   };
 
   const reject = () => {
-    if (manifest) {
+    const version = releaseUpdate?.version ?? manifest?.version;
+    if (version) {
       audit(
         apkUri ? 'postponed' : 'rejected',
         apkUri
-          ? `You did not install ${manifest.version}; the verified file stays in the cache until you do.`
-          : `You rejected ${manifest.version}. Nothing was downloaded.`,
-        manifest.version,
+          ? `You did not install ${version}; the downloaded file stays in the cache until you do.`
+          : `You skipped ${version}. Nothing was downloaded.`,
+        version,
       );
     }
     setManifest(null);
+    setReleaseUpdate(null);
     setApkUri('');
     setPhase('idle');
     setError('');
-    setNote(bi('Update rejected. Nothing was downloaded.', 'Update reject ho gaya. Kuch download nahi hua.'));
+    setNote(bi('Update dismissed.', 'Update abhi skip kar diya.'));
     refreshAudit();
   };
 
   const install = async () => {
-    if (!manifest || !apkUri) return;
-    setError('');
-    setPhase('installing');
-    try {
-      await installUpdate(apkUri, manifest.version);
-      setNote(bi('Android’s installer is open. Confirm there to finish.', 'Android ka installer khul gaya. Finish karne ke liye wahan confirm karo.'));
-    } catch (e) {
-      setError(msg(e));
-    } finally {
-      setPhase('ready');
-      refreshAudit();
-    }
+    const version = releaseUpdate?.version ?? manifest?.version;
+    if (!version || !apkUri) return;
+    await installPath(apkUri, version);
   };
 
   const saveConfig = () => {
@@ -199,55 +280,72 @@ function UpdatePanel() {
     <section className="mx-sec" aria-label={bi('Updates', 'Updates')}>
       <header className="mx-head">
         <h3>{bi('Updates', 'Updates', 'अपडेट')}</h3>
-        <span className="mx-ver">v{APP_VERSION}</span>
+        <span className="mx-ver">
+          v{installed.version} ({installed.versionCode})
+        </span>
       </header>
 
       <p className="mx-hint">
         {bi(
-          'Updates are checked against a signed manifest. Nothing downloads or installs unless you approve it.',
-          'Updates signed manifest se check hote hain. Aap approve karo tabhi download ya install hota hai.',
-          'अपडेट हस्ताक्षरित मैनिफेस्ट से जाँचे जाते हैं। आपकी स्वीकृति के बिना कुछ डाउनलोड या इंस्टॉल नहीं होता।',
+          'Checks GitHub Releases (latest) automatically on launch. Tap Update Now to download and install right inside the app.',
+          'App khulte hi GitHub Releases (latest) automatically check hota hai. Update Now tap karke seedha app ke andar download aur install karo.',
+          'ऐप खुलते ही GitHub Releases (latest) जाँचा जाता है। सीधे ऐप के अंदर डाउनलोड और इंस्टॉल करने के लिए Update Now दबाएँ।',
         )}
       </p>
 
       <div className="mx-actions">
-        <button className="mx-primary" onClick={() => void check()} disabled={busy}>
+        <button className="mx-primary" onClick={() => void checkRelease()} disabled={busy}>
           {phase === 'checking'
             ? bi('Checking…', 'Check ho raha hai…', 'जाँच हो रही है…')
-            : bi('Check signed update', 'Signed update check karo', 'हस्ताक्षरित अपडेट जाँचें')}
-        </button>
-        <button className="mx-secondary" onClick={() => void checkRelease()} disabled={releaseBusy || busy}>
-          {releaseBusy ? bi('Checking…', 'Check ho raha hai…') : bi('Check GitHub releases', 'GitHub releases dekho')}
+            : bi('Check for update', 'Update check karo', 'अपडेट जाँचें')}
         </button>
       </div>
 
-      {release && (
+      {releaseUpdate && (
         <article className="mx-card">
           <div className="mx-row">
-            <b>{release.tag || release.name}</b>
-            {release.publishedAt && <span>{release.publishedAt.slice(0, 10)}</span>}
-            {release.hasApk && <span>APK</span>}
+            <b>v{releaseUpdate.version}</b>
+            {releaseUpdate.publishedAt && <span>{releaseUpdate.publishedAt.slice(0, 10)}</span>}
+            <span>{fileSize(releaseUpdate.size)}</span>
           </div>
-          {release.body && <pre className="mx-release-body">{release.body.slice(0, 4000)}</pre>}
-          <p className="mx-hint">
-            {release.hasManifest
-              ? bi(
-                  'This release has a signed manifest: check it, then approve what you saw.',
-                  'Is release me signed manifest hai: check karo, phir jo dikha usko approve karo.',
-                )
-              : bi(
-                  'No signed manifest in this release, so it cannot be installed from here. Open the release page to read or download it yourself.',
-                  'Is release me signed manifest nahi hai, isliye yahan se install nahi ho sakta. Release page kholo.',
-                )}
-          </p>
+          {releaseUpdate.notes && <pre className="mx-release-body">{releaseUpdate.notes.slice(0, 4000)}</pre>}
+          {!compatible && (
+            <p className="mx-error">
+              {bi(
+                `This update needs Android ${releaseUpdate.minAndroid} or newer.`,
+                `Ye update Android ${releaseUpdate.minAndroid} ya naya chahiye.`,
+              )}
+            </p>
+          )}
+          {phase === 'downloading' && (
+            <div className="mx-progress">
+              <progress max={100} value={pct ?? undefined} aria-label={bi('Download progress', 'Download progress')} />
+              <span>
+                {pct !== null ? `${pct}%` : '…'} · {fileSize(got)}
+                {total ? ` / ${fileSize(total)}` : ''}
+              </span>
+            </div>
+          )}
           <div className="mx-actions">
-            <button className="mx-secondary" onClick={() => void openExternal(release.url)}>
-              {bi('Open release page', 'Release page kholo')}
-            </button>
-            {release.hasManifest && (
-              <button className="mx-primary" onClick={() => void check()} disabled={busy}>
-                {bi('Check signed update', 'Signed update check karo')}
-              </button>
+            {phase === 'available' && (
+              <>
+                <button className="mx-primary" onClick={() => void approveRelease()} disabled={!compatible}>
+                  {bi('Update Now', 'Update Now', 'अभी अपडेट करें')}
+                </button>
+                <button className="mx-secondary" onClick={reject}>
+                  {bi('Later', 'Baad me', 'बाद में')}
+                </button>
+              </>
+            )}
+            {phase === 'ready' && (
+              <>
+                <button className="mx-primary" onClick={() => void install()}>
+                  {bi('Install Now', 'Install Now', 'अभी इंस्टॉल करें')}
+                </button>
+                <button className="mx-secondary" onClick={() => void openExternal(releaseUpdate.releaseUrl)}>
+                  {bi('Release page', 'Release page')}
+                </button>
+              </>
             )}
           </div>
         </article>
@@ -335,12 +433,15 @@ function UpdatePanel() {
         </label>
         <p className="mx-hint">
           {bi(
-            'Leave the key empty and update checks stay disabled. Generate a key with mobile/scripts/sign-update.mjs.',
-            'Key khali chhodo to update checks band rehte hain. Key mobile/scripts/sign-update.mjs se banao.',
+            'Optional: leave the key empty to use direct GitHub Releases updates. Generate a key with mobile/scripts/sign-update.mjs.',
+            'Optional: key khali chhodo to seedha GitHub Releases updates chalte hain. Key mobile/scripts/sign-update.mjs se banao.',
           )}
         </p>
         <button className="mx-secondary" onClick={saveConfig}>
           {bi('Save', 'Save karo', 'सहेजें')}
+        </button>
+        <button className="mx-secondary" onClick={() => void check()} disabled={busy}>
+          {bi('Check signed manifest', 'Signed manifest check karo')}
         </button>
       </details>
 

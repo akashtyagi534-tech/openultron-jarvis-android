@@ -15,6 +15,8 @@ import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
 import { PhoneHud, useBack, type Sheet } from '../components/PhoneHud';
 import { MobileExtras } from '../components/MobileExtras';
+import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
+import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
 import { SuperAgent } from '../components/SuperAgent';
 import { onOpenJarvis, onOrbVoice, type JarvisTab } from '../lib/jarvis-nav';
@@ -299,7 +301,11 @@ export function UltronPage() {
     onPhone() && !localStorage.getItem('ultron.setup') && !loadLink().address && !cloudNames(loadLink()).length ? 'start' : null,
   );
   const [local, setLocal] = useState(false); // Gemma, on this phone, is answering
-  const closeSetup = () => (localStorage.setItem('ultron.setup', '1'), setSetup(null));
+  const closeSetup = () => {
+    localStorage.setItem('ultron.setup', '1');
+    setSetup(null);
+    triggerUpdateCheck();
+  };
   // A thank-you note each time Ultron starts (a new window); one click closes it.
   const [support, setSupport] = useState(() => !onPhone() && !sessionStorage.getItem('ultron.support'));
   const closeSupport = () => (sessionStorage.setItem('ultron.support', '1'), setSupport(false));
@@ -1405,6 +1411,7 @@ export function UltronPage() {
     setPhoneLink(l);
     saveLink(l);
     void relink();
+    triggerUpdateCheck();
   };
   // Gemma takes a while to load: start that now if it is the one that will answer.
   useEffect(() => {
@@ -2150,6 +2157,7 @@ export function UltronPage() {
         </div>
       )}
       {setup && <PhoneSetup step={setup} onStep={setSetup} link={phoneLink} onSave={savePhoneLink} onScan={() => (setVision(false), setScan(true))} onClose={closeSetup} />}
+      {onPhone() && <AutoUpdatePrompt />}
       {scan && (
         <PhoneScan
           onExit={() => setScan(false)}
