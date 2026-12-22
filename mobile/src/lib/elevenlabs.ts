@@ -14,7 +14,8 @@ import { attachElementAnalyser, startSimulatedCadence, stopSpeechLevel } from '.
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
-const VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v3';
+const VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v4';
+const LEGACY_VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v3';
 export const ELEVENLABS_CHANGED_EVENT = 'jarvis:elevenlabs-changed';
 
 export type AgentVoiceConfig = {
@@ -37,7 +38,7 @@ export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
   spidey: { voiceId: 'TX3LPaxmHKxFdv7VOQHJ', voiceName: 'Liam (M)', stability: 0.36, similarityBoost: 0.75, style: 0.55, speed: 1.08, fallbackPitch: 1.06, fallbackRate: 1.08, enabled: true },
   thunder: { voiceId: 'N2lVS1w4EtoT3dr4eOWO', voiceName: 'Callum (M)', stability: 0.38, similarityBoost: 0.76, style: 0.62, speed: 1.03, fallbackPitch: 0.88, fallbackRate: 1.04, enabled: true },
   vision: { voiceId: 'nPczCjzI2devNBz1zQrb', voiceName: 'Brian (M)', stability: 0.46, similarityBoost: 0.76, style: 0.42, speed: 0.97, fallbackPitch: 0.92, fallbackRate: 0.95, enabled: true },
-  memory: { voiceId: 'IKne3meq5aSn9XLyUdCD', voiceName: 'Charlie (M)', stability: 0.45, similarityBoost: 0.75, style: 0.44, speed: 0.99, fallbackPitch: 1.02, fallbackRate: 0.97, enabled: true },
+  hacker: { voiceId: 'IKne3meq5aSn9XLyUdCD', voiceName: 'Charlie (M)', stability: 0.45, similarityBoost: 0.75, style: 0.44, speed: 0.99, fallbackPitch: 1.02, fallbackRate: 0.97, enabled: true },
   biz: { voiceId: 'pNInz6obpgDQGcFmaJgB', voiceName: 'Adam (M)', stability: 0.48, similarityBoost: 0.77, style: 0.4, speed: 1.01, fallbackPitch: 0.84, fallbackRate: 1.01, enabled: true },
   sentinel: { voiceId: 'cjVigY5qzO86Huf0OWal', voiceName: 'Eric (M)', stability: 0.5, similarityBoost: 0.78, style: 0.45, speed: 0.95, fallbackPitch: 0.8, fallbackRate: 0.93, enabled: true },
   dilruba: { voiceId: 'XrExE9yKIg1WjnnlVkGX', voiceName: 'Matilda (F)', stability: 0.38, similarityBoost: 0.78, style: 0.55, speed: 0.94, fallbackPitch: 1.18, fallbackRate: 0.95, enabled: true },
@@ -54,15 +55,16 @@ function clamp(v: number, min: number, max: number, fallback: number): number {
 
 export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
   const out = {} as Record<AgentId, AgentVoiceConfig>;
-  let saved: Partial<Record<AgentId, Partial<AgentVoiceConfig>>> = {};
+  let saved: Record<string, Partial<AgentVoiceConfig>> = {};
   try {
-    saved = JSON.parse(localStorage.getItem(VOICE_CONFIG_KEY) || '{}') as typeof saved;
+    const raw = localStorage.getItem(VOICE_CONFIG_KEY) ?? localStorage.getItem(LEGACY_VOICE_CONFIG_KEY) ?? '{}';
+    saved = JSON.parse(raw) as typeof saved;
   } catch {
     saved = {};
   }
   for (const id of AGENT_IDS) {
     const def = DEFAULT_AGENT_VOICES[id];
-    const row = saved[id];
+    const row = saved[id] ?? (id === 'hacker' ? saved.memory : undefined);
     out[id] = {
       voiceId: typeof row?.voiceId === 'string' && row.voiceId.trim() ? row.voiceId.trim() : def.voiceId,
       voiceName: typeof row?.voiceName === 'string' && row.voiceName.trim() ? row.voiceName.trim() : def.voiceName,
@@ -178,7 +180,7 @@ export async function fetchAndAssignElevenLabsVoices(apiKey?: string): Promise<{
     spidey: (v) => /young|energet|sharp|liam|ethan/.test(labelStr(v)),
     thunder: (v) => /dramat|narra|punch|callum|strong/.test(labelStr(v)),
     vision: (v) => /smooth|calm|analy|brian|neutral/.test(labelStr(v)),
-    memory: (v) => /warm|clear|charlie|friendly/.test(labelStr(v)),
+    hacker: (v) => /sharp|focus|tech|charlie|warm|clear/.test(labelStr(v)),
     biz: (v) => /profess|news|corpor|adam|confident/.test(labelStr(v)),
     sentinel: (v) => /firm|authorit|eric|clyde|steady/.test(labelStr(v)),
   };
@@ -186,7 +188,7 @@ export async function fetchAndAssignElevenLabsVoices(apiKey?: string): Promise<{
   const current = loadVoiceConfigs();
   let assigned = 0;
   // Strictly prioritize Dilruba (female) first, then assign 8 distinct male voices.
-  const order: AgentId[] = ['dilruba', 'jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'sentinel'];
+  const order: AgentId[] = ['dilruba', 'jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'hacker', 'biz', 'sentinel'];
   for (const id of order) {
     const chosen = pickStrict(id === 'dilruba', selectors[id]);
     if (chosen) {

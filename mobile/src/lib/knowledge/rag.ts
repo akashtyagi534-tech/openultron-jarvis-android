@@ -214,14 +214,20 @@ export async function importWebsiteKnowledge(opts: {
 }
 
 export async function listKnowledgeChunks(agentId = '', limit = 120): Promise<KnowledgeChunk[]> {
+  const normFilter = agentId && agentId !== 'all' ? normalizeAgentId(agentId) : '';
   if (Capacitor.isNativePlatform()) {
-    const res = await BrainMemory.listKnowledgeChunks({ agentId, limit });
-    return res.chunks ?? [];
+    const res = await BrainMemory.listKnowledgeChunks({ agentId: normFilter, limit });
+    return (res.chunks ?? []).map((c) => ({
+      ...c,
+      agentId: c.agentId === 'all' ? 'all' : normalizeAgentId(c.agentId),
+    }));
   }
-  let rows = readLocal();
-  if (agentId && agentId !== 'all') {
-    const norm = normalizeAgentId(agentId);
-    rows = rows.filter((r) => r.agentId === norm || r.agentId === 'all');
+  let rows = readLocal().map((r) => ({
+    ...r,
+    agentId: r.agentId === 'all' ? 'all' : normalizeAgentId(r.agentId),
+  }));
+  if (normFilter) {
+    rows = rows.filter((r) => r.agentId === normFilter || r.agentId === 'all');
   }
   return rows.sort((a, b) => b.created - a.created).slice(0, limit);
 }
@@ -266,10 +272,14 @@ export async function searchKnowledgeContext(
 
   let pool: KnowledgeChunk[] = [];
   if (Capacitor.isNativePlatform()) {
-    const hit = await BrainMemory.searchKnowledgeChunks({ query: words[0], agentId: agentId === 'all' ? '' : agentId, limit: 20 });
-    pool = hit.chunks ?? [];
+    const filterId = agentId === 'all' ? '' : normalizeAgentId(agentId);
+    const hit = await BrainMemory.searchKnowledgeChunks({ query: words[0], agentId: filterId, limit: 20 });
+    pool = (hit.chunks ?? []).map((c) => ({
+      ...c,
+      agentId: c.agentId === 'all' ? 'all' : normalizeAgentId(c.agentId),
+    }));
     if (pool.length < 4) {
-      const extra = await listKnowledgeChunks(agentId === 'all' ? '' : agentId, 50);
+      const extra = await listKnowledgeChunks(filterId, 50);
       const ids = new Set(pool.map((p) => p.id));
       for (const e of extra) if (!ids.has(e.id)) pool.push(e);
     }

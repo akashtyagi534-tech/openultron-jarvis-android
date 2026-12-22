@@ -17,7 +17,16 @@ const localKey = (id: AgentId) => `jarvis.agent.memory.${id}`;
 
 function readLocal(id: AgentId): AgentMemoryRow[] {
   try {
-    return JSON.parse(localStorage.getItem(localKey(id)) || '[]') as AgentMemoryRow[];
+    const primary = JSON.parse(localStorage.getItem(localKey(id)) || '[]') as AgentMemoryRow[];
+    if (id !== 'hacker') return primary;
+    const legacy = JSON.parse(localStorage.getItem('jarvis.agent.memory.memory') || '[]') as AgentMemoryRow[];
+    if (!legacy.length) return primary;
+    const seen = new Set(primary.map((r) => r.id));
+    const merged = [...primary];
+    for (const r of legacy) {
+      if (!seen.has(r.id)) merged.push({ ...r, agentId: 'hacker' });
+    }
+    return merged.sort((a, b) => b.updated - a.updated);
   } catch {
     return [];
   }

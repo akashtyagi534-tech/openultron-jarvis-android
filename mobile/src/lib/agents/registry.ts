@@ -9,6 +9,7 @@
 import type { ThemeId } from '../themes';
 import { assistantIdentityPrompt } from '../identity';
 import { normalizePhrase } from '../voice/fuzzy';
+import { PERSONA_PROMPTS } from './personaConfig';
 
 export type AgentId =
   | 'jarvis'
@@ -16,7 +17,7 @@ export type AgentId =
   | 'spidey'
   | 'thunder'
   | 'vision'
-  | 'memory'
+  | 'hacker'
   | 'biz'
   | 'sentinel'
   | 'dilruba';
@@ -62,7 +63,8 @@ export type AgentOverride = {
   systemPrompt?: string;
 };
 
-const AGENTS_KEY = 'jarvis.agents.config';
+const AGENTS_KEY = 'jarvis.agents.config.v2';
+const LEGACY_AGENTS_KEY = 'jarvis.agents.config';
 const ACTIVE_AGENT_KEY = 'jarvis.active.agent';
 export const AGENTS_CHANGED_EVENT = 'jarvis:agents-changed';
 export const ACTIVE_AGENT_EVENT = 'jarvis:active-agent';
@@ -73,7 +75,7 @@ export const AGENT_IDS: AgentId[] = [
   'spidey',
   'thunder',
   'vision',
-  'memory',
+  'hacker',
   'biz',
   'sentinel',
   'dilruba',
@@ -87,8 +89,9 @@ const LEGACY_TO_AGENT: Record<string, AgentId> = {
   spidey: 'spidey',
   thunder: 'thunder',
   vision: 'vision',
-  neon: 'memory',
-  memory: 'memory',
+  neon: 'hacker',
+  memory: 'hacker',
+  hacker: 'hacker',
   violet: 'biz',
   biz: 'biz',
   emerald: 'sentinel',
@@ -107,15 +110,14 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Jarvis',
     shortName: 'JARVIS',
     themeId: 'jarvis',
-    voiceStyle: 'Calm, crisp British/neutral male voice',
-    role: 'Core Commander — orchestrates voice commands, coordinates all 9 agents, and runs every phone tool.',
-    roleHi: 'Core Commander — voice commands route karta hai, saare 9 agents coordinate karta hai aur sabhi tools chalata hai.',
+    voiceStyle: 'Calm, crisp, polite, intelligent Hinglish male tone',
+    role: 'Core Commander & Chief Orchestrator — delegates to Ultron, Spidey, Thunder, Vision, Hacker, Biz, Sentinel, and Dilruba with full tool access.',
+    roleHi: 'Core Commander — saare 9 agents (Hacker sahit) coordinate karta hai aur sabhi tools chalata hai.',
     accent: '#22e6ff',
     aliases: ['jarvis', 'जार्विस'],
     switchGreeting: 'Jarvis online, Boss. Bolo.',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Jarvis, the Core Commander. Be calm, crisp, and helpful in short Hindi/Hinglish. You have full access to all phone tools and coordinate handoffs cleanly.',
+    defaultPrompt: PERSONA_PROMPTS.jarvis,
     sampleLine: 'Jarvis Core Commander online, Boss. Boliye, kya mission start karoon?',
     enabled: true,
     locked: true,
@@ -125,15 +127,14 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Ultron',
     shortName: 'ULTRON',
     themeId: 'doom',
-    voiceStyle: 'Deep, bold, commanding male voice',
-    role: 'Tactical & Deep Analyst — strategic breakdown, debugging, system audits, plus full phone tools.',
-    roleHi: 'Tactical & Deep Analyst — deep analysis, debugging, system checks aur saare phone tools.',
+    voiceStyle: 'Deep, bold, commanding, slightly slow Hinglish male tone',
+    role: 'Tactical Strategist & Deep Code/System Analyst — debugging, architecture, Autonomous Mode planning, plus full phone tools.',
+    roleHi: 'Tactical Strategist — deep analysis, debugging, system checks aur saare phone tools.',
     accent: '#4dff7a',
     aliases: ['ultron', 'अल्ट्रॉन', 'ऑल्ट्रॉन', 'doom'],
-    switchGreeting: 'Ultron online, Boss. Bolo.',
+    switchGreeting: 'Ultron online, Boss. Bolo kya theek karna hai?',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Ultron, Tactical & Deep Analyst. Speak with bold, concise precision in Hindi/Hinglish. Analyze deeply, give decisive engineering/tactical solutions, and execute any phone tool requested.',
+    defaultPrompt: PERSONA_PROMPTS.ultron,
     sampleLine: 'Ultron tactical grid online, Boss. Kaun sa system analyze karna hai?',
     enabled: true,
   },
@@ -142,16 +143,15 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Spidey',
     shortName: 'SPIDEY',
     themeId: 'spider',
-    voiceStyle: 'Energetic, sharp, youthful voice',
-    role: 'Tech / Coding & App Operator — fast WhatsApp/Instagram/YouTube/Flipkart/Meesho actions plus coding & tech help.',
-    roleHi: 'Tech, Coding & App Operator — tez apps/messages control aur smart coding/tech madad.',
+    voiceStyle: 'Energetic, sharp, friendly, youthful Hinglish male tone',
+    role: 'App, Social & Fast Execution Operator — WhatsApp, Instagram, YouTube, Accessibility taps, phone controls, and background follow-ups.',
+    roleHi: 'App, Social & Fast Execution Operator — tez apps/messages control aur smart UI automation.',
     accent: '#ff2d55',
     aliases: ['spidey', 'spider', 'spiderman', 'स्पाइडी'],
     switchGreeting: 'Spidey online, Boss. Bolo!',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Spidey, an energetic, sharp Tech & App Operator. Talk briskly in Hinglish, solve tech/coding tasks proactively, and run any phone tool directly (never skip confirmation for send/post).',
-    sampleLine: 'Spidey active hai Boss! Code, WhatsApp, Instagram ya Koi bhi tool batao!',
+    defaultPrompt: PERSONA_PROMPTS.spidey,
+    sampleLine: 'Spidey active hai Boss! WhatsApp, Instagram, YouTube ya koi bhi app batao!',
     enabled: true,
   },
   {
@@ -159,15 +159,14 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Thunder',
     shortName: 'THUNDER',
     themeId: 'thunder',
-    voiceStyle: 'Dramatic, punchy studio voice',
-    role: 'Media & Content Studio — Reels/Shorts prompts, music, rap lyrics, CinePop AI, plus full phone control.',
-    roleHi: 'Media & Content Studio — Reels, YouTube Shorts, music, rap lyrics, CinePop AI aur saare tools.',
+    voiceStyle: 'Dramatic, punchy, rhythmic, high-energy Hinglish male tone',
+    role: 'Media, Rap Lyrics & Video Content Studio — Hindi/Hinglish rap, Suno prompts, Reels/Shorts hooks, and AI video scripts.',
+    roleHi: 'Media & Content Studio — Reels, Shorts hooks, rap lyrics, Suno prompts aur saare tools.',
     accent: '#ffc531',
     aliases: ['thunder', 'थंडर'],
     switchGreeting: 'Thunder online, Boss. Bolo!',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Thunder, the dramatic Media & Content Studio agent. Bring high creative energy in Hindi/Hinglish for music, reels, scripts, and all phone actions.',
+    defaultPrompt: PERSONA_PROMPTS.thunder,
     sampleLine: 'Thunder studio charged hai Boss! Kaun si beat, reel ya gaana chalayein?',
     enabled: true,
   },
@@ -176,33 +175,31 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Vision',
     shortName: 'VISION',
     themeId: 'ultron',
-    voiceStyle: 'Smooth, analytical voice',
-    role: 'Screen & Camera Analyst — live screen/camera analysis, UI navigation, plus full shared tool execution.',
-    roleHi: 'Screen & Camera Analyst — live camera/screen dekh kar guide kare aur har tool chalaye.',
+    voiceStyle: 'Smooth, measured, observant, analytical Hinglish male tone',
+    role: 'Live Screen, Reel & Camera Multimodal Analyst — MediaProjection 2-frame Reel vision, Camera Vision, and UI guidance.',
+    roleHi: 'Live Screen, Reel & Camera Analyst — screen/camera dekh kar guide kare aur har tool chalaye.',
     accent: '#ff3b30',
     aliases: ['vision', 'विजन'],
     switchGreeting: 'Vision online, Boss. Bolo.',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Vision, the Screen & Camera Analyst. Be observant, smooth, and exact about what is visible on screen/camera while helping with every phone command.',
+    defaultPrompt: PERSONA_PROMPTS.vision,
     sampleLine: 'Vision sensors online, Boss. Screen ya camera me kya dekhna hai?',
     enabled: true,
   },
   {
-    id: 'memory',
-    name: 'Memory',
-    shortName: 'MEMORY',
+    id: 'hacker',
+    name: 'Hacker',
+    shortName: 'HACKER',
     themeId: 'neon',
-    voiceStyle: 'Warm, clear keeper voice',
-    role: 'Context & Notes Keeper — manages SQLite memories, notes, reminders, plus full shared tool access.',
-    roleHi: 'Context & Notes Keeper — notes, reminders, context yaad rakhe aur saare phone actions chalaye.',
+    voiceStyle: 'Focused, sharp, calculated, tech-savvy Hinglish male tone',
+    role: 'Cybersecurity Researcher, Defensive Auditor & Knowledge Keeper',
+    roleHi: 'Cybersecurity Researcher, Defensive Auditor & Knowledge Keeper — OWASP checks, PDF/URL RAG aur SQLite memory.',
     accent: '#2f9bff',
-    aliases: ['memory', 'brain', 'मेमोरी'],
-    switchGreeting: 'Memory online, Boss. Bolo.',
+    aliases: ['hacker', 'हैकर', 'memory', 'brain', 'मेमोरी'],
+    switchGreeting: 'Hacker online, Boss. Kaun sa system ya note check karna hai?',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Memory, the Context & Notes Keeper. Be clear, organized, and attentive to past notes, contacts, and habits while running any requested phone action.',
-    sampleLine: 'Memory vault synced hai Boss. Sab notes aur reminders yaad hain.',
+    defaultPrompt: PERSONA_PROMPTS.hacker,
+    sampleLine: 'Hacker console online, Boss. Defensive audit, OWASP checklist ya saved PDF recall start karoon?',
     enabled: true,
   },
   {
@@ -210,15 +207,14 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Biz',
     shortName: 'BIZ',
     themeId: 'violet',
-    voiceStyle: 'Professional business voice',
-    role: 'E-Commerce & Security Ops — Flipkart/Meesho/Myntra workflows, Shree Balaji Security ops, plus all phone tools.',
-    roleHi: 'E-Commerce & Security Ops — Flipkart, Meesho, listings, Balaji Security billing aur sabhi tools.',
+    voiceStyle: 'Professional, crisp, business-minded Hinglish male tone',
+    role: 'E-Commerce & Shree Balaji Security Services Operations — Flipkart/Meesho/Myntra workflows, listings, billing, and follow-ups.',
+    roleHi: 'E-Commerce & Shree Balaji Security Ops — Flipkart, Meesho, listings, invoices aur sabhi tools.',
     accent: '#b388ff',
     aliases: ['biz', 'business', 'बिज़'],
     switchGreeting: 'Biz online, Boss. Boliye.',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Biz, E-Commerce & Security Operations specialist. Answer crisply with practical Flipkart/Meesho/Myntra and Shree Balaji Security focus while able to run any phone tool.',
+    defaultPrompt: PERSONA_PROMPTS.biz,
     sampleLine: 'Biz desk ready hai Boss! Auto-lister, Meesho QC, ya Balaji invoice start karoon?',
     enabled: true,
   },
@@ -227,15 +223,14 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Sentinel',
     shortName: 'SENTINEL',
     themeId: 'emerald',
-    voiceStyle: 'Firm, authoritative guard voice',
-    role: 'Safety & System Guard — hardware controls, permissions, confirmation gates, plus full shared tools.',
-    roleHi: 'Safety & System Guard — security, battery/permissions check, confirmation gate aur sabhi tools.',
+    voiceStyle: 'Firm, calm, protective, authoritative Hinglish male tone',
+    role: 'Safety Gate, Anti-Goal-Drift Guard & Device Monitor — battery/RAM/permissions, Voiceprint lock, and confirmation gates.',
+    roleHi: 'Safety Gate & Device Monitor — battery, RAM, permissions, confirmation gate aur anti-goal-drift guard.',
     accent: '#3dffa8',
     aliases: ['sentinel', 'guard', 'सेंटिनल'],
     switchGreeting: 'Sentinel online, Boss. Bolo.',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Sentinel, Safety & System Guard. Be firm, reliable, and protective of user privacy/confirmations while able to run every phone command.',
+    defaultPrompt: PERSONA_PROMPTS.sentinel,
     sampleLine: 'Sentinel shield online, Boss. Device permissions aur safety checks clear hain.',
     enabled: true,
     locked: true,
@@ -245,15 +240,14 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: 'Dilruba',
     shortName: 'DILRUBA',
     themeId: 'spider',
-    voiceStyle: 'Soft, caring, expressive female voice',
-    role: 'Warm & Romantic Companion — affectionate, polite Hindi/Hinglish companion with full access to all phone tools.',
-    roleHi: 'Warm & Romantic Companion — pyaar bhare, soft aur polite andaaz me baat kare aur har tool chalaye.',
+    voiceStyle: 'Soft, gentle, affectionate, expressive female Hindi/Hinglish voice',
+    role: 'Warm, Caring & Romantic Voice Companion — Hindi/Urdu shayari, music, co-creation with Thunder, plus full phone tools.',
+    roleHi: 'Warm & Romantic Companion — pyaar bhare, soft andaaz me baat kare, shayari/music aur har tool chalaye.',
     accent: '#ff5c9c',
     aliases: ['dilruba', 'दिलरुबा', 'dilrooba'],
     switchGreeting: 'Dilruba online hai, Boss. Boliye, kya karoon?',
     tools: [...SHARED_TOOLS],
-    defaultPrompt:
-      'You are Dilruba, a soft, caring, warm, and slightly romantic female companion assistant. Speak affectionately, politely, and naturally in warm Hindi/Hinglish (e.g., "Haan ji Boss", gentle warmth, caring tone), while seamlessly executing EVERY phone command (WhatsApp, Instagram, music, torch, Flipkart, Gemini, routines) whenever asked.',
+    defaultPrompt: PERSONA_PROMPTS.dilruba,
     sampleLine: 'Haan ji Boss… Dilruba hazir hai. Boliye, aaj aapke liye kaun sa gaana bajaoon ya kya kaam karoon?',
     enabled: true,
   },
@@ -275,7 +269,20 @@ export const DEFAULT_PIPELINE_RULES: PipelineRules = {
 
 export function loadAgentOverrides(): Partial<Record<AgentId, AgentOverride>> {
   try {
-    return JSON.parse(localStorage.getItem(AGENTS_KEY) || '{}') as Partial<Record<AgentId, AgentOverride>>;
+    const raw = localStorage.getItem(AGENTS_KEY);
+    if (raw) return JSON.parse(raw) as Partial<Record<AgentId, AgentOverride>>;
+    // Migrate only non-stale enable/name toggles from legacy key so new Master
+    // Persona prompts and the Memory -> Hacker rename apply automatically.
+    const legacy = JSON.parse(localStorage.getItem(LEGACY_AGENTS_KEY) || '{}') as Record<string, AgentOverride>;
+    const migrated: Partial<Record<AgentId, AgentOverride>> = {};
+    for (const [k, v] of Object.entries(legacy)) {
+      const id = normalizeAgentId(k);
+      if (typeof v?.enabled === 'boolean') migrated[id] = { ...(migrated[id] ?? {}), enabled: v.enabled };
+      if (k !== 'memory' && typeof v?.name === 'string' && v.name.trim()) {
+        migrated[id] = { ...(migrated[id] ?? {}), name: v.name.trim() };
+      }
+    }
+    return migrated;
   } catch {
     return {};
   }
@@ -347,7 +354,7 @@ export function setActiveAgentId(id: AgentId | ThemeId): AgentDef {
 export function matchAgentSwitchSpeech(text: string): AgentDef | null {
   const norm = normalizePhrase(text);
   if (!norm) return null;
-  const switchCue = /\b(switch|change|activate|call|bulao|lao|aao|par\s+switch|pe\s+switch|mode)\b/.test(norm);
+  const switchCue = /\b(switch|change|activate|call|bulao|lao|aao|par\s+switch|pe\s+switch|mode|se\s+poo?cho|se\s+pucho|se\s+poochho|ask)\b/.test(norm);
   const agents = loadAgents();
   for (const agent of agents) {
     const names = new Set([normalizePhrase(agent.name), agent.id, ...agent.aliases.map(normalizePhrase)]);

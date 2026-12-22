@@ -90,7 +90,11 @@ export async function listAgentTasks(
       status: normStatus(t.status),
     }));
   }
-  let rows = readJson<AgentTaskRow[]>(TASKS_KEY, []);
+  let rows = readJson<AgentTaskRow[]>(TASKS_KEY, []).map((r) => ({
+    ...r,
+    agentId: normalizeAgentId(r.agentId),
+    status: normStatus(r.status),
+  }));
   if (filterAgent) rows = rows.filter((r) => r.agentId === filterAgent);
   if (opts.status) rows = rows.filter((r) => r.status === opts.status);
   return rows.sort((a, b) => b.updated - a.updated).slice(0, limit);
@@ -209,7 +213,11 @@ export async function listAgentBoard(
       kind: normBoardKind(e.kind),
     }));
   }
-  let rows = readJson<AgentBoardEntry[]>(BOARD_KEY, []);
+  let rows = readJson<AgentBoardEntry[]>(BOARD_KEY, []).map((e) => ({
+    ...e,
+    agentId: normAuthor(e.agentId),
+    kind: normBoardKind(e.kind),
+  }));
   if (opts.sessionId) rows = rows.filter((r) => r.sessionId === opts.sessionId);
   return rows.sort((a, b) => b.created - a.created).slice(0, limit);
 }

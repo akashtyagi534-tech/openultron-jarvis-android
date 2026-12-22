@@ -65,7 +65,7 @@ export function WarRoomMeetView({
   const [coTopic, setCoTopic] = useState('Ek romantic Hindi/Hinglish gaana');
   const [coFormat, setCoFormat] = useState<'song' | 'poem' | 'script' | 'story'>('song');
   const [coRounds, setCoRounds] = useState(4);
-  const [coAgents, setCoAgents] = useState<AgentId[]>(['dilruba', 'thunder', 'memory']);
+  const [coAgents, setCoAgents] = useState<AgentId[]>(['dilruba', 'thunder', 'hacker']);
   const [roomSize, setRoomSize] = useState<number>(() => loadExtendedPrefs().warRoomSize ?? 6);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');

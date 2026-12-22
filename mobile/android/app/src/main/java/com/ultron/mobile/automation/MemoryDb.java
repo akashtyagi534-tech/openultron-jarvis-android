@@ -20,7 +20,7 @@ import java.util.UUID;
 public class MemoryDb extends SQLiteOpenHelper {
 
     private static final String NAME = "ultron-memory.db";
-    private static final int VERSION = 4;
+    private static final int VERSION = 5;
 
     public MemoryDb(Context c) {
         super(c, NAME, null, VERSION);
@@ -103,6 +103,32 @@ public class MemoryDb extends SQLiteOpenHelper {
         }
         if (oldVersion < 4) {
             createKnowledgeTable(db);
+        }
+        if (oldVersion < 5) {
+            migrateMemoryAgentToHacker(db);
+        }
+    }
+
+    /**
+     * Cleanly renames legacy `agent_id = 'memory'` rows to `'hacker'` without
+     * losing any saved memories, knowledge chunks, tasks, or board transcripts.
+     */
+    private static void migrateMemoryAgentToHacker(SQLiteDatabase db) {
+        try {
+            db.execSQL("UPDATE agent_memory SET agent_id = 'hacker' WHERE lower(agent_id) = 'memory'");
+        } catch (Exception ignored) {
+        }
+        try {
+            db.execSQL("UPDATE knowledge_chunks SET agent_id = 'hacker' WHERE lower(agent_id) = 'memory'");
+        } catch (Exception ignored) {
+        }
+        try {
+            db.execSQL("UPDATE agent_tasks SET agent_id = 'hacker' WHERE lower(agent_id) = 'memory'");
+        } catch (Exception ignored) {
+        }
+        try {
+            db.execSQL("UPDATE agent_board SET agent_id = 'hacker' WHERE lower(agent_id) = 'memory'");
+        } catch (Exception ignored) {
         }
     }
 

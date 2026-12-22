@@ -66,7 +66,7 @@ describe('elevenlabs 9-agent multi-voice TTS', () => {
     expect(all.dilruba.voiceName).toContain('(F)');
     expect(all.dilruba.stability).toBe(0.38);
     expect(all.dilruba.style).toBe(0.55);
-    for (const id of ['jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'sentinel'] as const) {
+    for (const id of ['jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'hacker', 'biz', 'sentinel'] as const) {
       expect(all[id].voiceName).toContain('(M)');
     }
 
@@ -99,8 +99,17 @@ describe('elevenlabs 9-agent multi-voice TTS', () => {
     const assignedIds = new Set(Object.values(all).map((v) => v.voiceId));
     expect(assignedIds.size).toBe(9);
     expect(all.dilruba.voiceId).toBe('v-f1');
-    expect(all.memory.voiceId).not.toBe('v-f2');
+    expect(all.hacker.voiceId).not.toBe('v-f2');
     expect(all.biz.voiceId).not.toBe('v-f2');
+  });
+
+  it('migrates legacy v3 memory voice override cleanly to hacker', () => {
+    localStorage.setItem(
+      'jarvis.elevenlabs.voices.v3',
+      JSON.stringify({ memory: { voiceId: 'custom-hacker-m', voiceName: 'Legacy Charlie (M)', stability: 0.42, speed: 1.0, enabled: true } }),
+    );
+    const all = loadVoiceConfigs();
+    expect(all.hacker.voiceId).toBe('custom-hacker-m');
   });
 
   it('automatically falls back to native Android TTS with gender pitch/rate when API key is missing', async () => {

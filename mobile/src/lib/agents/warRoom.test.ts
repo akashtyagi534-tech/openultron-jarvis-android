@@ -117,7 +117,7 @@ describe('War Room, Agent Board, Co-Creation & Sentinel Anti-Goal-Drift', () => 
 
     const res = await runWarRoomStandup({
       topic: 'Full 9-agent check-in',
-      participants: ['jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'sentinel', 'dilruba'],
+      participants: ['jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'hacker', 'biz', 'sentinel', 'dilruba'],
       rounds: 1,
     });
     expect(res.aborted).toBe(false);
@@ -130,7 +130,7 @@ describe('War Room, Agent Board, Co-Creation & Sentinel Anti-Goal-Drift', () => 
   it('enforces max 4 rounds on Creative Co-Creation even if caller asks for more', async () => {
     const res = await runCreativeCoCreation({
       topic: 'Barsaat ki shaam',
-      agents: ['dilruba', 'thunder', 'memory'],
+      agents: ['dilruba', 'thunder', 'hacker'],
       format: 'song',
       rounds: 99,
     });

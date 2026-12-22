@@ -249,6 +249,13 @@ describe('upgraded phone intents', () => {
 
   it('parses live 9-agent switching and interconnected handoff commands without breaking theme phrases', () => {
     expect(parseCommand('Switch to Ultron')).toEqual({ kind: 'switchAgent', agent: 'ultron' });
+    expect(parseCommand('Switch to Hacker')).toEqual({ kind: 'switchAgent', agent: 'hacker' });
+    expect(parseCommand('Hacker')).toEqual({ kind: 'switchAgent', agent: 'hacker' });
+    expect(parseCommand('Hacker se poocho')).toEqual({ kind: 'switchAgent', agent: 'hacker' });
+    expect(parseCommand('Hacker se poocho OWASP top 10')).toEqual({
+      kind: 'agentHandoff',
+      tasks: [{ agent: 'hacker', task: 'OWASP top 10' }],
+    });
     expect(parseCommand('Ultron par switch karo')).toEqual({ kind: 'switchAgent', agent: 'ultron' });
     expect(parseCommand('Dilruba ko bulao')).toEqual({ kind: 'switchAgent', agent: 'dilruba' });
     expect(parseCommand('Spidey aao')).toEqual({ kind: 'switchAgent', agent: 'spidey' });

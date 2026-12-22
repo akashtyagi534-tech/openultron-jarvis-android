@@ -127,11 +127,11 @@ export async function runAgentPipeline(
   };
 
   if (rules.injectMemory && !ctx.memory) {
-    const memAgent = getAgent('memory');
-    if (memAgent.enabled) {
-      emitPipelineEvent({ agent: 'memory', fromAgent: 'jarvis', label: 'Loading memory context', status: 'working' });
+    const keeperAgent = getAgent('hacker');
+    if (keeperAgent.enabled) {
+      emitPipelineEvent({ agent: 'hacker', fromAgent: 'jarvis', label: 'Loading memory & knowledge context', status: 'working' });
       ctx.memory = await memoryContext(goal).catch(() => '');
-      if (ctx.memory) ctx.logs.push('Memory injected context.');
+      if (ctx.memory) ctx.logs.push('Hacker injected memory context.');
     }
   }
 

@@ -79,6 +79,19 @@ describe('per-agent adaptive memory isolation & evolution', () => {
     expect((await listAgentMemories('dilruba')).length).toBeGreaterThan(0);
   });
 
+  it('aliases legacy memory agent_id rows seamlessly to hacker without data loss', async () => {
+    localStorage.setItem(
+      'jarvis.agent.memory.memory',
+      JSON.stringify([
+        { id: 'leg-1', agentId: 'memory', kind: 'note', title: 'OWASP checklist', body: 'SQLi/XSS audit notes', tags: 'security', created: 100, updated: 200 },
+      ]),
+    );
+    const rows = await listAgentMemories('hacker');
+    expect(rows.some((r) => r.id === 'leg-1' && r.agentId === 'hacker')).toBe(true);
+    const byLegacy = await listAgentMemories('memory' as unknown as 'hacker');
+    expect(byLegacy.some((r) => r.id === 'leg-1')).toBe(true);
+  });
+
   it('never stores OTPs or passwords in per-agent adaptive memory', async () => {
     const res = await putAgentMemory('jarvis', {
       title: 'OTP code',

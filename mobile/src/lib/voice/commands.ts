@@ -212,7 +212,7 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       );
       return {
         kind: 'coCreate',
-        agents: agents.length >= 2 ? agents : ['dilruba', 'thunder', 'memory'],
+        agents: agents.length >= 2 ? agents : ['dilruba', 'thunder', 'hacker'],
         topic: topic || `${creativeFormat} creation`,
         format: creativeFormat,
       };
@@ -493,7 +493,21 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'camera', ask: clean };
   }
 
-  // 2d. Live 9-Agent voice switching ("Switch to Ultron", "Ultron par switch karo", "Dilruba ko bulao")
+  // 2c4. Direct agent question routing ("Hacker se poocho OWASP kya hai", "Ultron se poocho ...").
+  const askAgentMatch = clean.match(
+    /^(?:please\s+)?([a-z\u0900-\u097f]+)\s+se\s+(?:poo?cho|pucho|poochho|batao)\s*[:\-]?\s*(.+)$/i,
+  );
+  if (askAgentMatch && askAgentMatch[2].trim()) {
+    const target = matchAgentSwitchSpeech(`${askAgentMatch[1]} se poocho`);
+    if (target) {
+      return {
+        kind: 'agentHandoff',
+        tasks: [{ agent: target.id, task: askAgentMatch[2].trim() }],
+      };
+    }
+  }
+
+  // 2d. Live 9-Agent voice switching ("Switch to Ultron", "Switch to Hacker", "Dilruba ko bulao")
   // runs before theme matching unless the user explicitly asked for a HUD "mode"/"theme".
   const explicitHudTheme = /\b(mode|theme|arc reactor|makkad|jaala|neon blue)\b/i.test(raw);
   if (!explicitHudTheme) {

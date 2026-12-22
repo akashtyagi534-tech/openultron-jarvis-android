@@ -153,7 +153,7 @@ function offlinePersonaLine(agent: AgentDef, context: 'standup' | 'cocreate', to
       spidey: 'Spidey ready Boss! Social DMs, app automation aur quick tech fixes standby par hain.',
       thunder: 'Thunder studio active — trending Reel scripts, music hooks aur video prompts ready hain.',
       vision: 'Vision feed standby: Screen aur Camera analysis 1-tap par ready hai.',
-      memory: 'Memory sync active: Recent notes aur daily habits context me load ho chuke hain.',
+      hacker: 'Hacker console active: Security audit checklist, RAG PDFs aur SQLite memory context loaded hain.',
       biz: 'Biz desk online: E-commerce listings, QC checks aur Balaji Security tracking ready hai.',
       dilruba: 'Haan ji Boss, Dilruba bhi online hai. Kaam ke baad shaam ko gaana aur relax mode ready rakhungi.',
     };
@@ -170,8 +170,8 @@ function offlinePersonaLine(agent: AgentDef, context: 'standup' | 'cocreate', to
       ? `Thunder (R${round}): Lo-fi acoustic beat (88 BPM) + soft flute intro! Hook: "Dhadkanon ke shor me, sirf tu hi sukoon hai…"`
       : `Thunder (R${round}): Suno Prompt: "Warm Hindi romantic lo-fi ballad, soft female + soulful male duet, warm guitar & vinyl, 88 BPM".`;
   }
-  if (agent.id === 'memory') {
-    return `Memory (R${round}): Boss ke saved music taste se soft Hindi/Hinglish melodic style aur clean chorus match kiya gaya hai.`;
+  if (agent.id === 'hacker') {
+    return `Hacker (R${round}): Saved notes aur music preferences se clean melodic structure aur context match kiya gaya hai.`;
   }
   return `${agent.name} (R${round}): "${topic}" par polished final draft merge karke Brain me save kar rahe hain.`;
 }
@@ -301,7 +301,7 @@ export async function runWarRoomStandup(
   const deadlineAt = startedAt + maxMs;
 
   const all = loadAgents().filter((a) => a.enabled || a.locked);
-  const preferredOrder: AgentId[] = ['jarvis', 'ultron', 'spidey', 'thunder', 'dilruba', 'sentinel', 'vision', 'memory', 'biz'];
+  const preferredOrder: AgentId[] = ['jarvis', 'ultron', 'spidey', 'thunder', 'dilruba', 'sentinel', 'vision', 'hacker', 'biz'];
   const roomSize = Math.max(2, Math.min(9, loadExtendedPrefs().warRoomSize ?? 6));
   const order: AgentId[] = opts.participants?.length
     ? opts.participants
@@ -474,7 +474,7 @@ export async function runCreativeCoCreation(opts: {
   const deadlineAt = startedAt + maxMs;
   const sessionId = `co-${Date.now()}`;
 
-  const participants: AgentId[] = opts.agents?.length ? opts.agents : ['dilruba', 'thunder', 'memory'];
+  const participants: AgentId[] = opts.agents?.length ? opts.agents : ['dilruba', 'thunder', 'hacker'];
   if (!participants.includes('jarvis') && participants.length < 4) {
     participants.push('jarvis');
   }
@@ -507,7 +507,7 @@ export async function runCreativeCoCreation(opts: {
           ? 'Bring emotional warmth, romantic imagery, and poetic lines.'
           : id === 'thunder'
             ? 'Shape rhythm, catchy hook, and craft a concise Suno/music prompt.'
-            : id === 'memory'
+            : id === 'hacker'
               ? `Keep continuity with Boss preferences (${userTaste || 'warm Hinglish tone'}).`
               : 'Tighten cohesion and bring it toward a polished finale.';
       const prompt = [
