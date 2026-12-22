@@ -38,9 +38,20 @@ const VENDOR_BARE_TOKEN =
   /\bNemotron(?:[\s-]*\d+(?:\.\d+)*)?(?:[\s-]*(?:Nano|Super|Ultra|Lightning|Omni|VL))*\b|नेमोट्रॉन|\bNVIDIA(?:\s+(?:Corporation|researchers|team|AI))?\b|एनवीआईडीआईए|एनविदिया/gi;
 
 /**
- * Strips vendor self-introduction sentences (ASCII & Devanagari) before the
- * reply is displayed or spoken. Ordinary names such as "Neelam" pass through
- * byte-for-byte untouched.
+ * Strips any raw/fenced tool-action JSON blocks so raw JSON is NEVER displayed
+ * in chat bubbles or spoken aloud by TTS.
+ */
+export function stripStructuredActionJson(text: string): string {
+  let out = text.replace(/```(?:json)?\s*\{[\s\S]*?"action"\s*:[\s\S]*?\}\s*```/gi, ' ');
+  // Remove inline JSON objects containing an "action" field (supports nested single-level braces safely).
+  out = out.replace(/\{[^{}]*"action"\s*:\s*"[^"]+"[^{}]*\}/gi, ' ');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Strips vendor self-introduction sentences (ASCII & Devanagari) and any leaked
+ * raw tool-action JSON before the reply is displayed or spoken. Ordinary names
+ * such as "Neelam" pass through byte-for-byte untouched.
  */
 export function stripVendorSelfIntro(
   text: string,
@@ -49,7 +60,13 @@ export function stripVendorSelfIntro(
 ): string {
   const name = sanitizeAssistantName(assistantName);
   let out = text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
-  if (!out || allowBackend) return out;
+  const withoutJson = stripStructuredActionJson(out);
+  const hadActionJson = withoutJson !== out;
+  out = withoutJson;
+  if (!out) {
+    return hadActionJson ? '' : '';
+  }
+  if (allowBackend) return out;
 
   // Split into sentence chunks while preserving delimiters so real multi-sentence
   // replies keep natural punctuation and contact names stay untouched.
@@ -85,34 +102,56 @@ export type StructuredToolAction =
 
 /**
  * Extract an optional structured tool action JSON returned by an AI model.
- * Accepts raw JSON or a ```json ... ``` fenced block.
+ * Accepts fenced ```json ... ``` blocks, raw JSON, or inline JSON objects
+ * (including variants like `sendmessage` / `send_message` + `contact` / `to`).
  */
 export function extractStructuredAction(text: string): StructuredToolAction | null {
   const fenced = text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
-  const raw = fenced?.[1] ?? (text.trim().startsWith('{') && text.trim().endsWith('}') ? text.trim() : '');
-  if (!raw) return null;
+  const inline = text.match(/\{[^{}]*"action"\s*:\s*"[^"]+"[^{}]*\}/i);
+  const raw =
+    fenced?.[1] ??
+    (text.trim().startsWith('{') && text.trim().endsWith('}') ? text.trim() : '') ??
+    inline?.[0] ??
+    '';
+  const candidate = raw || inline?.[0] || '';
+  if (!candidate) return null;
   try {
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    const action = typeof obj.action === 'string' ? obj.action.toLowerCase().trim() : '';
-    if (action === 'open_app' && typeof obj.app === 'string' && obj.app.trim()) {
+    const obj = JSON.parse(candidate) as Record<string, unknown>;
+    const rawAction = typeof obj.action === 'string' ? obj.action.toLowerCase().trim() : '';
+    const action = rawAction.replace(/[\s_-]+/g, '');
+    if ((action === 'openapp' || action === 'open' || action === 'launch') && typeof obj.app === 'string' && obj.app.trim()) {
       return { action: 'open_app', app: obj.app.trim().toLowerCase() };
     }
-    if (action === 'message' && typeof obj.message === 'string') {
-      const app = obj.app === 'instagram' ? 'instagram' : 'whatsapp';
-      return {
-        action: 'message',
-        app,
-        to: typeof obj.to === 'string' ? obj.to.trim() : '',
-        message: obj.message.trim(),
-      };
+    if (
+      action === 'message' ||
+      action === 'sendmessage' ||
+      action === 'sendwhatsapp' ||
+      action === 'whatsapp' ||
+      action === 'senddm' ||
+      action === 'sendinstagram' ||
+      action === 'instagram'
+    ) {
+      const appHint = typeof obj.app === 'string' ? obj.app.toLowerCase() : '';
+      const app: 'whatsapp' | 'instagram' =
+        appHint.includes('insta') || action.includes('insta') ? 'instagram' : 'whatsapp';
+      const toRaw = obj.to ?? obj.contact ?? obj.recipient ?? obj.name;
+      const msgRaw = obj.message ?? obj.text ?? obj.body ?? obj.msg;
+      if (typeof msgRaw === 'string') {
+        return {
+          action: 'message',
+          app,
+          to: typeof toRaw === 'string' ? toRaw.trim() : '',
+          message: msgRaw.trim(),
+        };
+      }
     }
-    if ((action === 'play_music' || action === 'music') && typeof obj.query === 'string' && obj.query.trim()) {
+    if ((action === 'playmusic' || action === 'music' || action === 'playsong') && typeof obj.query === 'string' && obj.query.trim()) {
       return { action: 'play_music', query: obj.query.trim() };
     }
-    if (action === 'search' && typeof obj.query === 'string' && obj.query.trim()) {
+    if ((action === 'search' || action === 'websearch') && typeof obj.query === 'string' && obj.query.trim()) {
       return { action: 'search', query: obj.query.trim() };
     }
-    if (action === 'schedule' && typeof obj.time === 'string' && typeof obj.command === 'string') {
+    if ((action === 'schedule' || action === 'routine') && typeof obj.time === 'string' && typeof obj.command === 'string') {
       return {
         action: 'schedule',
         time: obj.time.trim(),
@@ -120,10 +159,10 @@ export function extractStructuredAction(text: string): StructuredToolAction | nu
         command: obj.command.trim(),
       };
     }
-    if (action === 'screen_vision') {
+    if (action === 'screenvision' || action === 'screen') {
       return { action: 'screen_vision', ask: typeof obj.ask === 'string' ? obj.ask.trim() : undefined };
     }
-    if (action === 'camera_vision') {
+    if (action === 'cameravision' || action === 'camera') {
       return { action: 'camera_vision', ask: typeof obj.ask === 'string' ? obj.ask.trim() : undefined };
     }
     return null;

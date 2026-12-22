@@ -317,19 +317,175 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     /** Tap a matching non-editable label (so WhatsApp taps the chat row, not the search box). */
     public boolean tapNonEditableText(String text) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || text == null || text.trim().isEmpty()) return false;
-        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(text);
-        if (matches != null) {
-            for (AccessibilityNodeInfo n : matches) {
-                if (n == null || n.isEditable()) continue;
-                if (clickSelfOrParent(n)) return true;
+        return tapBestContactRow(text);
+    }
+
+    private static boolean isHeaderOrSearchNode(AccessibilityNodeInfo n, Rect r) {
+        String id = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase();
+        if (id.contains("search_") || id.contains("my_search_bar") || id.contains("toolbar")
+                || id.contains("action_bar") || id.contains("menuitem_search")) {
+            return true;
+        }
+        return r.top < 150 && r.bottom < 260;
+    }
+
+    private static boolean isContactRowId(String idLow) {
+        return idLow.contains("conversations_row_contact_name")
+                || idLow.contains("contactpicker_row_name")
+                || idLow.contains("contact_row_container")
+                || idLow.contains("row_user_primary_name")
+                || idLow.contains("contact_name")
+                || idLow.contains("list_item");
+    }
+
+    private static final class ScoredNode {
+        AccessibilityNodeInfo node;
+        int score;
+        Rect bounds;
+    }
+
+    private void scoreContactNodes(AccessibilityNodeInfo n, String lowQuery, ScoredNode best, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            if (!n.isEditable()) {
                 Rect r = new Rect();
                 n.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0) return tap(r.centerX(), r.centerY());
+                if (r.width() > 0 && r.height() > 0 && !isHeaderOrSearchNode(n, r)) {
+                    String txt = n.getText() == null ? "" : n.getText().toString().trim();
+                    String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+                    String label = !txt.isEmpty() ? txt : desc;
+                    if (!label.isEmpty()) {
+                        String low = label.toLowerCase();
+                        int score = 0;
+                        if (low.equals(lowQuery)) score = 100;
+                        else if (low.startsWith(lowQuery + " ") || low.startsWith(lowQuery)) score = 80;
+                        else if (low.contains(" " + lowQuery + " ") || low.endsWith(" " + lowQuery)) score = 68;
+                        else if (low.contains(lowQuery)) score = 45;
+                        if (score > 0) {
+                            String idLow = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase();
+                            if (isContactRowId(idLow)) score += 20;
+                            if (n.isClickable() || hasClickableParent(n)) score += 5;
+                            if (score > best.score) {
+                                best.score = score;
+                                best.node = n;
+                                best.bounds = r;
+                            }
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                scoreContactNodes(n.getChild(i), lowQuery, best, depth + 1);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Order-Bot contact search row selector: exact > startsWith > word match > contains; skips search input & headers. */
+    public boolean tapBestContactRow(String query) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || query == null || query.trim().isEmpty()) return false;
+        ScoredNode best = new ScoredNode();
+        scoreContactNodes(root, query.trim().toLowerCase(), best, 0);
+        if (best.node == null) return false;
+        if (clickSelfOrParent(best.node)) return true;
+        if (best.bounds != null && best.bounds.width() > 0 && best.bounds.height() > 0) {
+            return tap(best.bounds.centerX(), best.bounds.centerY());
+        }
+        return false;
+    }
+
+    /** Tap WhatsApp's search bar using view IDs first, then common labels and descriptions. */
+    public boolean tapSearchBar() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        for (String id : new String[]{
+                "com.whatsapp:id/menuitem_search",
+                "com.whatsapp.w4b:id/menuitem_search",
+                "com.whatsapp:id/my_search_bar",
+                "com.whatsapp.w4b:id/my_search_bar",
+                "com.whatsapp:id/search_src_text",
+                "com.whatsapp.w4b:id/search_src_text",
+                "com.whatsapp:id/toolbar_search",
+                "com.whatsapp.w4b:id/toolbar_search"
+        }) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null) {
+                for (AccessibilityNodeInfo n : nodes) {
+                    if (n == null) continue;
+                    if (clickSelfOrParent(n)) return true;
+                    Rect r = new Rect();
+                    n.getBoundsInScreen(r);
+                    if (r.width() > 0 && r.height() > 0) return tap(r.centerX(), r.centerY());
+                }
             }
         }
-        return tapDescription(text);
+        return tapText("Ask Meta AI or Search") || tapText("Search") || tapText("खोजें") || tapDescription("search");
+    }
+
+    private AccessibilityNodeInfo findLowestEditable(AccessibilityNodeInfo n, AccessibilityNodeInfo[] best, int[] bestY, int depth) {
+        if (n == null || depth > 40) return best[0];
+        try {
+            if (n.isEditable() && n.isEnabled()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.centerY() > bestY[0]) {
+                    bestY[0] = r.centerY();
+                    best[0] = n;
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                findLowestEditable(n.getChild(i), best, bestY, depth + 1);
+            }
+        } catch (Exception ignored) {
+        }
+        return best[0];
+    }
+
+    /** True once a WhatsApp chat composer input box is visible on screen. */
+    public boolean isWhatsAppChatOpen() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null && !nodes.isEmpty()) return true;
+        }
+        int h = getResources().getDisplayMetrics().heightPixels;
+        AccessibilityNodeInfo lowest = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
+        if (lowest == null) return false;
+        Rect r = new Rect();
+        lowest.getBoundsInScreen(r);
+        String idLow = lowest.getViewIdResourceName() == null ? "" : lowest.getViewIdResourceName().toLowerCase();
+        return !idLow.contains("search") && r.centerY() > h / 3;
+    }
+
+    /** Focus the bottom chat composer (never the top search box), type/paste message, and clear clipboard. */
+    public boolean focusAndTypeMessageBox(String text) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        AccessibilityNodeInfo box = null;
+        for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null && !nodes.isEmpty()) {
+                box = nodes.get(0);
+                break;
+            }
+        }
+        if (box == null) {
+            box = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
+        }
+        if (box == null) return false;
+        box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        box.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        if (box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null) return false;
+        cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
+        boolean ok = box.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        scheduleClipboardClear(cm);
+        return ok;
     }
 
     /** Click the chat's send button by view id, contentDescription, label, then id suffix. */

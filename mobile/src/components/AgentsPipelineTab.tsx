@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Check, KeyRound, Play, RefreshCw, Save, ShieldCheck, Square, Trash2, Volume2, Workflow } from 'lucide-react';
+import { Check, KeyRound, MessageSquare, Play, RefreshCw, Save, ShieldCheck, Square, Trash2, Users, Volume2, Workflow } from 'lucide-react';
 import {
   ACTIVE_AGENT_EVENT,
   AGENTS_CHANGED_EVENT,
@@ -36,19 +36,31 @@ import {
   type PipelineEvent,
 } from '../lib/agents/pipeline';
 import { loadJarvisSettings, saveJarvisSettings } from '../lib/jarvis-settings';
+import { WAR_ROOM_OPEN_EVENT, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
 import { UltronAutomation } from '../plugins/automation';
+import { WarRoomMeetView } from './WarRoomMeetView';
+import { AgentBoardView } from './AgentBoardView';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
+
+type AgentsSubTab = 'agents' | 'meet' | 'board';
 
 /**
  * Agents & Pipeline screen:
- *  - Secure Android Keystore ElevenLabs API key (never hardcoded)
- *  - Auto-fetch & assign 9 unique voices via GET /v1/voices
- *  - "Test All 9 Voices" + per-agent "Suno" preview
- *  - 9 customizable Shared-Tool Agents (Jarvis, Ultron, Spidey, Thunder, Vision,
- *    Memory, Biz, Sentinel, Dilruba)
- *  - Independent Per-Agent Adaptive Memory inspector (`agent_memory`)
+ *  - 9 Agents & Unique Voices (Keystore ElevenLabs key + Adaptive Memory)
+ *  - Live Voice "War Room" (Google Meet-style 10-member call: Boss + 9 Agents)
+ *  - Shared Agent Board / Hangout transcript (`agent_board` SQLite table)
  */
-export function AgentsPipelineTab() {
+export function AgentsPipelineTab({
+  initialSubTab = 'agents',
+  autoStartMeet = null,
+  onClearAutoStartMeet,
+}: {
+  initialSubTab?: AgentsSubTab;
+  autoStartMeet?: 'standup' | 'cocreate' | null;
+  onClearAutoStartMeet?: () => void;
+} = {}) {
+  const [subTab, setSubTab] = useState<AgentsSubTab>(initialSubTab);
+  const [pendingStart, setPendingStart] = useState<'standup' | 'cocreate' | null>(autoStartMeet);
   const [agents, setAgents] = useState<AgentDef[]>(loadAgents);
   const [activeAgent, setActiveAgent] = useState<AgentId>(getActiveAgentId);
   const [voices, setVoices] = useState<Record<AgentId, AgentVoiceConfig>>(loadVoiceConfigs);
@@ -76,6 +88,34 @@ export function AgentsPipelineTab() {
       setAgentMems(await listAgentMemories(expanded, 10).catch(() => []));
     }
   }, [expanded]);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    if (autoStartMeet) {
+      setSubTab('meet');
+      setPendingStart(autoStartMeet);
+    }
+  }, [autoStartMeet]);
+
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
+      if (detail?.subTab === 'meet' || detail?.subTab === 'board') {
+        setSubTab(detail.subTab);
+      } else if (detail?.subTab === 'pipeline') {
+        setSubTab('agents');
+      }
+      if (detail?.autoStart) {
+        setSubTab('meet');
+        setPendingStart(detail.autoStart);
+      }
+    };
+    window.addEventListener(WAR_ROOM_OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(WAR_ROOM_OPEN_EVENT, onOpen);
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -219,6 +259,48 @@ export function AgentsPipelineTab() {
     <div className="sa">
       <style>{SA_CSS}</style>
 
+      {/* Sub-navigation: 9 Agents & Voices | War Room Meet | Agent Board */}
+      <div className="sa-row" style={{ gap: 6, marginBottom: 10 }}>
+        <button
+          type="button"
+          className={`sa-btn sm ${subTab === 'agents' ? 'primary' : ''}`}
+          style={{ flex: 1 }}
+          onClick={() => setSubTab('agents')}
+        >
+          <Workflow size={12} aria-hidden /> 9 Agents
+        </button>
+        <button
+          type="button"
+          className={`sa-btn sm ${subTab === 'meet' ? 'primary' : ''}`}
+          style={{ flex: 1 }}
+          onClick={() => setSubTab('meet')}
+        >
+          <Users size={12} aria-hidden /> War Room
+        </button>
+        <button
+          type="button"
+          className={`sa-btn sm ${subTab === 'board' ? 'primary' : ''}`}
+          style={{ flex: 1 }}
+          onClick={() => setSubTab('board')}
+        >
+          <MessageSquare size={12} aria-hidden /> Board
+        </button>
+      </div>
+
+      {subTab === 'meet' && (
+        <WarRoomMeetView
+          autoStart={pendingStart}
+          onClearAutoStart={() => {
+            setPendingStart(null);
+            onClearAutoStartMeet?.();
+          }}
+        />
+      )}
+
+      {subTab === 'board' && <AgentBoardView />}
+
+      {subTab === 'agents' && (
+      <>
       <Section
         title="ElevenLabs Multi-Voice TTS (9 Unique Voices)"
         hint="Secure Android Keystore me API key paste karo (source code me kabhi store nahi hoti). Key save karte hi GET /v1/voices se 9 alag voices auto-assign hoti hain."
@@ -482,6 +564,8 @@ export function AgentsPipelineTab() {
           })}
         </div>
       </Section>
+      </>
+      )}
     </div>
   );
 }

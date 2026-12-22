@@ -136,11 +136,22 @@ public class UltronAutomationPlugin extends Plugin {
             call.reject("Microphone permission is off. Allow Microphone for Ultron first.");
             return;
         }
-        Intent i = new Intent(getContext(), JarvisVoiceService.class);
-        i.putExtra("wakeWord", call.getBoolean("wakeWord", true));
         String mode = call.getString("listenMode", "");
-        if (mode != null && !mode.isEmpty()) i.putExtra("listenMode", mode);
         String name = call.getString("assistantName", "");
+        boolean wake = call.getBoolean("wakeWord", true);
+        // Single-instance fast path: avoid tearing down SpeechRecognizer if already running in the same mode.
+        if (JarvisVoiceService.isRunning()
+                && (mode == null || mode.isEmpty() || mode.equalsIgnoreCase(JarvisVoiceService.listenMode()))) {
+            JarvisVoiceService.setWakeWord(wake);
+            if (name != null && !name.isEmpty()) JarvisVoiceService.setAssistantName(name);
+            JSObject ret = new JSObject();
+            ret.put("running", true);
+            call.resolve(ret);
+            return;
+        }
+        Intent i = new Intent(getContext(), JarvisVoiceService.class);
+        i.putExtra("wakeWord", wake);
+        if (mode != null && !mode.isEmpty()) i.putExtra("listenMode", mode);
         if (name != null && !name.isEmpty()) i.putExtra("assistantName", name);
         getContext().startForegroundService(i);
         JSObject ret = new JSObject();
@@ -349,6 +360,10 @@ public class UltronAutomationPlugin extends Plugin {
     public void showOrb(PluginCall call) {
         if (!Settings.canDrawOverlays(getContext())) {
             call.reject("Overlay permission is off. Enable \"Display over other apps\" for Ultron.");
+            return;
+        }
+        if (FloatingOrbService.running) {
+            call.resolve();
             return;
         }
         getContext().startForegroundService(new Intent(getContext(), FloatingOrbService.class));
@@ -684,13 +699,21 @@ public class UltronAutomationPlugin extends Plugin {
         call.setKeepAlive(true);
         worker.execute(() -> {
             try {
-                sleep(1800);
+                // Wait up to 3.5s for WhatsApp to become active on screen.
+                long waitUntil = System.currentTimeMillis() + 3500L;
+                while (System.currentTimeMillis() < waitUntil) {
+                    String active = svc.activePackage();
+                    if (pkg.equals(active) || "com.whatsapp".equals(active) || "com.whatsapp.w4b".equals(active)) break;
+                    sleep(250);
+                }
+                sleep(600);
                 if (!to.isEmpty() && !openChatByName(svc, to)) throw new Exception("Contact nahi mila: " + to);
-                sleep(to.isEmpty() ? 300 : 900);
                 if (!message.isEmpty()) {
-                    // Paste through the clipboard and clear it shortly afterwards so
-                    // private message text does not linger in the clipboard.
-                    if (!svc.pasteAndClear(message) && !svc.typeText(message)) {
+                    sleep(400);
+                    boolean typed = svc.focusAndTypeMessageBox(message)
+                            || svc.pasteAndClear(message)
+                            || svc.typeText(message);
+                    if (!typed) {
                         throw new Exception("Message box nahi mila. Pehle kisi chat ko kholo.");
                     }
                 }
@@ -708,8 +731,12 @@ public class UltronAutomationPlugin extends Plugin {
         if (svc == null) return;
         worker.execute(() -> {
             try {
-                sleep(300);
-                if (!svc.clickSendButton()) throw new Exception("Send button nahi mila.");
+                boolean sent = false;
+                for (int attempt = 0; attempt < 3 && !sent; attempt++) {
+                    sleep(attempt == 0 ? 250 : 400);
+                    sent = svc.clickSendButton();
+                }
+                if (!sent) throw new Exception("Send button nahi mila.");
                 call.resolve();
             } catch (Exception e) {
                 call.reject(e.getMessage());
@@ -727,11 +754,31 @@ public class UltronAutomationPlugin extends Plugin {
     private boolean openChatByName(UltronAccessibilityService svc, String name) throws Exception {
         if (name.isEmpty()) return true; // already in a chat
         if (isStrayWord(name)) throw new Exception("Sahi contact naam batao (e.g. Ayush).");
-        if (svc.tapText("Search") || svc.tapText("खोजें") || svc.tapDescription("search")) sleep(700);
+        // Order-bot flow: tap search bar (view IDs -> labels -> descriptions), clear & type clean contact name.
+        if (svc.tapSearchBar()) sleep(650);
+        else {
+            sleep(500);
+            if (svc.tapSearchBar()) sleep(650);
+        }
         if (!svc.clearAndTypeText(name) && !svc.pasteAndClear(name) && !svc.typeText(name)) return false;
-        sleep(1300);
-        // Tap the non-editable chat row matching the contact name, NOT the search input.
-        return svc.tapNonEditableText(name);
+        // Poll the live search results list up to 3.5s until the exact/best matching contact row appears.
+        boolean tapped = false;
+        long resultsDeadline = System.currentTimeMillis() + 3500L;
+        while (System.currentTimeMillis() < resultsDeadline) {
+            sleep(450);
+            if (svc.tapBestContactRow(name)) {
+                tapped = true;
+                break;
+            }
+        }
+        if (!tapped) return false;
+        // Wait for the chat screen composer box to render before typing the message.
+        long chatDeadline = System.currentTimeMillis() + 2600L;
+        while (System.currentTimeMillis() < chatDeadline) {
+            if (svc.isWhatsAppChatOpen()) return true;
+            sleep(250);
+        }
+        return true;
     }
 
     // ---------------------------------------------------------- Instagram

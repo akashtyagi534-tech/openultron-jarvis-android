@@ -21,11 +21,12 @@ public class RoutinePlugin extends Plugin {
     @Override
     public void load() {
         db = new RoutineDb(getContext());
-        RoutineAlarmReceiver.setHook((id, label, command) -> {
+        RoutineAlarmReceiver.setHook((id, label, command, joinWarRoom) -> {
             JSObject o = new JSObject();
             o.put("routineId", id);
             o.put("label", label);
             o.put("command", command);
+            o.put("joinWarRoom", joinWarRoom);
             notifyListeners("routineFire", o);
         });
     }
@@ -103,17 +104,25 @@ public class RoutinePlugin extends Plugin {
     @PluginMethod
     public void consumePending(PluginCall call) {
         String id = "";
+        boolean joinWarRoom = false;
         try {
             Intent intent = getActivity().getIntent();
-            if (intent != null && intent.hasExtra("routineId")) {
-                String got = intent.getStringExtra("routineId");
-                if (got != null && !got.isEmpty()) id = got;
-                intent.removeExtra("routineId");
+            if (intent != null) {
+                if (intent.hasExtra("routineId")) {
+                    String got = intent.getStringExtra("routineId");
+                    if (got != null && !got.isEmpty()) id = got;
+                    intent.removeExtra("routineId");
+                }
+                if (intent.hasExtra("joinWarRoom")) {
+                    joinWarRoom = intent.getBooleanExtra("joinWarRoom", false);
+                    intent.removeExtra("joinWarRoom");
+                }
             }
         } catch (Exception ignored) {
         }
         JSObject ret = new JSObject();
         ret.put("routineId", id);
+        ret.put("joinWarRoom", joinWarRoom);
         call.resolve(ret);
     }
 }

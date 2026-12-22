@@ -14,6 +14,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Build;
@@ -189,9 +190,60 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private boolean recognizing;
     private String lastDispatched = "";
     private long lastDispatchedAt;
+    private long lastStartAt;
     private int restartAttempts;
     private long followUpUntil;
     private PowerManager.WakeLock cmdWakeLock;
+
+    // Temporary mute of Android recognizer chime ("tok-tok") during startListening().
+    private static final int[] BEEP_STREAMS = {
+            AudioManager.STREAM_SYSTEM,
+            AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_MUSIC
+    };
+    private boolean beepMuted;
+    private final boolean[] streamMutedByUs = new boolean[BEEP_STREAMS.length];
+    private final Runnable restoreBeepRunnable = this::restoreBeepStreams;
+
+    private void muteBeepStreamsBriefly() {
+        handler.removeCallbacks(restoreBeepRunnable);
+        if (!beepMuted) {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                for (int i = 0; i < BEEP_STREAMS.length; i++) {
+                    streamMutedByUs[i] = false;
+                    try {
+                        if (!am.isStreamMute(BEEP_STREAMS[i])) {
+                            am.adjustStreamVolume(BEEP_STREAMS[i], AudioManager.ADJUST_MUTE, 0);
+                            streamMutedByUs[i] = true;
+                        }
+                    } catch (SecurityException | IllegalArgumentException ignored) {
+                    }
+                }
+                beepMuted = true;
+            }
+        }
+        // Always schedule a safety restore so device audio is never left muted.
+        handler.postDelayed(restoreBeepRunnable, 550L);
+    }
+
+    private void restoreBeepStreams() {
+        handler.removeCallbacks(restoreBeepRunnable);
+        if (!beepMuted) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            for (int i = 0; i < BEEP_STREAMS.length; i++) {
+                if (streamMutedByUs[i]) {
+                    try {
+                        am.adjustStreamVolume(BEEP_STREAMS[i], AudioManager.ADJUST_UNMUTE, 0);
+                    } catch (SecurityException | IllegalArgumentException ignored) {
+                    }
+                    streamMutedByUs[i] = false;
+                }
+            }
+        }
+        beepMuted = false;
+    }
 
     private void acquireCmdWakeLock() {
         try {
@@ -253,6 +305,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String prevMode = listenMode;
+        boolean wasRunning = running && !stopped;
         if (intent != null) {
             if (intent.hasExtra("wakeWord")) wakeWord = intent.getBooleanExtra("wakeWord", true);
             if (intent.hasExtra("listenMode")) listenMode = normalizeMode(intent.getStringExtra("listenMode"));
@@ -264,6 +318,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         }
         stopped = false;
         running = true;
+        // Single-instance guard: avoid tearing down and restarting SpeechRecognizer on redundant start intents.
+        if (wasRunning && prevMode.equals(listenMode) && (recognizing || gateActive || MODE_SHAKE.equals(listenMode))) {
+            updateNotification();
+            return START_STICKY;
+        }
         applyMode();
         return START_STICKY;
     }
@@ -379,6 +438,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             return;
         }
         try {
+            long sinceLast = SystemClock.elapsedRealtime() - lastStartAt;
+            if (lastStartAt > 0 && sinceLast < 750L) {
+                restartLater(750L - sinceLast);
+                return;
+            }
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(this);
                 recognizer.setRecognitionListener(new GenListener(++recognizerGen));
@@ -389,18 +453,26 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            // Give the speaker generous pauses so short Hindi/Hinglish commands aren't cut off early.
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
+            muteBeepStreamsBriefly();
+            lastStartAt = SystemClock.elapsedRealtime();
             recognizing = true;
             recognizer.startListening(i);
         } catch (Exception e) {
             recognizing = false;
+            restoreBeepStreams();
             releaseRecognizer();
-            restartLater(900);
+            restartLater(1400L);
         }
     }
 
     private void releaseRecognizer() {
         recognizing = false;
         recognizerGen++;
+        restoreBeepStreams();
         if (recognizer != null) {
             try {
                 recognizer.cancel();
@@ -747,10 +819,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     // ------------------------------------------------------- RecognitionListener
     @Override
     public void onReadyForSpeech(Bundle params) {
+        handler.postDelayed(restoreBeepRunnable, 120L);
     }
 
     @Override
     public void onBeginningOfSpeech() {
+        restoreBeepStreams();
     }
 
     @Override
@@ -778,12 +852,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         restartAttempts++;
         long delay;
         if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-            // Normal in a continuous loop: clean up and restart quietly.
-            delay = Math.min(450L + restartAttempts * 120L, 1500L);
+            // Backoff prevents rapid "tok-tok" restart loops when room is quiet.
+            delay = Math.min(900L + restartAttempts * 350L, 4000L);
         } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-            delay = 1200L;
+            delay = 1800L;
         } else {
-            delay = 700L;
+            delay = Math.min(1200L + restartAttempts * 400L, 5000L);
         }
         releaseRecognizer(); // recreate on the main looper for a clean next cycle
         onCycleEnd(delay);
@@ -798,11 +872,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     @Override
     public void onResults(Bundle results) {
         recognizing = false;
+        restoreBeepStreams();
         if (speaking) return;
         restartAttempts = 0;
         ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         if (got != null && !got.isEmpty()) dispatch(got.get(0));
-        onCycleEnd(280L);
+        onCycleEnd(800L);
     }
 
     @Override
@@ -814,6 +889,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         stopped = true;
         running = false;
         if (instance == this) instance = null;
+        restoreBeepStreams();
         handler.removeCallbacksAndMessages(null);
         stopQuietGate();
         releaseRecognizer();

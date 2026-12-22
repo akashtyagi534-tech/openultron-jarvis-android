@@ -45,6 +45,20 @@ describe('identity — strict prompt & safe vendor filter', () => {
       to: 'Akash Tyagi',
       message: 'Hello',
     });
+    expect(
+      extractStructuredAction('{"action":"sendmessage","contact":"Amit","message":"Hi"}'),
+    ).toEqual({
+      action: 'message',
+      app: 'whatsapp',
+      to: 'Amit',
+      message: 'Hi',
+    });
+    expect(
+      stripVendorSelfIntro('{"action":"sendmessage","contact":"Amit","message":"Hi"}', 'Jarvis'),
+    ).toBe('');
+    expect(
+      stripVendorSelfIntro('Theek hai Boss! {"action":"sendmessage","contact":"Amit","message":"Hi"}', 'Jarvis'),
+    ).toBe('Theek hai Boss!');
     expect(extractStructuredAction('Normal Hindi reply')).toBeNull();
   });
 });

@@ -30,8 +30,8 @@ export interface JarvisRoutinesPlugin {
   }): Promise<{ routine: RoutineRecord }>;
   toggle(options: { id: string; enabled: boolean }): Promise<{ routine: RoutineRecord }>;
   delete(options: { id: string }): Promise<{ deleted: number }>;
-  consumePending(): Promise<{ routineId: string }>;
-  addListener(eventName: 'routineFire', cb: (data: { routineId: string; command: string; label: string }) => void): Promise<PluginListenerHandle>;
+  consumePending(): Promise<{ routineId: string; joinWarRoom?: boolean }>;
+  addListener(eventName: 'routineFire', cb: (data: { routineId: string; command: string; label: string; joinWarRoom?: boolean }) => void): Promise<PluginListenerHandle>;
 }
 
 export const JarvisRoutines = registerPlugin<JarvisRoutinesPlugin>('JarvisRoutines');

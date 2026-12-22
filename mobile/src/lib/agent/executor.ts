@@ -9,7 +9,7 @@
  * resolved. Failures say what failed instead of pretending an app opened.
  */
 import { UltronAutomation, type NotificationRow, type TargetApp } from '../../plugins/automation';
-import { askWithMemory, captureScreen, readScreen } from '../orchestrator';
+import { askAboutImage, askWithMemory, askWithMemoryWithAction, captureScreen, readScreen } from '../orchestrator';
 import { learnRule, recall, remember } from '../memory/brain';
 import { researchUpgrades } from './research';
 import { APP_LABELS, type Intent } from '../voice/commands';
@@ -30,6 +30,8 @@ import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../identity';
 import { agentPipeline } from '../agents/pipeline';
 import { getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../agents/registry';
+import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom';
+import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
 import { buildMorningBriefing } from './morningBriefing';
@@ -180,6 +182,35 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         agent: lastPending ? 'sentinel' : activeAgent,
       };
     }
+    case 'warRoom': {
+      if (intent.action === 'schedule') {
+        const hour = intent.hour ?? 9;
+        const minute = intent.minute ?? 0;
+        const saved = await scheduleWarRoomStandup(hour, minute, true);
+        return {
+          text: `Daily War Room standup ${formatRoutineTime(saved.hour, saved.minute)} par schedule ho gaya. Notification me "Join Meet" dabate hi sabhi 9 agents join kar lenge.`,
+          agent: activeAgent,
+        };
+      }
+      openWarRoom({ subTab: 'meet', autoStart: 'standup' });
+      return {
+        text: 'War Room meeting open kar raha hoon Boss — sabhi 9 agents join ho rahe hain.',
+        agent: activeAgent,
+      };
+    }
+    case 'coCreate': {
+      openWarRoom({ subTab: 'meet' });
+      const res = await runCreativeCoCreation({
+        topic: intent.topic,
+        agents: intent.agents,
+        format: intent.format,
+        rounds: 4,
+      });
+      return {
+        text: `${res.title} complete (${res.roundsRun} rounds) aur SQLite Brain me save ho gaya:\n${res.output.slice(0, 320)}`,
+        agent: 'jarvis',
+      };
+    }
     case 'note': {
       const m = await remember({ kind: 'note', title: short(intent.body, 90), body: intent.body });
       return { text: `Note save ho gaya: ${short(m.title, 120)}`, agent: activeAgent };
@@ -204,7 +235,21 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       try {
         await UltronAutomation.whatsappCompose({ to: intent.to, message: intent.message });
       } catch (e) {
-        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: activeAgent };
+        // Order-bot fallback: when accessibility misses an element, peek via MediaProjection Screen Vision.
+        let visionHint = '';
+        try {
+          const shot = await captureScreen();
+          if (shot?.image) {
+            const seen = await askAboutImage(
+              `WhatsApp open hai. Contact "${intent.to}" ya message box kahan dikh raha hai? 1 chhoti Hinglish line me batao.`,
+              shot.image,
+            );
+            if (seen) visionHint = ` (Screen: ${short(seen, 120)})`;
+          }
+        } catch {
+          /* MediaProjection optional — fall back to exact native error */
+        }
+        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}${visionHint}`, agent: activeAgent };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
       if (deps.confirm) {
@@ -557,9 +602,18 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     default: {
       if (!intent.text) return { text: `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent };
       const aname = loadJarvisSettings().assistantName;
-      let raw = '';
+      let cleanText = '';
+      let action = null;
       try {
-        raw = await askWithMemory(intent.text, { agentId: activeAgent, system: truthSystem(aname) });
+        if (typeof askWithMemoryWithAction === 'function') {
+          const res = await askWithMemoryWithAction(intent.text, { agentId: activeAgent, system: truthSystem(aname) });
+          cleanText = res.text;
+          action = res.action;
+        } else {
+          const raw = await askWithMemory(intent.text, { agentId: activeAgent, system: truthSystem(aname) });
+          action = extractStructuredAction(raw);
+          cleanText = stripVendorSelfIntro(raw, aname, userAskedBackendApi(intent.text));
+        }
       } catch (e) {
         if (loadExtendedPrefs().autoGeminiFallback && isSkillEnabled('gemini_fallback')) {
           const fb = await runGeminiWebFallback(intent.text, { onStatus: deps.onStatus });
@@ -572,7 +626,6 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         }
         throw e;
       }
-      const action = extractStructuredAction(raw);
       if (action) {
         if (action.action === 'open_app' && action.app in PKG_BY_APP) {
           return runIntent({ kind: 'openApp', app: action.app as TargetApp }, deps);
@@ -590,7 +643,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
           return runIntent({ kind: 'screen', ask: action.ask || intent.text }, deps);
         }
       }
-      return { text: stripVendorSelfIntro(raw, aname, userAskedBackendApi(intent.text)), agent: activeAgent };
+      return { text: cleanText || `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent };
     }
   }
 }

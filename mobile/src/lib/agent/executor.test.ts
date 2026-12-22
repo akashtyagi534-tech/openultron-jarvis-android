@@ -23,6 +23,8 @@ vi.mock('../../plugins/automation', () => ({
 
 vi.mock('../orchestrator', () => ({
   askWithMemory: vi.fn(async () => 'mocked brain answer'),
+  askWithMemoryWithAction: vi.fn(async () => ({ text: 'mocked brain answer', action: null })),
+  askAboutImage: vi.fn(async () => 'WhatsApp contact screen visible'),
   captureScreen: vi.fn(async () => ({ image: '' })),
   readScreen: vi.fn(async () => ({ text: '' })),
 }));
@@ -235,5 +237,20 @@ describe('executor — honest real-tool behaviour', () => {
     const ul = await runIntent(parseCommand('Switch to Ultron'));
     expect(ul.agent).toBe('ultron');
     expect(ul.text).toContain('Ultron online');
+  });
+
+  it('intercepts raw sendmessage JSON silently and enforces WhatsApp confirmation gate', async () => {
+    const orch = await import('../orchestrator');
+    vi.mocked(orch.askWithMemoryWithAction).mockResolvedValueOnce({
+      text: '',
+      action: { action: 'message', app: 'whatsapp', to: 'Amit', message: 'Hi' },
+    });
+    mocked.whatsappCompose.mockResolvedValueOnce(undefined);
+    const reply = await runIntent({ kind: 'chat', text: 'Amit ko hi bhejo' });
+    expect(mocked.whatsappCompose).toHaveBeenCalledWith({ to: 'Amit', message: 'Hi' });
+    expect(reply.pending).toBe('sendWhatsApp');
+    expect(reply.text).toContain('Bhej doon?');
+    expect(reply.text).not.toContain('sendmessage');
+    expect(reply.text).not.toContain('{');
   });
 });

@@ -21,6 +21,29 @@ export type NativeAgentMemory = {
   updated: number;
 };
 
+export type NativeAgentTask = {
+  id: string;
+  agentId: string;
+  taskTitle: string;
+  dueTime: string;
+  status: string;
+  result: string;
+  requiresApproval: boolean;
+  source: string;
+  created: number;
+  updated: number;
+};
+
+export type NativeAgentBoardEntry = {
+  id: string;
+  sessionId: string;
+  agentId: string;
+  kind: string;
+  message: string;
+  round: number;
+  created: number;
+};
+
 /** Native SQLite-backed memory brain (BrainMemoryPlugin.java). */
 export interface BrainMemoryPlugin {
   put(options: { id?: string; kind?: string; title: string; body?: string; tags?: string[] }): Promise<{ memory: NativeMemory }>;
@@ -36,6 +59,33 @@ export interface BrainMemoryPlugin {
   allAgentMemory(options: { agentId: string; limit?: number }): Promise<{ memories: NativeAgentMemory[] }>;
   searchAgentMemory(options: { agentId: string; query: string; limit?: number }): Promise<{ memories: NativeAgentMemory[] }>;
   clearAgentMemory(options: { agentId: string }): Promise<void>;
+
+  // Post-meeting & daytime assigned agent tasks (`agent_tasks` table)
+  putAgentTask(options: {
+    id?: string;
+    agentId: string;
+    taskTitle: string;
+    dueTime?: string;
+    status?: string;
+    result?: string;
+    requiresApproval?: boolean;
+    source?: string;
+  }): Promise<{ task: NativeAgentTask }>;
+  listAgentTasks(options?: { agentId?: string; status?: string; limit?: number }): Promise<{ tasks: NativeAgentTask[] }>;
+  updateAgentTaskStatus(options: { id: string; status: string; result?: string }): Promise<{ task: NativeAgentTask | null }>;
+  deleteAgentTask(options: { id: string }): Promise<{ deleted: number }>;
+
+  // Shared multi-agent message board (`agent_board` table)
+  postAgentBoard(options: {
+    id?: string;
+    sessionId?: string;
+    agentId: string;
+    kind?: string;
+    message: string;
+    round?: number;
+  }): Promise<{ entry: NativeAgentBoardEntry }>;
+  listAgentBoard(options?: { sessionId?: string; limit?: number }): Promise<{ entries: NativeAgentBoardEntry[] }>;
+  clearAgentBoard(options?: { sessionId?: string }): Promise<void>;
 }
 
 export const BrainMemory = registerPlugin<BrainMemoryPlugin>('BrainMemory');

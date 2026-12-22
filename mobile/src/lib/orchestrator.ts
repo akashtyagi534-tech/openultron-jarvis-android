@@ -11,7 +11,7 @@
  */
 import { answer, pcKeys, routes, type Route } from './brain';
 import { askRoutedCloudFirst, loadPool } from './ai/router';
-import { assistantIdentityPrompt, stripVendorSelfIntro, userAskedBackendApi } from './identity';
+import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi, type StructuredToolAction } from './identity';
 import { loadJarvisSettings } from './jarvis-settings';
 import { loadExtendedPrefs } from './jarvis-prefs';
 import { loadLink } from './phone';
@@ -145,14 +145,13 @@ export async function askLocalLlm(
 }
 
 /**
- * The main agent entry point: honours Dual Brain Mode (Privacy local LLM vs
- * Cloud multi-key failover), injects relevant memories, and strips vendor
- * self-introductions.
+ * Runs the Dual-Brain / Cloud-First router AND extracts any structured tool
+ * action JSON BEFORE stripping raw JSON so chat/TTS never leaks raw JSON.
  */
-export async function askWithMemory(
+export async function askWithMemoryWithAction(
   prompt: string,
   opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
-): Promise<string> {
+): Promise<{ text: string; action: StructuredToolAction | null }> {
   const activeId = opts.agentId ?? getActiveAgentId();
   const [sharedCtx, agentCtx] = await Promise.all([
     memoryContext(prompt, 600).catch(() => ''),
@@ -161,27 +160,43 @@ export async function askWithMemory(
   const agentPersona = buildAgentSystemPrompt(activeId, loadJarvisSettings().assistantName);
   const system = withIdentity([agentPersona, opts.system, agentCtx, sharedCtx].filter(Boolean).join('\n\n'));
   const ext = loadExtendedPrefs();
-  let text: string;
+  let raw: string;
   if (ext.brainMode === 'privacy') {
-    text = await askLocalLlm(prompt, { system, signal: opts.signal });
+    raw = await askLocalLlm(prompt, { system, signal: opts.signal });
   } else {
     const pool = await loadPool().catch(() => []);
     if (pool.length) {
       try {
-        text = (await askRoutedCloudFirst(prompt, { system, image: opts.image ?? null })).text;
+        raw = (await askRoutedCloudFirst(prompt, { system, image: opts.image ?? null })).text;
       } catch (poolError) {
         try {
-          text = await askCloud(prompt, { ...opts, system });
+          raw = await askCloud(prompt, { ...opts, system });
         } catch {
           throw poolError;
         }
       }
     } else {
-      text = await askCloud(prompt, { ...opts, system });
+      raw = await askCloud(prompt, { ...opts, system });
     }
   }
-  text = stripVendorSelfIntro(text, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
-  void rememberTurn(prompt, text);
-  void recordAgentTurn(activeId, prompt, text);
+  const action = extractStructuredAction(raw);
+  const text = stripVendorSelfIntro(raw, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
+  if (text) {
+    void rememberTurn(prompt, text);
+    void recordAgentTurn(activeId, prompt, text);
+  }
+  return { text, action };
+}
+
+/**
+ * The main agent entry point: honours Dual Brain Mode (Privacy local LLM vs
+ * Cloud multi-key failover), injects relevant memories, and strips vendor
+ * self-introductions plus any raw tool-action JSON.
+ */
+export async function askWithMemory(
+  prompt: string,
+  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
+): Promise<string> {
+  const { text } = await askWithMemoryWithAction(prompt, opts);
   return text;
 }

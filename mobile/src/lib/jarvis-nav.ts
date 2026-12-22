@@ -36,3 +36,19 @@ export function onOrbVoice(fn: () => void): () => void {
   window.addEventListener(VOICE_EVENT, fn);
   return () => window.removeEventListener(VOICE_EVENT, fn);
 }
+
+export type WarRoomLaunchDetail = {
+  subTab?: 'meet' | 'board' | 'pipeline';
+  autoStart?: 'standup' | 'cocreate';
+  topic?: string;
+  agents?: string[];
+  format?: 'song' | 'poem' | 'script' | 'story';
+};
+
+export const WAR_ROOM_OPEN_EVENT = 'ultron:open-war-room';
+export const JOIN_WAR_ROOM_EVENT = 'ultron:join-war-room';
+
+export function openWarRoom(detail: WarRoomLaunchDetail = { subTab: 'meet' }): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<WarRoomLaunchDetail>(WAR_ROOM_OPEN_EVENT, { detail }));
+}

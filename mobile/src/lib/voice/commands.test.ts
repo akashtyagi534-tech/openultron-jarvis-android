@@ -260,4 +260,37 @@ describe('upgraded phone intents', () => {
       expect(handoff.tasks.map((t) => t.agent)).toEqual(['ultron', 'spidey']);
     }
   });
+
+  it('strips filler/open phrases in WhatsApp contact parsing and normalizes hay -> Hi', () => {
+    expect(parseCommand('mere phone mein WhatsApp kholo aur Neelam ko hay bhejo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Neelam',
+      message: 'Hi',
+      send: true,
+    });
+    expect(parseCommand('WhatsApp open karo aur Amit BigBasket ko hello bhej do')).toEqual({
+      kind: 'whatsapp',
+      to: 'Amit BigBasket',
+      message: 'hello',
+      send: true,
+    });
+  });
+
+  it('parses War Room meeting, daily scheduling, and multi-agent co-creation commands', () => {
+    expect(parseCommand('Jarvis, sabki meeting bulao')).toEqual({ kind: 'warRoom', action: 'start' });
+    expect(parseCommand('Start War Room')).toEqual({ kind: 'warRoom', action: 'start' });
+    expect(parseCommand('Roz 9:00 baje War Room meeting lagao')).toEqual({
+      kind: 'warRoom',
+      action: 'schedule',
+      hour: 9,
+      minute: 0,
+    });
+    const co = parseCommand('Jarvis, Dilruba aur Thunder milkar ek romantic gaana banao');
+    expect(co.kind).toBe('coCreate');
+    if (co.kind === 'coCreate') {
+      expect(co.format).toBe('song');
+      expect(co.agents).toContain('dilruba');
+      expect(co.agents).toContain('thunder');
+    }
+  });
 });

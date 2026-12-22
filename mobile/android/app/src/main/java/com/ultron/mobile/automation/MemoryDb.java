@@ -20,7 +20,7 @@ import java.util.UUID;
 public class MemoryDb extends SQLiteOpenHelper {
 
     private static final String NAME = "ultron-memory.db";
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
 
     public MemoryDb(Context c) {
         super(c, NAME, null, VERSION);
@@ -39,6 +39,7 @@ public class MemoryDb extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX memories_kind ON memories(kind)");
         db.execSQL("CREATE INDEX memories_updated ON memories(updated)");
         createAgentTable(db);
+        createWorkspaceTables(db);
     }
 
     private static void createAgentTable(SQLiteDatabase db) {
@@ -54,10 +55,38 @@ public class MemoryDb extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS agent_memory_agent ON agent_memory(agent_id, updated)");
     }
 
+    private static void createWorkspaceTables(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS agent_tasks (" +
+                "id TEXT PRIMARY KEY," +
+                "agent_id TEXT NOT NULL," +
+                "task_title TEXT NOT NULL," +
+                "due_time TEXT NOT NULL DEFAULT ''," +
+                "status TEXT NOT NULL DEFAULT 'pending'," +
+                "result TEXT NOT NULL DEFAULT ''," +
+                "requires_approval INTEGER NOT NULL DEFAULT 0," +
+                "source TEXT NOT NULL DEFAULT 'war_room'," +
+                "created INTEGER NOT NULL," +
+                "updated INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS agent_tasks_agent ON agent_tasks(agent_id, status, updated)");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS agent_board (" +
+                "id TEXT PRIMARY KEY," +
+                "session_id TEXT NOT NULL DEFAULT 'general'," +
+                "agent_id TEXT NOT NULL," +
+                "kind TEXT NOT NULL DEFAULT 'note'," +
+                "message TEXT NOT NULL," +
+                "round INTEGER NOT NULL DEFAULT 0," +
+                "created INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS agent_board_created ON agent_board(created DESC)");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) {
             createAgentTable(db);
+        }
+        if (oldVersion < 3) {
+            createWorkspaceTables(db);
         }
     }
 
@@ -192,5 +221,143 @@ public class MemoryDb extends SQLiteOpenHelper {
 
     public void clearAgent(String agentId) {
         getWritableDatabase().delete("agent_memory", "agent_id = ?", new String[]{agentId});
+    }
+
+    // ------------------------------------------------------ War Room Tasks (`agent_tasks`)
+    private static JSONObject taskRow(Cursor c) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", c.getString(0));
+        o.put("agentId", c.getString(1));
+        o.put("taskTitle", c.getString(2));
+        o.put("dueTime", c.getString(3));
+        o.put("status", c.getString(4));
+        o.put("result", c.getString(5));
+        o.put("requiresApproval", c.getInt(6) != 0);
+        o.put("source", c.getString(7));
+        o.put("created", c.getLong(8));
+        o.put("updated", c.getLong(9));
+        return o;
+    }
+
+    public JSONObject putAgentTask(
+            String id, String agentId, String taskTitle, String dueTime,
+            String status, String result, boolean requiresApproval, String source) throws Exception {
+        long now = System.currentTimeMillis();
+        String realId = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
+        ContentValues v = new ContentValues();
+        v.put("agent_id", agentId);
+        v.put("task_title", taskTitle);
+        v.put("due_time", dueTime == null ? "" : dueTime);
+        v.put("status", status == null || status.isEmpty() ? "pending" : status);
+        v.put("result", result == null ? "" : result);
+        v.put("requires_approval", requiresApproval ? 1 : 0);
+        v.put("source", source == null || source.isEmpty() ? "war_room" : source);
+        v.put("updated", now);
+        SQLiteDatabase db = getWritableDatabase();
+        int updated = db.update("agent_tasks", v, "id = ?", new String[]{realId});
+        if (updated == 0) {
+            v.put("id", realId);
+            v.put("created", now);
+            db.insert("agent_tasks", null, v);
+        }
+        try (Cursor c = db.query("agent_tasks", null, "id = ?", new String[]{realId}, null, null, null)) {
+            return c.moveToFirst() ? taskRow(c) : null;
+        }
+    }
+
+    public JSONArray listAgentTasks(String agentId, String status, int limit) throws Exception {
+        StringBuilder where = new StringBuilder();
+        java.util.ArrayList<String> args = new java.util.ArrayList<>();
+        if (agentId != null && !agentId.isEmpty()) {
+            where.append("agent_id = ?");
+            args.add(agentId);
+        }
+        if (status != null && !status.isEmpty()) {
+            if (where.length() > 0) where.append(" AND ");
+            where.append("status = ?");
+            args.add(status);
+        }
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "agent_tasks",
+                null,
+                where.length() == 0 ? null : where.toString(),
+                args.isEmpty() ? null : args.toArray(new String[0]),
+                null, null,
+                "updated DESC",
+                String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(taskRow(c));
+        }
+        return out;
+    }
+
+    public JSONObject updateAgentTaskStatus(String id, String status, String result) throws Exception {
+        if (id == null || id.isEmpty()) return null;
+        ContentValues v = new ContentValues();
+        v.put("status", status == null || status.isEmpty() ? "done" : status);
+        if (result != null) v.put("result", result);
+        v.put("updated", System.currentTimeMillis());
+        SQLiteDatabase db = getWritableDatabase();
+        db.update("agent_tasks", v, "id = ?", new String[]{id});
+        try (Cursor c = db.query("agent_tasks", null, "id = ?", new String[]{id}, null, null, null)) {
+            return c.moveToFirst() ? taskRow(c) : null;
+        }
+    }
+
+    public int deleteAgentTask(String id) {
+        return getWritableDatabase().delete("agent_tasks", "id = ?", new String[]{id});
+    }
+
+    // ------------------------------------------------------ Shared Agent Board (`agent_board`)
+    private static JSONObject boardRow(Cursor c) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", c.getString(0));
+        o.put("sessionId", c.getString(1));
+        o.put("agentId", c.getString(2));
+        o.put("kind", c.getString(3));
+        o.put("message", c.getString(4));
+        o.put("round", c.getInt(5));
+        o.put("created", c.getLong(6));
+        return o;
+    }
+
+    public JSONObject postAgentBoard(
+            String id, String sessionId, String agentId, String kind, String message, int round) throws Exception {
+        long now = System.currentTimeMillis();
+        String realId = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
+        ContentValues v = new ContentValues();
+        v.put("id", realId);
+        v.put("session_id", sessionId == null || sessionId.isEmpty() ? "general" : sessionId);
+        v.put("agent_id", agentId == null || agentId.isEmpty() ? "jarvis" : agentId);
+        v.put("kind", kind == null || kind.isEmpty() ? "note" : kind);
+        v.put("message", message == null ? "" : message);
+        v.put("round", round);
+        v.put("created", now);
+        SQLiteDatabase db = getWritableDatabase();
+        db.insertWithOnConflict("agent_board", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+        try (Cursor c = db.query("agent_board", null, "id = ?", new String[]{realId}, null, null, null)) {
+            return c.moveToFirst() ? boardRow(c) : null;
+        }
+    }
+
+    public JSONArray listAgentBoard(String sessionId, int limit) throws Exception {
+        String where = sessionId == null || sessionId.isEmpty() ? null : "session_id = ?";
+        String[] args = where == null ? null : new String[]{sessionId};
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "agent_board", null, where, args, null, null,
+                "created DESC", String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(boardRow(c));
+        }
+        return out;
+    }
+
+    public void clearAgentBoard(String sessionId) {
+        SQLiteDatabase db = getWritableDatabase();
+        if (sessionId == null || sessionId.isEmpty()) {
+            db.delete("agent_board", null, null);
+        } else {
+            db.delete("agent_board", "session_id = ?", new String[]{sessionId});
+        }
     }
 }

@@ -83,13 +83,17 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         if (intent == null) return;
         boolean orb = intent.getBooleanExtra("orbVoice", false);
+        boolean joinWarRoom = intent.getBooleanExtra("joinWarRoom", false);
         String routineId = intent.getStringExtra("routineId");
-        if (!orb && (routineId == null || routineId.isEmpty())) return;
+        if (!orb && !joinWarRoom && (routineId == null || routineId.isEmpty())) return;
         setIntent(intent);
         if (orb) {
             emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:orb-voice'))");
         }
-        if (routineId != null && !routineId.isEmpty()) {
+        if (joinWarRoom) {
+            String safe = routineId != null ? routineId.replaceAll("[^a-zA-Z0-9._-]", "") : "daily-war-room";
+            emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:join-war-room',{detail:{routineId:'" + safe + "'}}))");
+        } else if (routineId != null && !routineId.isEmpty()) {
             String safe = routineId.replaceAll("[^a-zA-Z0-9._-]", "");
             emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:routine-run',{detail:{routineId:'" + safe + "'}}))");
         }

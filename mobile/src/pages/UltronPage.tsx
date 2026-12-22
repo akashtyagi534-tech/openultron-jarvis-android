@@ -21,7 +21,7 @@ import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
 import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
 import { SuperAgent } from '../components/SuperAgent';
-import { onOpenJarvis, onOrbVoice, type JarvisTab } from '../lib/jarvis-nav';
+import { JOIN_WAR_ROOM_EVENT, WAR_ROOM_OPEN_EVENT, onOpenJarvis, onOrbVoice, type JarvisTab, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
 import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
 import { voiceLoop } from '../lib/voice/loop';
@@ -288,6 +288,9 @@ export function UltronPage() {
     setPendingAction(v);
   }, []);
   const [bgRunning, setBgRunning] = useState(false);
+  const bgBusyRef = useRef(false);
+  const [agentsSubTab, setAgentsSubTab] = useState<'agents' | 'meet' | 'board'>('agents');
+  const [autoStartMeet, setAutoStartMeet] = useState<'standup' | 'cocreate' | null>(null);
   const [extPrefs, setExtPrefs] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
   useEffect(() => {
     const sync = () => setJp(loadJarvisSettings());
@@ -1146,14 +1149,27 @@ export function UltronPage() {
 
       let full = '';
       let pending = '';
+      const looksLikeRawJson = (t: string) => {
+        const tr = t.trimStart();
+        return tr.startsWith('{') || tr.startsWith('```') || /"action"\s*:/.test(t);
+      };
       say({ role: 'ultron', text: '' });
-      // Show and voice text as it arrives, one finished sentence at a time.
+      // Show and voice text as it arrives, one finished sentence at a time — while
+      // NEVER displaying or speaking raw tool-action JSON (e.g. {"action":"sendmessage",...}).
       const feed = (delta: string) => {
         full += delta;
         pending += delta;
+        if (looksLikeRawJson(full)) {
+          const stripped = cleanForSpeech(full, s.creator, aname, allowBackend);
+          if (!stripped) return; // hold back until non-JSON prose or post-stream tool execution
+          spokenRef.current = stripped;
+          replyRef.current = stripped;
+          setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: stripped }]);
+          return;
+        }
         const shown = cleanForSpeech(full, s.creator, aname, allowBackend);
         spokenRef.current = shown;
-        replyRef.current = cleanForSpeech(full, s.creator, aname, allowBackend);
+        replyRef.current = shown;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
@@ -1255,35 +1271,61 @@ export function UltronPage() {
         if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `Ignored “${text}” (my own voice).` }]);
       }
-      speak(pending);
+      if (!looksLikeRawJson(full)) speak(pending);
       await playing;
 
-      // If an AI chat reply emitted a structured tool action JSON, execute it immediately!
+      // If an AI chat reply emitted a structured tool action JSON, execute it silently
+      // and replace any empty placeholder bubble with the clean human confirmation.
       const toolAction = full ? extractStructuredAction(full) : null;
+      let actionReplyText = '';
       if (toolAction && runId === runIdRef.current) {
-        if (toolAction.action === 'open_app') {
-          await runIntent({ kind: 'openApp', app: toolAction.app as TargetApp }).catch(() => undefined);
-        } else if (toolAction.action === 'message') {
-          const r = await runIntent({ kind: toolAction.app, to: toolAction.to, message: toolAction.message, send: true }).catch(() => null);
-          if (r?.pending) setPendingBoth(r.pending);
-        } else if (toolAction.action === 'play_music') {
-          await runIntent({ kind: 'music', query: toolAction.query }).catch(() => undefined);
-        } else if (toolAction.action === 'camera_vision') {
-          setVision(true);
+        try {
+          if (toolAction.action === 'open_app') {
+            const r = await runIntent({ kind: 'openApp', app: toolAction.app as TargetApp });
+            actionReplyText = r.text;
+          } else if (toolAction.action === 'message') {
+            const r = await runIntent({ kind: toolAction.app, to: toolAction.to, message: toolAction.message, send: true });
+            if (r?.pending) setPendingBoth(r.pending);
+            actionReplyText = r.text;
+          } else if (toolAction.action === 'play_music') {
+            const r = await runIntent({ kind: 'music', query: toolAction.query });
+            actionReplyText = r.text;
+          } else if (toolAction.action === 'search') {
+            const r = await runIntent({ kind: 'search', query: toolAction.query });
+            actionReplyText = r.text;
+          } else if (toolAction.action === 'camera_vision') {
+            setVision(true);
+            actionReplyText = 'Camera Vision khol raha hoon.';
+          } else if (toolAction.action === 'screen_vision') {
+            const r = await runIntent({ kind: 'screen', ask: toolAction.ask || text });
+            actionReplyText = r.text;
+          }
+        } catch (e) {
+          actionReplyText = `Action fail hua: ${(e as Error)?.message || String(e)}`;
+        }
+        if (actionReplyText) {
+          const cleanAct = cleanForSpeech(actionReplyText, s.creator, aname, allowBackend);
+          spokenRef.current = cleanAct;
+          replyRef.current = cleanAct;
+          setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: cleanAct }]);
+          speak(cleanAct);
+          await playing;
         }
       }
 
       if (runId !== runIdRef.current) return;
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
-      // History goes back to the cloud, so store it without the creator's name.
-      const cleanFull = cleanForSpeech(full, s.creator, aname, allowBackend);
-      historyRef.current.push({ role: 'assistant', content: cleanFull });
-      if (full) {
+      // History goes back to the cloud, so store it without the creator's name or raw JSON.
+      const cleanFull = actionReplyText
+        ? cleanForSpeech(actionReplyText, s.creator, aname, allowBackend)
+        : cleanForSpeech(full, s.creator, aname, allowBackend);
+      if (cleanFull) historyRef.current.push({ role: 'assistant', content: cleanFull });
+      if (full && cleanFull) {
         void rememberTurn(text, cleanFull).catch(() => undefined);
         void recordAgentTurn(activeId, text, cleanFull).catch(() => undefined);
       }
-      if (full && !onPhone()) void logTurn(text, cleanFull);
+      if (full && cleanFull && !onPhone()) void logTurn(text, cleanFull);
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
@@ -1621,15 +1663,40 @@ export function UltronPage() {
       say({ role: 'system', text: `Scheduled routine firing: ${cmd}` });
       void voiceLoop.runText(cmd);
     };
-    const sub = JarvisRoutines.addListener('routineFire', (ev) => fireCommand(ev.command));
+    const sub = JarvisRoutines.addListener('routineFire', (ev) => {
+      if (ev.joinWarRoom) {
+        setAgentsSubTab('meet');
+        setAutoStartMeet('standup');
+        setSheet('agents');
+        return;
+      }
+      fireCommand(ev.command);
+    });
     void JarvisRoutines.consumePending()
       .then(async (r) => {
+        if (r?.joinWarRoom) {
+          setAgentsSubTab('meet');
+          setAutoStartMeet('standup');
+          setSheet('agents');
+          return;
+        }
         if (!r?.routineId) return;
         const { routines } = await JarvisRoutines.list().catch(() => ({ routines: [] }));
         const found = routines.find((x) => x.id === r.routineId);
         if (found?.command) fireCommand(found.command);
       })
       .catch(() => undefined);
+    const onJoinWarRoom = () => {
+      setAgentsSubTab('meet');
+      setAutoStartMeet('standup');
+      setSheet('agents');
+    };
+    const onOpenWarRoomEv = (e: Event) => {
+      const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
+      setAgentsSubTab(detail?.subTab === 'board' ? 'board' : detail?.subTab === 'pipeline' ? 'agents' : 'meet');
+      if (detail?.autoStart) setAutoStartMeet(detail.autoStart);
+      setSheet('agents');
+    };
     const onWinRoutine = async (e: Event) => {
       const detail = (e as CustomEvent<{ command?: string; routineId?: string }>).detail;
       if (detail?.command) {
@@ -1657,11 +1724,15 @@ export function UltronPage() {
     window.addEventListener('ultron:routine-run', onWinRoutine);
     window.addEventListener('ultron:camera-ask', onCamAsk);
     window.addEventListener('ultron:phone-unlock', onUnlock);
+    window.addEventListener(JOIN_WAR_ROOM_EVENT, onJoinWarRoom);
+    window.addEventListener(WAR_ROOM_OPEN_EVENT, onOpenWarRoomEv);
     return () => {
       void sub.then((h) => h.remove()).catch(() => undefined);
       window.removeEventListener('ultron:routine-run', onWinRoutine);
       window.removeEventListener('ultron:camera-ask', onCamAsk);
       window.removeEventListener('ultron:phone-unlock', onUnlock);
+      window.removeEventListener(JOIN_WAR_ROOM_EVENT, onJoinWarRoom);
+      window.removeEventListener(WAR_ROOM_OPEN_EVENT, onOpenWarRoomEv);
     };
   }, [say]);
   // A tap on the floating orb brings the app forward and starts a one-shot listen.
@@ -1901,23 +1972,31 @@ export function UltronPage() {
   }, []);
 
   const toggleBgService = useCallback(async () => {
-    if (!onPhone()) return;
-    if (bgRunning) {
-      await voiceLoop.stop().catch(() => undefined);
-      await UltronAutomation.hideOrb().catch(() => undefined);
-      setBgRunning(false);
-      say({ role: 'system', text: 'Background voice & orb paused.' });
-      return;
-    }
+    if (!onPhone() || bgBusyRef.current) return;
+    bgBusyRef.current = true;
     try {
+      const [j, o] = await Promise.all([
+        UltronAutomation.jarvisStatus().catch(() => null),
+        UltronAutomation.orbStatus().catch(() => null),
+      ]);
+      const liveRunning = !!(j?.running || o?.running);
+      if (liveRunning) {
+        await voiceLoop.stop().catch(() => undefined);
+        await UltronAutomation.hideOrb().catch(() => undefined);
+        setBgRunning(false);
+        say({ role: 'system', text: 'Background voice & orb paused.' });
+        return;
+      }
       await voiceLoop.start(jpRef.current.wakeWord);
       await UltronAutomation.showOrb().catch(() => undefined);
       setBgRunning(true);
       say({ role: 'system', text: 'Continuous background voice + orb active across apps.' });
     } catch (e) {
       say({ role: 'system', text: `Background mic/orb start failed: ${(e as Error)?.message || String(e)}` });
+    } finally {
+      bgBusyRef.current = false;
     }
-  }, [bgRunning, say]);
+  }, [say]);
 
   const onScreenVision = useCallback(async () => {
     say({ role: 'system', text: 'Scanning live screen…' });
@@ -2045,7 +2124,13 @@ export function UltronPage() {
           onDraft={setDraft}
           onAsk={ask}
           orb={<canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />}
-          agents={<AgentsPipelineTab />}
+          agents={
+            <AgentsPipelineTab
+              initialSubTab={agentsSubTab}
+              autoStartMeet={autoStartMeet}
+              onClearAutoStartMeet={() => setAutoStartMeet(null)}
+            />
+          }
           routines={<RoutinesTab />}
           studio={<StudioPanel />}
           jarvis={<SuperAgent tab={jarvisTab} onTab={setJarvisTab} />}

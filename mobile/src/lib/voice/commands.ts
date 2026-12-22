@@ -70,6 +70,8 @@ export type Intent =
   | { kind: 'search'; query: string }
   | { kind: 'switchAgent'; agent: AgentId }
   | { kind: 'agentHandoff'; tasks: Array<{ agent: AgentId; task: string }> }
+  | { kind: 'warRoom'; action: 'start' | 'schedule'; hour?: number; minute?: number }
+  | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
   | { kind: 'theme'; theme: ThemeId }
   | { kind: 'setName'; name: string }
   | { kind: 'math'; raw: string; expr: string; value: number }
@@ -120,6 +122,55 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const clean = stripWake(raw, assistantName);
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
+
+  // 0a0. Live Voice "War Room" (Google Meet standup) & Multi-Agent Creative Co-Creation.
+  if (/(war\s*room|sabki\s+meeting|agents?\s+meeting|agent\s+meet|standup\s+meeting)/i.test(low)) {
+    const timeMatch = clean.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\b/i);
+    if (/(roz|daily|every\s*day|schedule|lagao|rakh|set\b)/i.test(low) && timeMatch) {
+      let hour = Math.min(23, parseInt(timeMatch[1], 10));
+      const minute = timeMatch[2] ? Math.min(59, parseInt(timeMatch[2], 10)) : 0;
+      const mer = (timeMatch[3] || '').toLowerCase();
+      if (mer === 'pm' && hour < 12) hour += 12;
+      if (mer === 'am' && hour === 12) hour = 0;
+      return { kind: 'warRoom', action: 'schedule', hour, minute };
+    }
+    return { kind: 'warRoom', action: 'start' };
+  }
+
+  // Creative co-creation: "Dilruba aur Thunder milkar ek romantic gaana/kavita banao"
+  const creativeFormat: 'song' | 'poem' | 'script' | 'story' | null =
+    /\b(gaana|gana|song|track|rap|lyrics|music)\b/i.test(low)
+      ? 'song'
+      : /\b(kavita|poem|poetry|shayari|gazal|ghazal)\b/i.test(low)
+        ? 'poem'
+        : /\b(script|video\s+script|reel\s+script)\b/i.test(low)
+          ? 'script'
+          : /\b(story|kahani)\b/i.test(low)
+            ? 'story'
+            : null;
+  if (creativeFormat && /\b(milkar|mil\s*kar|together|saath|co[\s-]?create)\b/i.test(low)) {
+    const agents = loadAgents()
+      .filter((a) => new RegExp(`\\b${a.name.toLowerCase()}\\b`, 'i').test(low))
+      .map((a) => a.id);
+    if (agents.length >= 2 || /\bmilkar\b|\btogether\b|\bco[\s-]?create\b/i.test(low)) {
+      let topic = clean;
+      for (const a of loadAgents()) {
+        topic = topic.replace(new RegExp(`\\b${a.name}\\b`, 'gi'), ' ');
+      }
+      topic = cleanText(
+        topic.replace(
+          /\b(aur|and|milkar|mil\s*kar|together|saath|co[\s-]?create|ek|aik|plz|please|banao|bana\s*do|likho|likh\s*do|create|compose|par|pe)\b/gi,
+          ' ',
+        ),
+      );
+      return {
+        kind: 'coCreate',
+        agents: agents.length >= 2 ? agents : ['dilruba', 'thunder', 'memory'],
+        topic: topic || `${creativeFormat} creation`,
+        format: creativeFormat,
+      };
+    }
+  }
 
   // 0. Daily / scheduled voice routines ("Jarvis suno, roz 8:00 baje ...").
   // Skip note-taking commands like "note likho: kal 10 baje meeting" and plain clock alarms.
@@ -258,10 +309,16 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
 
   // 2. WhatsApp compose / send.
   if (waWord) {
-    // Drop the leading wake-independent "WhatsApp" plus an optional preposition
-    // ("par", "pe", "se", "pr", "me", "on"). Only the first occurrence so a
-    // message that mentions WhatsApp keeps its text.
-    const wa = clean.replace(/^.*?whats\s?app(?:\s+(?:par|pe|se|pr|me|mein|on))?\s*/i, '').trim();
+    // Drop leading filler + "WhatsApp" + open/bridge phrases like:
+    // "mere phone mein WhatsApp kholo aur Neelam ko hay bhejo" -> "Neelam ko hay bhejo".
+    let wa = clean.replace(/^.*?whats\s?app(?:\s+(?:par|pe|se|pr|me|mein|on))?\s*/i, '').trim();
+    wa = wa
+      .replace(
+        /^(?:(?:ko|app)\s+)?(?:kholo|khol\s*do|khol\s*kar|kholkar|open(?:\s*karo|\s*kar\s*do|\s*karke)?|launch(?:\s*karo)?|chalu\s*karo)\s*(?:aur|and|then|phir|,)?\s*/i,
+        '',
+      )
+      .replace(/^(?:aur|and|then|phir)\s+/i, '')
+      .trim();
 
     let to = '';
     let message = '';
@@ -281,7 +338,9 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       const toMatch = wa.match(/(.+?)\s+ko\b/i);
       to = cleanText(
         (toMatch?.[1] ?? '')
-          .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho|kaho|search|karke)\b/gi, ' ')
+          .replace(/^(?:mere|mera|meri|my)\s+(?:phone|mobile)\s+(?:me|mein|par|pe)\s+/i, '')
+          .replace(/^(?:kholo|khol\s*kar|kholkar|open|aur|and|then|phir)\s+/i, '')
+          .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho|kaho|search|karke|kholo|kholkar|open|aur)\b/gi, ' ')
           .replace(/[:\-]+/g, ' '),
       );
       const msgMatch =
@@ -292,10 +351,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
         message = cleanText(
           wa
             .replace(toMatch?.[0] ?? '', '')
-            .replace(/\b(message|msg|sandesh|bhejo|bhej|do|dena|send|karo|likho|ki|search|karke)\b/gi, ' '),
+            .replace(/\b(message|msg|sandesh|bhejo|bhej|do|dena|send|karo|likho|ki|search|karke|kholo|open|aur)\b/gi, ' '),
         );
       }
     }
+    // Normalize common Hinglish speech-to-text greeting mishearings ("hay"/"haye" -> "Hi").
+    if (/^(?:hay|haye)$/i.test(message)) message = 'Hi';
     // Strip stray action-only fragments so "bhejo"/"open" never enter WhatsApp's search box.
     const stray = /^(?:bhejo|bhej|send|open|kholo|search|karo|message|msg)$/i;
     if (stray.test(to)) to = '';

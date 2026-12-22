@@ -173,4 +173,111 @@ public class BrainMemoryPlugin extends Plugin {
         db.clearAgent(call.getString("agentId", "jarvis"));
         call.resolve();
     }
+
+    // --------------------------------------------------- War Room Tasks & Board
+    @PluginMethod
+    public void putAgentTask(PluginCall call) {
+        String taskTitle = call.getString("taskTitle", "");
+        String result = call.getString("result", "");
+        if (looksLikeSecret(taskTitle, result)) {
+            call.reject("Password/OTP/PIN task me save nahi hota.");
+            return;
+        }
+        try {
+            org.json.JSONObject task = db.putAgentTask(
+                    call.getString("id", ""),
+                    call.getString("agentId", "jarvis"),
+                    taskTitle,
+                    call.getString("dueTime", ""),
+                    call.getString("status", "pending"),
+                    result,
+                    call.getBoolean("requiresApproval", false),
+                    call.getString("source", "war_room")
+            );
+            JSObject ret = new JSObject();
+            ret.put("task", task);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not save agent task.", e);
+        }
+    }
+
+    @PluginMethod
+    public void listAgentTasks(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("tasks", db.listAgentTasks(
+                    call.getString("agentId", ""),
+                    call.getString("status", ""),
+                    call.getInt("limit", 60)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not list agent tasks.", e);
+        }
+    }
+
+    @PluginMethod
+    public void updateAgentTaskStatus(PluginCall call) {
+        try {
+            org.json.JSONObject task = db.updateAgentTaskStatus(
+                    call.getString("id", ""),
+                    call.getString("status", "done"),
+                    call.getString("result", ""));
+            JSObject ret = new JSObject();
+            ret.put("task", task);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not update agent task.", e);
+        }
+    }
+
+    @PluginMethod
+    public void deleteAgentTask(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("deleted", db.deleteAgentTask(call.getString("id", "")));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void postAgentBoard(PluginCall call) {
+        String message = call.getString("message", "");
+        if (looksLikeSecret(message, "")) {
+            call.reject("Password/OTP/PIN agent board par post nahi hota.");
+            return;
+        }
+        try {
+            org.json.JSONObject entry = db.postAgentBoard(
+                    call.getString("id", ""),
+                    call.getString("sessionId", "general"),
+                    call.getString("agentId", "jarvis"),
+                    call.getString("kind", "note"),
+                    message,
+                    call.getInt("round", 0)
+            );
+            JSObject ret = new JSObject();
+            ret.put("entry", entry);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not post to agent board.", e);
+        }
+    }
+
+    @PluginMethod
+    public void listAgentBoard(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("entries", db.listAgentBoard(
+                    call.getString("sessionId", ""),
+                    call.getInt("limit", 80)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not read agent board.", e);
+        }
+    }
+
+    @PluginMethod
+    public void clearAgentBoard(PluginCall call) {
+        db.clearAgentBoard(call.getString("sessionId", ""));
+        call.resolve();
+    }
 }
