@@ -11,8 +11,9 @@
  *    install, browser purchase) are ALWAYS routed to `needs_approval` — Sentinel
  *    never executes them without Boss's explicit confirmation.
  */
-import { speakAsAgent, stopAgentSpeech } from '../elevenlabs';
+import { speakAsAgent, stopAgentSpeech, getLastVoiceError } from '../elevenlabs';
 import { memoryContext, remember } from '../memory/brain';
+import { loadExtendedPrefs } from '../jarvis-prefs';
 import { askWithMemory } from '../orchestrator';
 import { buildAgentSystemPrompt, getAgent, loadAgents, type AgentDef, type AgentId } from './registry';
 import { agentMemoryContext, recordAgentTurn } from './agentMemory';
@@ -55,6 +56,7 @@ export type WarRoomState = {
   startedAt: number;
   deadlineAt: number;
   activeAgents: AgentId[];
+  lastVoiceError?: string;
   lastError?: string;
 };
 
@@ -212,7 +214,12 @@ async function generateAgentTurn(
 async function speakTurn(agentId: AgentId, text: string): Promise<void> {
   if (speakerMuted) return;
   const lang = /[\u0900-\u097f]/.test(text) ? 'hi-IN' : 'en-IN';
-  await speakAsAgent(text, agentId, lang).catch(() => undefined);
+  const res = await speakAsAgent(text, agentId, lang).catch(() => ({ engine: 'native' as const, fallbackReason: 'TTS error' }));
+  if (res.fallbackReason) {
+    setState({ lastVoiceError: `${agentId.toUpperCase()}: ${res.fallbackReason}` });
+  } else if (res.engine === 'elevenlabs' && !getLastVoiceError()) {
+    setState({ lastVoiceError: undefined });
+  }
 }
 
 // ------------------------------------------------------------------ Boss Directive Parser -> `agent_tasks`
@@ -294,11 +301,11 @@ export async function runWarRoomStandup(
   const deadlineAt = startedAt + maxMs;
 
   const all = loadAgents().filter((a) => a.enabled || a.locked);
+  const preferredOrder: AgentId[] = ['jarvis', 'ultron', 'spidey', 'thunder', 'dilruba', 'sentinel', 'vision', 'memory', 'biz'];
+  const roomSize = Math.max(2, Math.min(9, loadExtendedPrefs().warRoomSize ?? 6));
   const order: AgentId[] = opts.participants?.length
     ? opts.participants
-    : ['jarvis', 'sentinel', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'dilruba'].filter((id) =>
-        all.some((a) => a.id === id),
-      ) as AgentId[];
+    : (preferredOrder.filter((id) => all.some((a) => a.id === id)).slice(0, roomSize) as AgentId[]);
 
   setState({
     phase: 'standup',

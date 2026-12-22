@@ -293,4 +293,15 @@ describe('upgraded phone intents', () => {
       expect(co.agents).toContain('thunder');
     }
   });
+
+  it('routes meeting / chat room / sabko bulao directly to War Room, plus Gemini upgrade, Reel vision & scroll', () => {
+    expect(parseCommand('meeting arrange karo')).toEqual({ kind: 'warRoom', action: 'start' });
+    expect(parseCommand('chat room kholo')).toEqual({ kind: 'warRoom', action: 'start' });
+    expect(parseCommand('sabko bulao')).toEqual({ kind: 'warRoom', action: 'start' });
+    expect(parseCommand('Gemini mein jaake apne aap ko upgrade karne ke features dhoondho').kind).toBe('geminiUpgrade');
+    expect(parseCommand('is reel mein kya hai')).toMatchObject({ kind: 'screenVisionReel', multiFrame: true });
+    expect(parseCommand('yeh dekho')).toMatchObject({ kind: 'screenVisionReel', multiFrame: false });
+    expect(parseCommand('neeche scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });
+    expect(parseCommand('scroll up')).toEqual({ kind: 'scroll', direction: 'up' });
+  });
 });

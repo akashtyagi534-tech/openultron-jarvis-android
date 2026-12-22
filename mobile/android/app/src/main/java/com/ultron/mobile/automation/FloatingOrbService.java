@@ -189,6 +189,10 @@ public class FloatingOrbService extends Service {
                         if (held > 900) {
                             stopSelf();
                         } else {
+                            // Tap-to-interrupt: if assistant is speaking, immediately barge in!
+                            if (JarvisVoiceService.isSpeaking()) {
+                                JarvisVoiceService.setSpeaking(false);
+                            }
                             Intent open = new Intent(FloatingOrbService.this, MainActivity.class);
                             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                             open.putExtra("orbVoice", true);

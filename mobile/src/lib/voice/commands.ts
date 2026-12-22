@@ -72,6 +72,10 @@ export type Intent =
   | { kind: 'agentHandoff'; tasks: Array<{ agent: AgentId; task: string }> }
   | { kind: 'warRoom'; action: 'start' | 'schedule'; hour?: number; minute?: number }
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
+  | { kind: 'geminiUpgrade'; topic: string }
+  | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
+  | { kind: 'scroll'; direction: 'down' | 'up' }
+  | { kind: 'autonomousGoal'; goal: string }
   | { kind: 'theme'; theme: ThemeId }
   | { kind: 'setName'; name: string }
   | { kind: 'math'; raw: string; expr: string; value: number }
@@ -123,8 +127,9 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
 
-  // 0a0. Live Voice "War Room" (Google Meet standup) & Multi-Agent Creative Co-Creation.
-  if (/(war\s*room|sabki\s+meeting|agents?\s+meeting|agent\s+meet|standup\s+meeting)/i.test(low)) {
+  // 0a0. Live Voice "War Room" (Google Meet standup) — route ANY meeting / chat room /
+  // war room / sabko bulao / meeting arrange phrase BEFORE WhatsApp or app-open matchers!
+  if (/(war\s*room|chat\s*room|meeting\s*room|sabki\s+meeting|sabko\s+bulao|sab\s+ko\s+bulao|meeting\s+arrange|agents?\s+meeting|agent\s+meet|standup\s+meeting|\bmeeting\b)/i.test(low) && !/note\s*likh|reminder\s*set|client\s+meeting\s+note/i.test(low)) {
     const timeMatch = clean.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?\b/i);
     if (/(roz|daily|every\s*day|schedule|lagao|rakh|set\b)/i.test(low) && timeMatch) {
       let hour = Math.min(23, parseInt(timeMatch[1], 10));
@@ -135,6 +140,37 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       return { kind: 'warRoom', action: 'schedule', hour, minute };
     }
     return { kind: 'warRoom', action: 'start' };
+  }
+
+  // 0a0b. Autonomous Gemini Self-Upgrade Research Agent.
+  if (/gemini/i.test(low) && /(upgrade|update|features?|ideas?|dhoondho|dhundo|research|seekh)/i.test(low)) {
+    const topic = cleanText(
+      clean.replace(/\b(gemini|mein|me|jaake|jake|ja\s*kar|apne|aap|ko|upgrade|update|karne|ke|liye|features?|ideas?|dhoondho|dhundo|research|lao|batao)\b/gi, ' '),
+    );
+    return { kind: 'geminiUpgrade', topic };
+  }
+
+  // 0a0c. Explicit Autonomous Goal runner ("goal: ..." / "autonomous: ...").
+  const goalMatch = clean.match(/^(?:autonomous(?:\s+goal)?|goal)\s*[:\-]\s*(.+)$/i);
+  if (goalMatch && goalMatch[1].trim().length >= 5) {
+    return { kind: 'autonomousGoal', goal: goalMatch[1].trim() };
+  }
+
+  // 0a0d. Live Screen & Reel Vision ("yeh dekho", "is reel mein kya hai", "screen dekho", "kya dikh raha hai").
+  if (
+    /(yeh\s+dekho|ye\s+dekho|is\s+reel|isme\s+kya\s+hai|is\s+video|screen\s+dekho|iska\s+matlab|kya\s+dikh\s+raha)/i.test(low) &&
+    !/camera/i.test(low)
+  ) {
+    const multiFrame = /(reel|video|short|chal\s+raha|story)/i.test(low);
+    return { kind: 'screenVisionReel', ask: clean, multiFrame };
+  }
+
+  // 0a0e. Direct cross-app scroll gestures.
+  if (/^(?:scroll\s+down|neeche\s+scroll(?:\s+karo|\s+kar\s*do)?|niche\s+scroll(?:\s+karo)?)$/i.test(clean)) {
+    return { kind: 'scroll', direction: 'down' };
+  }
+  if (/^(?:scroll\s+up|upar\s+scroll(?:\s+karo|\s+kar\s*do)?)$/i.test(clean)) {
+    return { kind: 'scroll', direction: 'up' };
   }
 
   // Creative co-creation: "Dilruba aur Thunder milkar ek romantic gaana/kavita banao"

@@ -110,8 +110,16 @@ describe('War Room, Agent Board, Co-Creation & Sentinel Anti-Goal-Drift', () => 
     expect(dilruba?.status).toBe('pending');
   });
 
-  it('runs a capped War Room standup across all 9 agents and logs transcripts to agent_board', async () => {
-    const res = await runWarRoomStandup({ topic: 'Morning check-in', rounds: 1 });
+  it('defaults War Room standup to 6 agents and supports full 9-agent standups logged to agent_board', async () => {
+    const defRes = await runWarRoomStandup({ topic: 'Morning 6-agent check-in', rounds: 1 });
+    expect(defRes.aborted).toBe(false);
+    expect(defRes.turns).toBe(6);
+
+    const res = await runWarRoomStandup({
+      topic: 'Full 9-agent check-in',
+      participants: ['jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'sentinel', 'dilruba'],
+      rounds: 1,
+    });
     expect(res.aborted).toBe(false);
     expect(res.turns).toBe(9);
     const board = await listAgentBoard({ sessionId: res.sessionId });

@@ -30,7 +30,9 @@ import type { Theme } from '../lib/themes';
 import { fetchWeather, readCachedWeather, type WeatherInfo } from '../lib/weather';
 import { subscribePipeline, type PipelineEvent } from '../lib/agents/pipeline';
 import { ACTIVE_AGENT_EVENT, getActiveAgentId, getAgent, type AgentDef } from '../lib/agents/registry';
+import { getAutonomousState, stopAutonomousGoal, subscribeAutonomous, type AutonomousState } from '../lib/agents/autonomousRunner';
 import { BlueprintHelmet } from './BlueprintHelmet';
+import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -86,6 +88,9 @@ export function PhoneHud(p: {
   onToggleBgService?: () => void;
   onScreenVision?: () => void;
   onQuickApp?: (app: TargetApp) => void;
+  onOpenWarRoom?: () => void;
+  autonomousEnabled?: boolean;
+  onToggleAutonomous?: () => void;
   lang: string;
   brainMode?: 'cloud' | 'privacy';
   pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | null;
@@ -108,6 +113,7 @@ export function PhoneHud(p: {
   const [stats, setStats] = useState<DeviceStats>({ power: null, charging: false, memoryPct: null });
   const [agentEv, setAgentEv] = useState<PipelineEvent | null>(null);
   const [activeAgent, setActiveAgent] = useState<AgentDef>(() => getAgent(getActiveAgentId()));
+  const [autoState, setAutoState] = useState<AutonomousState>(getAutonomousState);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 30000);
@@ -143,6 +149,7 @@ export function PhoneHud(p: {
   }, []);
 
   useEffect(() => subscribePipeline((ev) => setAgentEv(ev)), []);
+  useEffect(() => subscribeAutonomous(setAutoState), []);
 
   useEffect(() => {
     const sync = () => setActiveAgent(getAgent(getActiveAgentId()));
@@ -277,6 +284,23 @@ export function PhoneHud(p: {
             {p.brainMode === 'privacy' ? 'LOCAL' : 'CLOUD'}
           </span>
         )}
+        {p.onToggleAutonomous && (
+          <button
+            type="button"
+            className={`ph-pill ${p.autonomousEnabled ? 'ph-pill-ok' : ''}`}
+            onClick={p.onToggleAutonomous}
+          >
+            AUTO {p.autonomousEnabled ? 'ON' : 'OFF'}
+          </button>
+        )}
+        {p.onOpenWarRoom && (
+          <button type="button" className="ph-pill" onClick={p.onOpenWarRoom}>
+            MEET
+          </button>
+        )}
+        <button type="button" className="ph-pill" onClick={() => p.onSheet('routines')}>
+          NOTES
+        </button>
         <span className="ph-pill">PWR {powerLabel}</span>
         <span className="ph-pill ph-ram-pill" aria-label={`RAM ${memLabel}`}>
           <span>RAM</span>
@@ -300,7 +324,22 @@ export function PhoneHud(p: {
         </span>
       </button>
 
-      {/* Centerpiece: Stark J.A.R.V.I.S. Blueprint Helmet (default) or Orb / Humanoid */}
+      {/* Live Autonomous Step Progress Strip (with 1-tap STOP) */}
+      {autoState.running && (
+        <div className="ph-confirm" role="status" aria-label="Autonomous goal progress">
+          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
+            <b>Auto {autoState.currentStep}/{autoState.totalSteps}</b>
+            <small style={{ opacity: 0.85, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {autoState.stepLabel}
+            </small>
+          </div>
+          <button type="button" className="ph-confirm-no" onClick={stopAutonomousGoal}>
+            STOP
+          </button>
+        </div>
+      )}
+
+      {/* Centerpiece: ERA-Style Reactive Core Orb, Blueprint Helmet, or Humanoid */}
       <button
         className={`ph-core ph-look-${p.look}`}
         onClick={p.onCore}
@@ -308,6 +347,8 @@ export function PhoneHud(p: {
       >
         {p.look === 'blueprint' ? (
           <BlueprintHelmet phase={phase} accent={activeAccent} accent2={activeAccent2} />
+        ) : p.look === 'orb' ? (
+          <EraCoreOrb phase={phase} accent={activeAccent} accent2={activeAccent2} label={activeAgent.shortName} />
         ) : (
           p.orb
         )}

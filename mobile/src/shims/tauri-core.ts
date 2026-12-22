@@ -117,15 +117,19 @@ async function speak(args: Args): Promise<void> {
   const text = String(args.text ?? '');
   if (!text) return;
   const lang = typeof args.lang === 'string' ? args.lang : 'en-IN';
+  const rate = typeof args.rate === 'number' && Number.isFinite(args.rate) ? Math.min(1.3, Math.max(0.7, args.rate)) : 0.98;
+  const pitch = typeof args.pitch === 'number' && Number.isFinite(args.pitch) ? Math.min(1.35, Math.max(0.65, args.pitch)) : 1.0;
   if (!isAndroid()) {
     if ('speechSynthesis' in window) {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = lang;
+      u.rate = rate;
+      u.pitch = pitch;
       window.speechSynthesis.speak(u);
     }
     return;
   }
-  await TextToSpeech.speak({ text, lang, rate: 0.98, pitch: 1.0, volume: 1.0 });
+  await TextToSpeech.speak({ text, lang, rate, pitch, volume: 1.0 });
 }
 
 async function stopVoice(): Promise<void> {

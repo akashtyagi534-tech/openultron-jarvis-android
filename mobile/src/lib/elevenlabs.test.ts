@@ -57,13 +57,18 @@ afterEach(() => {
 });
 
 describe('elevenlabs 9-agent multi-voice TTS', () => {
-  it('assigns 9 distinct default Voice IDs including Dilruba and persists edits', () => {
+  it('enforces strictly 1 female (Dilruba) + 8 distinct male default voices and persists edits', () => {
     const all = loadVoiceConfigs();
     const ids = new Set(Object.values(all).map((v) => v.voiceId));
     expect(Object.keys(all)).toHaveLength(9);
     expect(ids.size).toBe(9);
     expect(all.dilruba.voiceId).toBe(DEFAULT_AGENT_VOICES.dilruba.voiceId);
-    expect(all.dilruba.voiceId).not.toBe(all.jarvis.voiceId);
+    expect(all.dilruba.voiceName).toContain('(F)');
+    expect(all.dilruba.stability).toBe(0.38);
+    expect(all.dilruba.style).toBe(0.55);
+    for (const id of ['jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'sentinel'] as const) {
+      expect(all[id].voiceName).toContain('(M)');
+    }
 
     saveAgentVoice('spider', { voiceId: 'custom-spidey', speed: 1.15, stability: 0.35 });
     expect(loadVoiceConfigs().spidey.voiceId).toBe('custom-spidey');
@@ -71,12 +76,19 @@ describe('elevenlabs 9-agent multi-voice TTS', () => {
     expect(loadVoiceConfigs().jarvis.voiceId).toBe(DEFAULT_AGENT_VOICES.jarvis.voiceId);
   });
 
-  it('fetches GET /v1/voices and assigns 9 unique non-overlapping voices', async () => {
-    const mockVoices = Array.from({ length: 9 }, (_, i) => ({
-      voice_id: `v-${i + 1}`,
-      name: ['Rachel Soft Female', 'George Calm British', 'Ultron Deep Male', 'Liam Young Energetic', 'Callum Dramatic', 'Brian Smooth', 'Lily Clear Female', 'Adam News Pro', 'Eric Firm Guard'][i],
-      labels: { gender: i === 0 || i === 6 ? 'female' : 'male' },
-    }));
+  it('fetches GET /v1/voices and assigns 1 female (Dilruba) + 8 unique male voices', async () => {
+    const mockVoices = [
+      { voice_id: 'v-f1', name: 'Rachel Soft', labels: { gender: 'female' } },
+      { voice_id: 'v-f2', name: 'Lily Extra Female', labels: { gender: 'female' } },
+      { voice_id: 'v-m1', name: 'George British', labels: { gender: 'male' } },
+      { voice_id: 'v-m2', name: 'Daniel Deep', labels: { gender: 'male' } },
+      { voice_id: 'v-m3', name: 'Liam Young', labels: { gender: 'male' } },
+      { voice_id: 'v-m4', name: 'Callum Dramatic', labels: { gender: 'male' } },
+      { voice_id: 'v-m5', name: 'Brian Smooth', labels: { gender: 'male' } },
+      { voice_id: 'v-m6', name: 'Charlie Warm', labels: { gender: 'male' } },
+      { voice_id: 'v-m7', name: 'Adam Pro', labels: { gender: 'male' } },
+      { voice_id: 'v-m8', name: 'Eric Firm', labels: { gender: 'male' } },
+    ];
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(JSON.stringify({ voices: mockVoices }), { status: 200 })),
@@ -86,14 +98,20 @@ describe('elevenlabs 9-agent multi-voice TTS', () => {
     const all = loadVoiceConfigs();
     const assignedIds = new Set(Object.values(all).map((v) => v.voiceId));
     expect(assignedIds.size).toBe(9);
-    expect(all.dilruba.voiceId).toBe('v-1');
+    expect(all.dilruba.voiceId).toBe('v-f1');
+    expect(all.memory.voiceId).not.toBe('v-f2');
+    expect(all.biz.voiceId).not.toBe('v-f2');
   });
 
-  it('automatically falls back to native Android TTS when API key is missing', async () => {
+  it('automatically falls back to native Android TTS with gender pitch/rate when API key is missing', async () => {
     mockGet.mockResolvedValueOnce({ value: '' });
     const res = await speakAsAgent('Namaste boss', 'dilruba', 'hi-IN');
     expect(res.engine).toBe('native');
-    expect(mockSpeakNative).toHaveBeenCalledWith('Namaste boss', 'hi-IN');
+    expect(mockSpeakNative).toHaveBeenCalledWith(
+      'Namaste boss',
+      'hi-IN',
+      expect.objectContaining({ pitch: 1.18, rate: 0.95 }),
+    );
   });
 
   it('falls back to native TTS when ElevenLabs returns quota/HTTP error', async () => {

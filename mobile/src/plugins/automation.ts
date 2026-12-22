@@ -75,7 +75,21 @@ export interface UltronAutomationPlugin {
   setAssistantName(options: { name: string }): Promise<void>;
   /** Mute the native listener while TTS speaks (avoids the loop hearing its own voice). */
   setJarvisSpeaking(options: { speaking: boolean }): Promise<void>;
-  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string; listenMode?: NativeListenMode; assistantName?: string }>;
+  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string; listenMode?: NativeListenMode; assistantName?: string; voiceState?: 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING' }>;
+  /** Extend the active hands-free follow-up window (e.g. 15s after opening WhatsApp/apps). */
+  extendFollowUp(options?: { durationSec?: number }): Promise<void>;
+  scrollDown(): Promise<void>;
+  scrollUp(): Promise<void>;
+  pressSend(): Promise<void>;
+
+  // On-device Boss Voiceprint Lock (`SpeakerVerifier.java`)
+  getVoiceLockStatus(): Promise<{ enabled: boolean; enrolled: boolean; samples: number; threshold: number; bypassActive: boolean }>;
+  setVoiceLockConfig(options: { enabled?: boolean; threshold?: number }): Promise<{ enabled: boolean; threshold: number }>;
+  enrollVoiceSample(options?: { durationMs?: number }): Promise<{ samples: number }>;
+  finishVoiceEnrollment(): Promise<{ enrolled: boolean; samples: number }>;
+  clearVoiceprint(): Promise<void>;
+  testVoiceMatch(options?: { durationMs?: number }): Promise<{ score: number; threshold: number; matched: boolean }>;
+  bypassVoiceLock(options?: { durationSec?: number }): Promise<{ bypassActive: boolean }>;
   /** One-shot Android SpeechRecognizer on the main looper. Resolves '' on silence/no-match. */
   listenOnce(options?: { lang?: string }): Promise<{ text: string }>;
 

@@ -44,6 +44,16 @@ export type NativeAgentBoardEntry = {
   created: number;
 };
 
+export type NativeKnowledgeChunk = {
+  id: string;
+  title: string;
+  source: string;
+  tags: string;
+  agentId: string;
+  content: string;
+  created: number;
+};
+
 /** Native SQLite-backed memory brain (BrainMemoryPlugin.java). */
 export interface BrainMemoryPlugin {
   put(options: { id?: string; kind?: string; title: string; body?: string; tags?: string[] }): Promise<{ memory: NativeMemory }>;
@@ -86,6 +96,13 @@ export interface BrainMemoryPlugin {
   }): Promise<{ entry: NativeAgentBoardEntry }>;
   listAgentBoard(options?: { sessionId?: string; limit?: number }): Promise<{ entries: NativeAgentBoardEntry[] }>;
   clearAgentBoard(options?: { sessionId?: string }): Promise<void>;
+
+  // Knowledge Base / RAG (`knowledge_chunks` table)
+  putKnowledgeChunk(options: { id?: string; title: string; source: string; tags?: string; agentId?: string; content: string }): Promise<{ chunk: NativeKnowledgeChunk }>;
+  listKnowledgeChunks(options?: { agentId?: string; limit?: number }): Promise<{ chunks: NativeKnowledgeChunk[] }>;
+  searchKnowledgeChunks(options: { query: string; agentId?: string; limit?: number }): Promise<{ chunks: NativeKnowledgeChunk[] }>;
+  deleteKnowledgeChunk(options: { id: string }): Promise<{ deleted: number }>;
+  clearKnowledgeChunks(options?: { source?: string }): Promise<void>;
 }
 
 export const BrainMemory = registerPlugin<BrainMemoryPlugin>('BrainMemory');

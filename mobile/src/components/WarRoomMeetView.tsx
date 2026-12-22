@@ -13,6 +13,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { loadAgents, type AgentId } from '../lib/agents/registry';
+import { loadExtendedPrefs, saveExtendedPrefs } from '../lib/jarvis-prefs';
 import {
   WAR_ROOM_LIMITS,
   draftWarRoomWhatsAppInvite,
@@ -64,6 +65,7 @@ export function WarRoomMeetView({
   const [coFormat, setCoFormat] = useState<'song' | 'poem' | 'script' | 'story'>('song');
   const [coRounds, setCoRounds] = useState(4);
   const [coAgents, setCoAgents] = useState<AgentId[]>(['dilruba', 'thunder', 'memory']);
+  const [roomSize, setRoomSize] = useState<number>(() => loadExtendedPrefs().warRoomSize ?? 6);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
   const [nowMs, setNowMs] = useState(Date.now);
@@ -245,17 +247,36 @@ export function WarRoomMeetView({
           border-radius:9px;background:rgba(61,255,168,.08);border:1px solid rgba(61,255,168,.28);font-size:11px}
       `}</style>
 
-      {/* Top Status + Anti-Goal-Drift Guard */}
+      {/* Top Status + Anti-Goal-Drift Guard + Meeting Size Selector */}
       <div className="wr-guard">
         <span>
           <ShieldAlert size={13} style={{ verticalAlign: -2, color: '#3dffa8', marginRight: 5 }} />
-          <b>Sentinel Gate ON</b> · Max {state.maxRounds} rounds ·{' '}
-          {liveRunning ? `${remainingSec}s left` : 'Standby'}
+          <b>Sentinel ON</b> · Max {state.maxRounds}R ·{' '}
+          {liveRunning ? `${remainingSec}s` : 'Standby'}
         </span>
-        <span style={{ opacity: 0.85 }}>
-          Round {state.round}/{state.maxRounds}
-        </span>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          Room:{' '}
+          <select
+            className="sa-in"
+            style={{ padding: '2px 5px', fontSize: 10.5 }}
+            value={roomSize}
+            onChange={(e) => {
+              const n = parseInt(e.target.value, 10) || 6;
+              setRoomSize(n);
+              saveExtendedPrefs({ warRoomSize: n });
+            }}
+          >
+            {[3, 4, 6, 9].map((n) => (
+              <option key={n} value={n}>{n} Agents</option>
+            ))}
+          </select>
+        </label>
       </div>
+      {state.lastVoiceError && (
+        <small className="sa-err" style={{ display: 'block', padding: '5px 8px', borderRadius: 8, background: 'rgba(255,90,90,.12)' }}>
+          ElevenLabs Fallback: {state.lastVoiceError} (offline gender-pitched Android TTS active)
+        </small>
+      )}
 
       {/* Live 10-Member Google Meet Grid: Boss + 9 Agents */}
       <Section title="War Room Call · 10 Members (Boss + 9 Agents)">

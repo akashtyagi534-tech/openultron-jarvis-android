@@ -13,6 +13,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -71,7 +73,13 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static final String MODE_ON = "ON";
     private static final String MODE_QUIET = "QUIET";
     private static final String MODE_SHAKE = "SHAKE";
-    private static final long SHAKE_FOLLOW_UP_MS = 8000L;
+    private static final long SHAKE_FOLLOW_UP_MS = 15_000L;
+    private static final long TTS_TAIL_BUFFER_MS = 300L;
+
+    public static final String STATE_IDLE = "IDLE";
+    public static final String STATE_LISTENING = "LISTENING";
+    public static final String STATE_THINKING = "THINKING";
+    public static final String STATE_SPEAKING = "SPEAKING";
 
     private static final String[] JARVIS_VARIANTS = {
             "jarvis", "jarvish", "jarviss", "jarvus", "jarves", "jarvas",
@@ -92,6 +100,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static volatile boolean shakeEnabled = false;
     private static volatile double shakeThreshold = 12.5;
     private static volatile boolean speaking = false;
+    private static volatile boolean pausedForOneShot = false;
+    private static volatile String voiceState = STATE_IDLE;
     private static volatile JarvisVoiceService instance;
 
     public static void setHook(Consumer c) {
@@ -156,8 +166,37 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     /** Mute/unmute while the web layer speaks TTS so the loop never hears itself. */
     public static void setSpeaking(boolean on) {
         speaking = on;
+        voiceState = on ? STATE_SPEAKING : STATE_IDLE;
         JarvisVoiceService svc = instance;
         if (svc != null) svc.handler.post(() -> svc.onSpeakingChanged(on));
+    }
+
+    /** Temporarily pause continuous recognition so War Room / push-to-talk listenOnce gets exclusive mic. */
+    public static void pauseForOneShot(boolean pause) {
+        pausedForOneShot = pause;
+        JarvisVoiceService svc = instance;
+        if (svc == null) return;
+        svc.handler.post(() -> {
+            if (pause) {
+                svc.handler.removeCallbacks(svc.restartRunnable);
+                svc.stopQuietGate();
+                svc.releaseRecognizer();
+                svc.abandonFocus();
+            } else if (!svc.stopped && running && !speaking) {
+                svc.restartLater(TTS_TAIL_BUFFER_MS);
+            }
+        });
+    }
+
+    public static String voiceState() {
+        return voiceState;
+    }
+
+    public static void extendFollowUpWindow(long durationMs) {
+        JarvisVoiceService svc = instance;
+        if (svc != null) {
+            svc.followUpUntil = Math.max(svc.followUpUntil, System.currentTimeMillis() + Math.max(3000L, durationMs));
+        }
     }
 
     public static boolean isSpeaking() {
@@ -380,23 +419,69 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         startListening();
     }
 
+    // AudioFocus for clean half-duplex turn-taking (TTS vs SpeechRecognizer)
+    private AudioFocusRequest focusRequest;
+    private boolean hasFocus;
+    private volatile short[] lastGatePcm;
+    private volatile byte[] lastRecognizedBuffer;
+
+    private void requestFocus() {
+        if (hasFocus) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (focusRequest == null) {
+                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build())
+                            .setOnAudioFocusChangeListener(change -> {})
+                            .build();
+                }
+                hasFocus = am.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            } else {
+                hasFocus = am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void abandonFocus() {
+        if (!hasFocus) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                    am.abandonAudioFocusRequest(focusRequest);
+                } else {
+                    am.abandonAudioFocus(null);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        hasFocus = false;
+    }
+
     private void onSpeakingChanged(boolean on) {
         if (stopped) return;
         if (on) {
+            voiceState = STATE_SPEAKING;
             handler.removeCallbacks(restartRunnable);
             stopQuietGate();
-            // Destroy instead of reusing after cancel: some recognizers stay
-            // busy after a mid-utterance cancellation, which caused a tight
-            // restart loop. A fresh one is created on the main looper on resume.
+            // Strict half-duplex echo guard: destroy recognizer the instant TTS starts.
             releaseRecognizer();
             return;
         }
-        if (!running) return;
+        if (!running || pausedForOneShot) return;
+        // Wait ~300ms tail buffer after TTS completes before reopening mic so echo never self-triggers.
         if (MODE_SHAKE.equals(listenMode)) {
-            if (System.currentTimeMillis() <= followUpUntil) startListening();
+            if (System.currentTimeMillis() <= followUpUntil) restartLater(TTS_TAIL_BUFFER_MS);
             return;
         }
-        startListening();
+        restartLater(TTS_TAIL_BUFFER_MS);
     }
 
     private boolean canRecord() {
@@ -404,7 +489,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     }
 
     private void startListening() {
-        if (stopped || speaking || !canRecord()) {
+        if (stopped || speaking || pausedForOneShot || !canRecord()) {
             if (!canRecord() && !stopped) stopSelf();
             return;
         }
@@ -455,11 +540,14 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
             // Give the speaker generous pauses so short Hindi/Hinglish commands aren't cut off early.
             i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
-            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
             i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
+            lastRecognizedBuffer = null;
+            requestFocus();
             muteBeepStreamsBriefly();
             lastStartAt = SystemClock.elapsedRealtime();
             recognizing = true;
+            voiceState = STATE_LISTENING;
             recognizer.startListening(i);
         } catch (Exception e) {
             recognizing = false;
@@ -571,7 +659,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     // ------------------------------------------------------------ QUIET gate
     private void startQuietGate() {
-        if (gateActive || stopped || speaking || !canRecord()) return;
+        if (gateActive || stopped || speaking || pausedForOneShot || !canRecord()) return;
         gateStop = false;
         gateActive = true;
         gateThread = new Thread(() -> {
@@ -589,18 +677,34 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 gateRecord = rec;
                 rec.startRecording();
                 short[] buf = new short[800]; // 50 ms at 16 kHz
+                short[] ring = new short[16000]; // rolling 1s buffer for Boss Voiceprint verification
+                int ringPos = 0;
                 int loud = 0;
-                while (!gateStop && !stopped && !speaking && MODE_QUIET.equals(listenMode)) {
+                while (!gateStop && !stopped && !speaking && !pausedForOneShot && MODE_QUIET.equals(listenMode)) {
                     int n = rec.read(buf, 0, buf.length);
                     if (n <= 0) break;
+                    for (int k = 0; k < n; k++) {
+                        ring[ringPos] = buf[k];
+                        ringPos = (ringPos + 1) % ring.length;
+                    }
                     double sum = 0;
                     for (int k = 0; k < n; k++) sum += (double) buf[k] * buf[k];
                     double rms = Math.sqrt(sum / n);
                     if (rms > 1200) {
                         loud++;
                         if (loud >= 2) {
-                            triggered = true;
-                            break;
+                            // Unwrap rolling buffer and gate by Boss Voiceprint when locked.
+                            short[] snap = new short[ring.length];
+                            int first = ring.length - ringPos;
+                            System.arraycopy(ring, ringPos, snap, 0, first);
+                            System.arraycopy(ring, 0, snap, first, ringPos);
+                            lastGatePcm = snap;
+                            if (SpeakerVerifier.allowCommand(JarvisVoiceService.this, snap)) {
+                                triggered = true;
+                                break;
+                            } else {
+                                loud = 0; // silently ignore unrecognized speakers
+                            }
                         }
                     } else {
                         loud = 0;
@@ -779,6 +883,20 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private void dispatch(String raw) {
         String text = raw == null ? "" : raw.trim();
         if (text.isEmpty()) return;
+        // Boss Voiceprint Lock check on captured audio (when enrolled & enabled & not bypassed).
+        if (SpeakerVerifier.isEnabled(this) && !SpeakerVerifier.isBypassActive() && SpeakerVerifier.isEnrolled(this)) {
+            short[] sample = lastGatePcm;
+            if (sample == null && lastRecognizedBuffer != null && lastRecognizedBuffer.length >= 1600) {
+                sample = SpeakerVerifier.bytesToShorts(lastRecognizedBuffer);
+            }
+            if (sample != null && !SpeakerVerifier.allowCommand(this, sample)) {
+                lastGatePcm = null;
+                lastRecognizedBuffer = null;
+                return; // silently ignore mismatched speaker
+            }
+        }
+        lastGatePcm = null;
+        lastRecognizedBuffer = null;
         lastHeard = text;
         long now = System.currentTimeMillis();
         boolean inActiveWindow = now <= followUpUntil;
@@ -792,7 +910,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             followUpUntil = now + SHAKE_FOLLOW_UP_MS;
             if (command.isEmpty()) {
                 // Bare wake word ("Hey Jarvis" / "Hello Jarvis" / "हे जार्विस")
-                // triggers a short "Haan bolo, Boss" ack + 8s active window.
+                // triggers a short "Haan bolo, Boss" ack + 15s active window.
+                voiceState = STATE_THINKING;
                 acquireCmdWakeLock();
                 Consumer c = hook;
                 if (c != null) c.onCommand("__WAKE__");
@@ -804,12 +923,13 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 String rest = stripLeadingPunctuation(text.substring(wakeEnd));
                 if (!rest.isEmpty()) command = rest;
             }
-            // Close the active window once a real command is dispatched.
-            followUpUntil = 0;
+            // Keep follow-up alive for multi-step commands after opening WhatsApp/apps.
+            followUpUntil = now + SHAKE_FOLLOW_UP_MS;
         }
         if (command.equals(lastDispatched) && now - lastDispatchedAt < 4000) return; // echo guard
         lastDispatched = command;
         lastDispatchedAt = now;
+        voiceState = STATE_THINKING;
         acquireCmdWakeLock();
         Consumer c = hook;
         if (c != null) c.onCommand(command);
@@ -833,6 +953,13 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     @Override
     public void onBufferReceived(byte[] buffer) {
+        if (buffer != null && buffer.length > 0 && (lastRecognizedBuffer == null || lastRecognizedBuffer.length < 32000)) {
+            int prevLen = lastRecognizedBuffer == null ? 0 : lastRecognizedBuffer.length;
+            byte[] merged = new byte[Math.min(32000, prevLen + buffer.length)];
+            if (prevLen > 0) System.arraycopy(lastRecognizedBuffer, 0, merged, 0, prevLen);
+            System.arraycopy(buffer, 0, merged, prevLen, merged.length - prevLen);
+            lastRecognizedBuffer = merged;
+        }
     }
 
     @Override
@@ -893,8 +1020,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         handler.removeCallbacksAndMessages(null);
         stopQuietGate();
         releaseRecognizer();
+        abandonFocus();
         unregisterSensor();
         releaseCmdWakeLock();
+        voiceState = STATE_IDLE;
         super.onDestroy();
     }
 

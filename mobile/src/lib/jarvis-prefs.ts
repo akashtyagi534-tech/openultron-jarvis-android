@@ -21,6 +21,14 @@ export type ExtendedJarvisPrefs = {
   morningMinute: number;
   morningOnUnlock: boolean;
   autoGeminiFallback: boolean;
+  // War Room, Autonomous Mode, Voice Lock & Google Drive Auto-Sync
+  warRoomSize: number;
+  voiceLockEnabled: boolean;
+  voiceLockThreshold: number;
+  autonomousEnabled: boolean;
+  autonomousMaxSteps: number;
+  autonomousTimeLimitSec: number;
+  driveAutoSync: boolean;
 };
 
 const KEY = 'jarvis.extended.prefs';
@@ -38,6 +46,13 @@ export const DEFAULT_EXTENDED_PREFS: ExtendedJarvisPrefs = {
   morningMinute: 30,
   morningOnUnlock: true,
   autoGeminiFallback: true,
+  warRoomSize: 6,
+  voiceLockEnabled: false,
+  voiceLockThreshold: 72,
+  autonomousEnabled: false,
+  autonomousMaxSteps: 6,
+  autonomousTimeLimitSec: 90,
+  driveAutoSync: false,
 };
 
 function sanitizeTitle(raw: unknown): string {
@@ -67,6 +82,19 @@ export function loadExtendedPrefs(): ExtendedJarvisPrefs {
       morningMinute: Number.isFinite(Number(raw.morningMinute)) ? Math.max(0, Math.min(59, Math.floor(Number(raw.morningMinute)))) : 30,
       morningOnUnlock: typeof raw.morningOnUnlock === 'boolean' ? raw.morningOnUnlock : true,
       autoGeminiFallback: typeof raw.autoGeminiFallback === 'boolean' ? raw.autoGeminiFallback : true,
+      warRoomSize: Number.isFinite(Number(raw.warRoomSize)) ? Math.max(2, Math.min(9, Math.floor(Number(raw.warRoomSize)))) : 6,
+      voiceLockEnabled: raw.voiceLockEnabled === true,
+      voiceLockThreshold: Number.isFinite(Number(raw.voiceLockThreshold))
+        ? Math.max(45, Math.min(95, Math.floor(Number(raw.voiceLockThreshold))))
+        : 72,
+      autonomousEnabled: raw.autonomousEnabled === true,
+      autonomousMaxSteps: Number.isFinite(Number(raw.autonomousMaxSteps))
+        ? Math.max(1, Math.min(12, Math.floor(Number(raw.autonomousMaxSteps))))
+        : 6,
+      autonomousTimeLimitSec: Number.isFinite(Number(raw.autonomousTimeLimitSec))
+        ? Math.max(20, Math.min(300, Math.floor(Number(raw.autonomousTimeLimitSec))))
+        : 90,
+      driveAutoSync: raw.driveAutoSync === true,
     };
   } catch {
     return { ...DEFAULT_EXTENDED_PREFS };
@@ -85,6 +113,10 @@ export function saveExtendedPrefs(patch: Partial<ExtendedJarvisPrefs>): Extended
     next.shakeSensitivity === 'low' || next.shakeSensitivity === 'high' ? next.shakeSensitivity : 'medium';
   next.morningHour = Math.max(0, Math.min(23, Math.floor(next.morningHour)));
   next.morningMinute = Math.max(0, Math.min(59, Math.floor(next.morningMinute)));
+  next.warRoomSize = Math.max(2, Math.min(9, Math.floor(next.warRoomSize)));
+  next.voiceLockThreshold = Math.max(45, Math.min(95, Math.floor(next.voiceLockThreshold)));
+  next.autonomousMaxSteps = Math.max(1, Math.min(12, Math.floor(next.autonomousMaxSteps)));
+  next.autonomousTimeLimitSec = Math.max(20, Math.min(300, Math.floor(next.autonomousTimeLimitSec)));
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EXTENDED_PREFS_EVENT));

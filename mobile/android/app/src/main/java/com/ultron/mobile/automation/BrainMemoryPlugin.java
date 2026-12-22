@@ -280,4 +280,70 @@ public class BrainMemoryPlugin extends Plugin {
         db.clearAgentBoard(call.getString("sessionId", ""));
         call.resolve();
     }
+
+    // --------------------------------------------------- Knowledge Base / RAG
+    @PluginMethod
+    public void putKnowledgeChunk(PluginCall call) {
+        String title = call.getString("title", "");
+        String content = call.getString("content", "");
+        if (looksLikeSecret(title, content)) {
+            call.reject("Password/OTP/PIN knowledge base me save nahi hota.");
+            return;
+        }
+        try {
+            org.json.JSONObject chunk = db.putKnowledgeChunk(
+                    call.getString("id", ""),
+                    title,
+                    call.getString("source", ""),
+                    call.getString("tags", ""),
+                    call.getString("agentId", "all"),
+                    content
+            );
+            JSObject ret = new JSObject();
+            ret.put("chunk", chunk);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not save knowledge chunk.", e);
+        }
+    }
+
+    @PluginMethod
+    public void listKnowledgeChunks(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("chunks", db.listKnowledgeChunks(
+                    call.getString("agentId", ""),
+                    call.getInt("limit", 120)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not list knowledge chunks.", e);
+        }
+    }
+
+    @PluginMethod
+    public void searchKnowledgeChunks(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("chunks", db.searchKnowledgeChunks(
+                    call.getString("query", ""),
+                    call.getString("agentId", ""),
+                    call.getInt("limit", 12)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not search knowledge chunks.", e);
+        }
+    }
+
+    @PluginMethod
+    public void deleteKnowledgeChunk(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("deleted", db.deleteKnowledgeChunk(call.getString("id", "")));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearKnowledgeChunks(PluginCall call) {
+        db.clearKnowledgeChunks(call.getString("source", ""));
+        call.resolve();
+    }
 }

@@ -9,32 +9,43 @@ import { SecureKeys } from './secure-keys';
 import { onPhone, speakNative, stopNative } from './phone';
 import { UltronAutomation } from '../plugins/automation';
 import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
+import { humanizeSpeech, stripSpeechTags } from './tts/speechHumanizer';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
-const VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v2';
+const VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v3';
 export const ELEVENLABS_CHANGED_EVENT = 'jarvis:elevenlabs-changed';
 
 export type AgentVoiceConfig = {
   voiceId: string;
   voiceName?: string;
   stability: number; // 0..1
+  similarityBoost?: number; // 0..1
+  style?: number; // 0..1
   speed: number; // 0.7..1.2
+  /** Fallback pitch/rate on Android native TTS so all 9 voices stay distinct offline. */
+  fallbackPitch?: number;
+  fallbackRate?: number;
   enabled: boolean;
 };
 
-// 9 completely distinct premade ElevenLabs Voice IDs (none share a voice).
+// Strictly gender-matched: 1 soft expressive Female (Dilruba) + 8 distinct Males.
 export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
-  jarvis: { voiceId: 'JBFqnCBsd6RMkjVDRZzb', voiceName: 'George', stability: 0.6, speed: 1.0, enabled: true },
-  ultron: { voiceId: 'onwK4e9ZLuTAKqWW03F9', voiceName: 'Daniel', stability: 0.7, speed: 0.94, enabled: true },
-  spidey: { voiceId: 'TX3LPaxmHKxFdv7VOQHJ', voiceName: 'Liam', stability: 0.4, speed: 1.08, enabled: true },
-  thunder: { voiceId: 'N2lVS1w4EtoT3dr4eOWO', voiceName: 'Callum', stability: 0.45, speed: 1.04, enabled: true },
-  vision: { voiceId: 'nPczCjzI2devNBz1zQrb', voiceName: 'Brian', stability: 0.62, speed: 0.97, enabled: true },
-  memory: { voiceId: 'pFZP5JQG7iQjIQuC4Bku', voiceName: 'Lily', stability: 0.56, speed: 1.0, enabled: true },
-  biz: { voiceId: 'EXAVITQu4vr4xnSDxMaL', voiceName: 'Sarah', stability: 0.58, speed: 1.01, enabled: true },
-  sentinel: { voiceId: 'cjVigY5qzO86Huf0OWal', voiceName: 'Eric', stability: 0.72, speed: 0.96, enabled: true },
-  dilruba: { voiceId: 'XrExE9yKIg1WjnnlVkGX', voiceName: 'Matilda', stability: 0.42, speed: 0.95, enabled: true },
+  jarvis: { voiceId: 'JBFqnCBsd6RMkjVDRZzb', voiceName: 'George (M)', stability: 0.48, similarityBoost: 0.76, style: 0.42, speed: 1.0, fallbackPitch: 0.98, fallbackRate: 0.98, enabled: true },
+  ultron: { voiceId: 'onwK4e9ZLuTAKqWW03F9', voiceName: 'Daniel (M)', stability: 0.44, similarityBoost: 0.78, style: 0.58, speed: 0.91, fallbackPitch: 0.76, fallbackRate: 0.9, enabled: true },
+  spidey: { voiceId: 'TX3LPaxmHKxFdv7VOQHJ', voiceName: 'Liam (M)', stability: 0.36, similarityBoost: 0.75, style: 0.55, speed: 1.08, fallbackPitch: 1.06, fallbackRate: 1.08, enabled: true },
+  thunder: { voiceId: 'N2lVS1w4EtoT3dr4eOWO', voiceName: 'Callum (M)', stability: 0.38, similarityBoost: 0.76, style: 0.62, speed: 1.03, fallbackPitch: 0.88, fallbackRate: 1.04, enabled: true },
+  vision: { voiceId: 'nPczCjzI2devNBz1zQrb', voiceName: 'Brian (M)', stability: 0.46, similarityBoost: 0.76, style: 0.42, speed: 0.97, fallbackPitch: 0.92, fallbackRate: 0.95, enabled: true },
+  memory: { voiceId: 'IKne3meq5aSn9XLyUdCD', voiceName: 'Charlie (M)', stability: 0.45, similarityBoost: 0.75, style: 0.44, speed: 0.99, fallbackPitch: 1.02, fallbackRate: 0.97, enabled: true },
+  biz: { voiceId: 'pNInz6obpgDQGcFmaJgB', voiceName: 'Adam (M)', stability: 0.48, similarityBoost: 0.77, style: 0.4, speed: 1.01, fallbackPitch: 0.84, fallbackRate: 1.01, enabled: true },
+  sentinel: { voiceId: 'cjVigY5qzO86Huf0OWal', voiceName: 'Eric (M)', stability: 0.5, similarityBoost: 0.78, style: 0.45, speed: 0.95, fallbackPitch: 0.8, fallbackRate: 0.93, enabled: true },
+  dilruba: { voiceId: 'XrExE9yKIg1WjnnlVkGX', voiceName: 'Matilda (F)', stability: 0.38, similarityBoost: 0.78, style: 0.55, speed: 0.94, fallbackPitch: 1.18, fallbackRate: 0.95, enabled: true },
 };
+
+let lastVoiceErrorText = '';
+export function getLastVoiceError(): string {
+  return lastVoiceErrorText;
+}
 
 function clamp(v: number, min: number, max: number, fallback: number): number {
   return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
@@ -55,7 +66,11 @@ export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
       voiceId: typeof row?.voiceId === 'string' && row.voiceId.trim() ? row.voiceId.trim() : def.voiceId,
       voiceName: typeof row?.voiceName === 'string' && row.voiceName.trim() ? row.voiceName.trim() : def.voiceName,
       stability: clamp(Number(row?.stability), 0, 1, def.stability),
+      similarityBoost: clamp(Number(row?.similarityBoost), 0, 1, def.similarityBoost ?? 0.76),
+      style: clamp(Number(row?.style), 0, 1, def.style ?? 0.45),
       speed: clamp(Number(row?.speed), 0.7, 1.2, def.speed),
+      fallbackPitch: clamp(Number(row?.fallbackPitch), 0.65, 1.35, def.fallbackPitch ?? 1.0),
+      fallbackRate: clamp(Number(row?.fallbackRate), 0.7, 1.3, def.fallbackRate ?? def.speed),
       enabled: typeof row?.enabled === 'boolean' ? row.enabled : def.enabled,
     };
   }
@@ -133,25 +148,46 @@ export async function fetchAndAssignElevenLabsVoices(apiKey?: string): Promise<{
 
   const labelStr = (v: RemoteVoice) =>
     `${v.name} ${Object.values(v.labels ?? {}).join(' ')}`.toLowerCase();
+  const isFemale = (v: RemoteVoice) =>
+    (v.labels?.gender || '').toLowerCase() === 'female' ||
+    /\b(female|woman|girl|rachel|matilda|bella|lily|sarah|charlotte|aria)\b/.test(labelStr(v));
+  const isMale = (v: RemoteVoice) =>
+    (v.labels?.gender || '').toLowerCase() === 'male' ||
+    (!isFemale(v) && /\b(male|man|boy|george|daniel|liam|callum|brian|charlie|adam|eric|clyde)\b/.test(labelStr(v)));
+
+  const pickStrict = (wantFemale: boolean, pred: (v: RemoteVoice) => boolean): RemoteVoice | undefined => {
+    const genderMatch = (v: RemoteVoice) => (wantFemale ? isFemale(v) : isMale(v));
+    const exact = list.find((v) => !used.has(v.voice_id) && genderMatch(v) && pred(v));
+    if (exact) {
+      used.add(exact.voice_id);
+      return exact;
+    }
+    const byGender = list.find((v) => !used.has(v.voice_id) && genderMatch(v));
+    if (byGender) {
+      used.add(byGender.voice_id);
+      return byGender;
+    }
+    return pick(pred);
+  };
 
   const selectors: Record<AgentId, (v: RemoteVoice) => boolean> = {
-    dilruba: (v) => /\bfemale\b|soft|warm|roman|express|hindi|rachel|matilda|bella/.test(labelStr(v)),
-    jarvis: (v) => /\bmale\b|british|calm|george|daniel|neutral/.test(labelStr(v)),
-    ultron: (v) => /\bmale\b|deep|intense|command|bold|authorit/.test(labelStr(v)),
-    spidey: (v) => /\bmale\b|young|energet|sharp|liam|ethan/.test(labelStr(v)),
+    dilruba: (v) => /soft|warm|roman|express|hindi|rachel|matilda|bella/.test(labelStr(v)),
+    jarvis: (v) => /british|calm|george|neutral/.test(labelStr(v)),
+    ultron: (v) => /deep|intense|command|bold|daniel/.test(labelStr(v)),
+    spidey: (v) => /young|energet|sharp|liam|ethan/.test(labelStr(v)),
     thunder: (v) => /dramat|narra|punch|callum|strong/.test(labelStr(v)),
     vision: (v) => /smooth|calm|analy|brian|neutral/.test(labelStr(v)),
-    memory: (v) => /\bfemale\b|warm|clear|lily|charlotte/.test(labelStr(v)),
-    biz: (v) => /profess|news|corpor|sarah|adam/.test(labelStr(v)),
-    sentinel: (v) => /\bmale\b|firm|authorit|eric|clyde/.test(labelStr(v)),
+    memory: (v) => /warm|clear|charlie|friendly/.test(labelStr(v)),
+    biz: (v) => /profess|news|corpor|adam|confident/.test(labelStr(v)),
+    sentinel: (v) => /firm|authorit|eric|clyde|steady/.test(labelStr(v)),
   };
 
   const current = loadVoiceConfigs();
   let assigned = 0;
-  // Prioritize Dilruba & Jarvis first so they always receive best-fit voices.
+  // Strictly prioritize Dilruba (female) first, then assign 8 distinct male voices.
   const order: AgentId[] = ['dilruba', 'jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'memory', 'biz', 'sentinel'];
   for (const id of order) {
-    const chosen = pick(selectors[id]);
+    const chosen = pickStrict(id === 'dilruba', selectors[id]);
     if (chosen) {
       current[id] = {
         ...current[id],
@@ -210,11 +246,13 @@ export async function synthesizeElevenLabs(
       'xi-api-key': apiKey,
     },
     body: JSON.stringify({
-      text: text.slice(0, 800),
+      text: text.slice(0, 900),
       model_id: 'eleven_multilingual_v2',
       voice_settings: {
         stability: voice.stability,
-        similarity_boost: 0.78,
+        similarity_boost: voice.similarityBoost ?? 0.78,
+        style: voice.style ?? 0.45,
+        use_speaker_boost: true,
         speed: voice.speed,
       },
     }),
@@ -231,16 +269,17 @@ export async function synthesizeElevenLabs(
 export type SpeakResult = { engine: 'elevenlabs' | 'native' | 'web'; fallbackReason?: string };
 
 /**
- * Speak as any of the 9 agents. Tries ElevenLabs first when a key is saved and
- * voice is enabled; seamlessly falls back to Android native TTS / Web Speech.
+ * Speak as any of the 9 agents. Uses Speech Humanizer for natural pacing/pauses,
+ * strictly strips audio tags before Android TTS fallback, applies gender-matched
+ * pitch/rate fallback, and enforces a ~300ms tail buffer before unmuting the mic.
  */
 export async function speakAsAgent(
   text: string,
   agentId: AgentId | ThemeId = 'jarvis',
   lang = 'hi-IN',
 ): Promise<SpeakResult> {
-  const clean = text.trim();
-  if (!clean) return { engine: 'native' };
+  const raw = text.trim();
+  if (!raw) return { engine: 'native' };
   const norm = normalizeAgentId(agentId);
   const mine = ++playbackSeq;
   stopAgentSpeech();
@@ -254,13 +293,16 @@ export async function speakAsAgent(
   let fallbackReason: string | undefined;
   try {
     const voice = loadVoiceConfigs()[norm];
+    const humanized = humanizeSpeech(raw, norm, { allowAudioTags: false });
+    const nativeSafe = stripSpeechTags(raw);
     const apiKey = await getElevenLabsKey();
     if (apiKey && voice.enabled && voice.voiceId) {
       try {
         const ac = new AbortController();
         activeAbort = ac;
-        const blob = await synthesizeElevenLabs(clean, voice, apiKey, ac.signal);
+        const blob = await synthesizeElevenLabs(humanized || nativeSafe, voice, apiKey, ac.signal);
         if (mine !== playbackSeq) return { engine: 'elevenlabs' };
+        lastVoiceErrorText = '';
         const url = URL.createObjectURL(blob);
         activeUrl = url;
         const el = new Audio(url);
@@ -274,6 +316,7 @@ export async function speakAsAgent(
       } catch (e) {
         if (mine !== playbackSeq) return { engine: 'elevenlabs' };
         fallbackReason = e instanceof Error ? e.message : String(e);
+        lastVoiceErrorText = `${norm.toUpperCase()}: ${fallbackReason}`;
       } finally {
         if (activeUrl) {
           URL.revokeObjectURL(activeUrl);
@@ -285,20 +328,28 @@ export async function speakAsAgent(
     }
 
     if (onPhone()) {
-      await speakNative(clean, /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : lang).catch(() => undefined);
+      await speakNative(nativeSafe, /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang, {
+        pitch: voice.fallbackPitch ?? 1.0,
+        rate: voice.fallbackRate ?? voice.speed,
+      }).catch(() => undefined);
       return { engine: 'native', fallbackReason };
     }
     if (typeof speechSynthesis !== 'undefined') {
       await new Promise<void>((resolve) => {
-        const u = new SpeechSynthesisUtterance(clean);
-        u.lang = /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : lang;
-        u.rate = voice.speed;
+        const u = new SpeechSynthesisUtterance(nativeSafe);
+        u.lang = /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang;
+        u.rate = voice.fallbackRate ?? voice.speed;
+        u.pitch = voice.fallbackPitch ?? 1.0;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
       });
     }
     return { engine: 'web', fallbackReason };
   } finally {
-    if (mine === playbackSeq) await muteMic(false);
+    if (mine === playbackSeq) {
+      // Short tail buffer prevents room echo from re-triggering SpeechRecognizer.
+      await new Promise((r) => setTimeout(r, 280));
+      await muteMic(false);
+    }
   }
 }

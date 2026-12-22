@@ -20,7 +20,7 @@ import java.util.UUID;
 public class MemoryDb extends SQLiteOpenHelper {
 
     private static final String NAME = "ultron-memory.db";
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
 
     public MemoryDb(Context c) {
         super(c, NAME, null, VERSION);
@@ -40,6 +40,7 @@ public class MemoryDb extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX memories_updated ON memories(updated)");
         createAgentTable(db);
         createWorkspaceTables(db);
+        createKnowledgeTable(db);
     }
 
     private static void createAgentTable(SQLiteDatabase db) {
@@ -80,6 +81,18 @@ public class MemoryDb extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS agent_board_created ON agent_board(created DESC)");
     }
 
+    private static void createKnowledgeTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS knowledge_chunks (" +
+                "id TEXT PRIMARY KEY," +
+                "title TEXT NOT NULL," +
+                "source TEXT NOT NULL," +
+                "tags TEXT NOT NULL DEFAULT ''," +
+                "agent_id TEXT NOT NULL DEFAULT 'all'," +
+                "content TEXT NOT NULL," +
+                "created INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_agent_created ON knowledge_chunks(agent_id, created DESC)");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) {
@@ -87,6 +100,9 @@ public class MemoryDb extends SQLiteOpenHelper {
         }
         if (oldVersion < 3) {
             createWorkspaceTables(db);
+        }
+        if (oldVersion < 4) {
+            createKnowledgeTable(db);
         }
     }
 
@@ -359,5 +375,78 @@ public class MemoryDb extends SQLiteOpenHelper {
         } else {
             db.delete("agent_board", "session_id = ?", new String[]{sessionId});
         }
+    }
+
+    // ------------------------------------------------------ Knowledge Base / RAG (`knowledge_chunks`)
+    private static JSONObject knowledgeRow(Cursor c) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", c.getString(0));
+        o.put("title", c.getString(1));
+        o.put("source", c.getString(2));
+        o.put("tags", c.getString(3));
+        o.put("agentId", c.getString(4));
+        o.put("content", c.getString(5));
+        o.put("created", c.getLong(6));
+        return o;
+    }
+
+    public JSONObject putKnowledgeChunk(
+            String id, String title, String source, String tags, String agentId, String content) throws Exception {
+        long now = System.currentTimeMillis();
+        String realId = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
+        ContentValues v = new ContentValues();
+        v.put("id", realId);
+        v.put("title", title == null ? "" : title);
+        v.put("source", source == null ? "" : source);
+        v.put("tags", tags == null ? "" : tags);
+        v.put("agent_id", agentId == null || agentId.isEmpty() ? "all" : agentId);
+        v.put("content", content == null ? "" : content);
+        v.put("created", now);
+        SQLiteDatabase db = getWritableDatabase();
+        db.insertWithOnConflict("knowledge_chunks", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+        try (Cursor c = db.query("knowledge_chunks", null, "id = ?", new String[]{realId}, null, null, null)) {
+            return c.moveToFirst() ? knowledgeRow(c) : null;
+        }
+    }
+
+    public JSONArray listKnowledgeChunks(String agentId, int limit) throws Exception {
+        boolean filter = agentId != null && !agentId.isEmpty() && !"all".equalsIgnoreCase(agentId);
+        String where = filter ? "(agent_id = ? OR agent_id = 'all')" : null;
+        String[] args = filter ? new String[]{agentId} : null;
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "knowledge_chunks", null, where, args, null, null,
+                "created DESC", String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(knowledgeRow(c));
+        }
+        return out;
+    }
+
+    public JSONArray searchKnowledgeChunks(String query, String agentId, int limit) throws Exception {
+        String like = "%" + (query == null ? "" : query.trim()) + "%";
+        boolean filter = agentId != null && !agentId.isEmpty() && !"all".equalsIgnoreCase(agentId);
+        String where = filter
+                ? "(agent_id = ? OR agent_id = 'all') AND (title LIKE ? OR source LIKE ? OR tags LIKE ? OR content LIKE ?)"
+                : "(title LIKE ? OR source LIKE ? OR tags LIKE ? OR content LIKE ?)";
+        String[] args = filter
+                ? new String[]{agentId, like, like, like, like}
+                : new String[]{like, like, like, like};
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "knowledge_chunks", null, where, args, null, null,
+                "created DESC", String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(knowledgeRow(c));
+        }
+        return out;
+    }
+
+    public int deleteKnowledgeChunk(String id) {
+        return getWritableDatabase().delete("knowledge_chunks", "id = ?", new String[]{id});
+    }
+
+    public void clearKnowledgeChunks(String source) {
+        SQLiteDatabase db = getWritableDatabase();
+        if (source == null || source.isEmpty()) db.delete("knowledge_chunks", null, null);
+        else db.delete("knowledge_chunks", "source = ?", new String[]{source});
     }
 }

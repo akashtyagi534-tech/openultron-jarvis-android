@@ -244,6 +244,7 @@ describe('executor — honest real-tool behaviour', () => {
     vi.mocked(orch.askWithMemoryWithAction).mockResolvedValueOnce({
       text: '',
       action: { action: 'message', app: 'whatsapp', to: 'Amit', message: 'Hi' },
+      sources: [],
     });
     mocked.whatsappCompose.mockResolvedValueOnce(undefined);
     const reply = await runIntent({ kind: 'chat', text: 'Amit ko hi bhejo' });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Check, KeyRound, MessageSquare, Play, RefreshCw, Save, ShieldCheck, Square, Trash2, Users, Volume2, Workflow } from 'lucide-react';
+import { BookOpen, Check, KeyRound, MessageSquare, Play, RefreshCw, Save, ShieldCheck, Square, Trash2, Users, Volume2, Workflow } from 'lucide-react';
 import {
   ACTIVE_AGENT_EVENT,
   AGENTS_CHANGED_EVENT,
@@ -40,9 +40,10 @@ import { WAR_ROOM_OPEN_EVENT, type WarRoomLaunchDetail } from '../lib/jarvis-nav
 import { UltronAutomation } from '../plugins/automation';
 import { WarRoomMeetView } from './WarRoomMeetView';
 import { AgentBoardView } from './AgentBoardView';
+import { KnowledgeTrainerView } from './KnowledgeTrainerView';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
-type AgentsSubTab = 'agents' | 'meet' | 'board';
+type AgentsSubTab = 'agents' | 'meet' | 'board' | 'knowledge';
 
 /**
  * Agents & Pipeline screen:
@@ -259,31 +260,39 @@ export function AgentsPipelineTab({
     <div className="sa">
       <style>{SA_CSS}</style>
 
-      {/* Sub-navigation: 9 Agents & Voices | War Room Meet | Agent Board */}
-      <div className="sa-row" style={{ gap: 6, marginBottom: 10 }}>
+      {/* Sub-navigation: 9 Agents & Voices | War Room Meet | Agent Board | Knowledge */}
+      <div className="sa-row" style={{ gap: 5, marginBottom: 10 }}>
         <button
           type="button"
           className={`sa-btn sm ${subTab === 'agents' ? 'primary' : ''}`}
-          style={{ flex: 1 }}
+          style={{ flex: 1, paddingInline: 6 }}
           onClick={() => setSubTab('agents')}
         >
-          <Workflow size={12} aria-hidden /> 9 Agents
+          <Workflow size={12} aria-hidden /> Agents
         </button>
         <button
           type="button"
           className={`sa-btn sm ${subTab === 'meet' ? 'primary' : ''}`}
-          style={{ flex: 1 }}
+          style={{ flex: 1, paddingInline: 6 }}
           onClick={() => setSubTab('meet')}
         >
-          <Users size={12} aria-hidden /> War Room
+          <Users size={12} aria-hidden /> Meet
         </button>
         <button
           type="button"
           className={`sa-btn sm ${subTab === 'board' ? 'primary' : ''}`}
-          style={{ flex: 1 }}
+          style={{ flex: 1, paddingInline: 6 }}
           onClick={() => setSubTab('board')}
         >
           <MessageSquare size={12} aria-hidden /> Board
+        </button>
+        <button
+          type="button"
+          className={`sa-btn sm ${subTab === 'knowledge' ? 'primary' : ''}`}
+          style={{ flex: 1, paddingInline: 6 }}
+          onClick={() => setSubTab('knowledge')}
+        >
+          <BookOpen size={12} aria-hidden /> Docs
         </button>
       </div>
 
@@ -298,6 +307,8 @@ export function AgentsPipelineTab({
       )}
 
       {subTab === 'board' && <AgentBoardView />}
+
+      {subTab === 'knowledge' && <KnowledgeTrainerView />}
 
       {subTab === 'agents' && (
       <>

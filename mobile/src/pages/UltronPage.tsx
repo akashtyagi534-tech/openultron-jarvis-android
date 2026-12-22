@@ -30,7 +30,7 @@ import { splitWake } from '../lib/voice/fuzzy';
 import { runIntent, type PendingAction } from '../lib/agent/executor';
 import { getTheme, type ThemeId } from '../lib/themes';
 import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
-import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
+import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
 import { buildMorningBriefing, shouldAutoRunMorningBriefing } from '../lib/agent/morningBriefing';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
 import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
@@ -289,7 +289,7 @@ export function UltronPage() {
   }, []);
   const [bgRunning, setBgRunning] = useState(false);
   const bgBusyRef = useRef(false);
-  const [agentsSubTab, setAgentsSubTab] = useState<'agents' | 'meet' | 'board'>('agents');
+  const [agentsSubTab, setAgentsSubTab] = useState<'agents' | 'meet' | 'board' | 'knowledge'>('agents');
   const [autoStartMeet, setAutoStartMeet] = useState<'standup' | 'cocreate' | null>(null);
   const [extPrefs, setExtPrefs] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
   useEffect(() => {
@@ -2110,6 +2110,17 @@ export function UltronPage() {
           onToggleWakeWord={toggleWakeWord}
           onToggleBgService={() => void toggleBgService()}
           onScreenVision={() => void onScreenVision()}
+          onOpenWarRoom={() => {
+            setAgentsSubTab('meet');
+            setAutoStartMeet('standup');
+            setSheet('agents');
+          }}
+          autonomousEnabled={extPrefs.autonomousEnabled}
+          onToggleAutonomous={() => {
+            const next = saveExtendedPrefs({ autonomousEnabled: !extPrefs.autonomousEnabled });
+            setExtPrefs(next);
+            say({ role: 'system', text: next.autonomousEnabled ? 'Autonomous Mode ON (Sentinel safety gate locked ON).' : 'Autonomous Mode OFF.' });
+          }}
           onQuickApp={(app) => void UltronAutomation.openApp({ app }).catch((e) => say({ role: 'system', text: `${app} open failed: ${String(e)}` }))}
           lang={settings.lang}
           brainMode={extPrefs.brainMode}

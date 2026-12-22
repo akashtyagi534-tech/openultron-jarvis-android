@@ -218,8 +218,12 @@ export async function listenOnce(lang: string): Promise<string> {
   return r?.text ?? '';
 }
 
-export async function speakNative(text: string, lang: string): Promise<void> {
-  await invoke('plugin:ultronvoice|speak', { text, lang });
+export async function speakNative(
+  text: string,
+  lang: string,
+  opts?: { pitch?: number; rate?: number },
+): Promise<void> {
+  await invoke('plugin:ultronvoice|speak', { text, lang, ...(opts?.pitch ? { pitch: opts.pitch } : {}), ...(opts?.rate ? { rate: opts.rate } : {}) });
 }
 
 export function stopNative(): void {

@@ -1,0 +1,86 @@
+/**
+ * Short-Term Rolling Context Buffer (last 10 conversation turns) + current
+ * foreground app package/title, injected into every AI call so half-sentences
+ * like "isko hi bhejo" or "haan wohi" are understood naturally.
+ */
+import { Capacitor } from '@capacitor/core';
+import { UltronAutomation } from '../../plugins/automation';
+
+export type ContextTurn = {
+  role: 'user' | 'assistant';
+  text: string;
+  agentId?: string;
+  at: number;
+};
+
+const MAX_TURNS = 10;
+const KEY = 'jarvis.short_context_turns';
+let memTurns: ContextTurn[] = [];
+
+function load(): ContextTurn[] {
+  if (memTurns.length) return memTurns;
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || '[]') as ContextTurn[];
+    if (Array.isArray(raw)) memTurns = raw.slice(-MAX_TURNS);
+  } catch {
+    memTurns = [];
+  }
+  return memTurns;
+}
+
+function persist(): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(memTurns.slice(-MAX_TURNS)));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function pushContextTurn(role: 'user' | 'assistant', text: string, agentId?: string): void {
+  const clean = text.replace(/\s+/g, ' ').trim().slice(0, 260);
+  if (!clean) return;
+  load();
+  memTurns.push({ role, text: clean, agentId, at: Date.now() });
+  if (memTurns.length > MAX_TURNS) memTurns = memTurns.slice(-MAX_TURNS);
+  persist();
+}
+
+export function getRecentContextTurns(limit = MAX_TURNS): ContextTurn[] {
+  return load().slice(-Math.max(1, Math.min(MAX_TURNS, limit)));
+}
+
+export function clearContextTurns(): void {
+  memTurns = [];
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function getForegroundAppHint(): Promise<string> {
+  if (!Capacitor.isNativePlatform()) return '';
+  try {
+    const st = await UltronAutomation.screenText();
+    return st?.pkg ? `Active foreground app: ${st.pkg}` : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function formatContextWindow(maxChars = 900): Promise<string> {
+  const turns = getRecentContextTurns(MAX_TURNS);
+  const fg = await getForegroundAppHint();
+  const lines: string[] = [];
+  if (fg) lines.push(fg);
+  if (turns.length) {
+    lines.push('Recent conversation (resolve references like "isko", "wohi", "ye"):');
+    for (const t of turns) {
+      const who = t.role === 'user' ? 'Boss' : (t.agentId ? t.agentId.toUpperCase() : 'Jarvis');
+      const line = `- ${who}: ${t.text}`;
+      if (lines.join('\n').length + line.length > maxChars) break;
+      lines.push(line);
+    }
+  }
+  return lines.join('\n');
+}

@@ -31,6 +31,8 @@ import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro,
 import { agentPipeline } from '../agents/pipeline';
 import { getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../agents/registry';
 import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom';
+import { runAutonomousGoal } from '../agents/autonomousRunner';
+import { runGeminiUpgradeResearch } from './geminiResearch';
 import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
@@ -48,6 +50,7 @@ export type AgentReply = {
   agent?: AgentId;
   openCamera?: boolean;
   cameraAsk?: string;
+  sources?: string[];
 };
 
 export type AgentDeps = {
@@ -400,15 +403,66 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     case 'readNotifications': {
       return readAlerts(intent.app);
     }
+    case 'geminiUpgrade': {
+      const res = await runGeminiUpgradeResearch(intent.topic, deps.onStatus);
+      return { text: `${res.savedTitle}\n${res.summary}`, agent: activeAgent };
+    }
+    case 'autonomousGoal': {
+      if (!loadExtendedPrefs().autonomousEnabled) {
+        return {
+          text: 'Autonomous Mode abhi OFF hai. Safety ke liye pehle Top HUD ya Settings → Autonomous Mode ON karo.',
+          agent: 'sentinel',
+        };
+      }
+      const res = await runAutonomousGoal(intent.goal);
+      return { text: res.summary, agent: res.pausedForApproval ? 'sentinel' : activeAgent };
+    }
+    case 'scroll': {
+      try {
+        if (intent.direction === 'down') await UltronAutomation.scrollDown();
+        else await UltronAutomation.scrollUp();
+        return { text: intent.direction === 'down' ? 'Neeche scroll kar diya.' : 'Upar scroll kar diya.', agent: activeAgent };
+      } catch (e) {
+        return { text: `Scroll nahi hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'screenVisionReel': {
+      deps.onStatus?.(intent.multiFrame ? 'Live Reel/video ke 2 frames dekh raha hoon…' : 'Screen dekh raha hoon…');
+      try {
+        const fg = await readScreen().catch(() => null);
+        const frame1 = await captureScreen();
+        let frameNote = '';
+        if (intent.multiFrame) {
+          await new Promise((r) => setTimeout(r, 800));
+          const frame2 = await captureScreen().catch(() => null);
+          if (frame2?.image) {
+            frameNote = ' (2 moving frames analyzed ~800ms apart)';
+          }
+        }
+        const appInfo = fg?.pkg ? `Active app: ${fg.pkg}. ` : '';
+        const ans = await askAboutImage(
+          `${appInfo}User asked: "${intent.ask}". Explain concisely in Hindi/Hinglish what is happening on this screen/reel${frameNote} and suggest 1 practical next step.`,
+          frame1.image,
+        );
+        return { text: stripVendorSelfIntro(ans, loadJarvisSettings().assistantName), agent: 'vision' };
+      } catch {
+        const fallback = await readScreen().catch(() => null);
+        if (fallback?.text) {
+          return { text: `Screen (${fallback.pkg || 'active'}): ${short(fallback.text, 280)}`, agent: 'vision' };
+        }
+        return { text: 'Screen Vision capture fail hua — MediaProjection ya Accessibility permission check karo.', agent: 'vision' };
+      }
+    }
     case 'openApp': {
       const label = APP_LABELS[intent.app] ?? intent.app;
       deps.onStatus?.(`${label} khol raha hoon…`);
       try {
         await UltronAutomation.openApp({ app: intent.app });
+        void UltronAutomation.extendFollowUp?.({ durationSec: 15 })?.catch(() => undefined);
       } catch (e) {
         return { text: `${label} khol nahi paya: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
-      return { text: `${label} khol diya.`, agent: activeAgent };
+      return { text: `${label} khol diya. Agle 15 second tak bol sakte ho.`, agent: activeAgent };
     }
     case 'torch': {
       if (!isSkillEnabled('torch')) {
@@ -604,11 +658,13 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       const aname = loadJarvisSettings().assistantName;
       let cleanText = '';
       let action = null;
+      let sources: string[] = [];
       try {
         if (typeof askWithMemoryWithAction === 'function') {
           const res = await askWithMemoryWithAction(intent.text, { agentId: activeAgent, system: truthSystem(aname) });
           cleanText = res.text;
           action = res.action;
+          sources = Array.isArray((res as { sources?: string[] }).sources) ? (res as { sources?: string[] }).sources! : [];
         } else {
           const raw = await askWithMemory(intent.text, { agentId: activeAgent, system: truthSystem(aname) });
           action = extractStructuredAction(raw);
@@ -643,7 +699,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
           return runIntent({ kind: 'screen', ask: action.ask || intent.text }, deps);
         }
       }
-      return { text: cleanText || `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent };
+      const withSource = sources.length
+        ? `${cleanText}\nSource: ${sources.join(', ')}`
+        : cleanText;
+      return { text: withSource || `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent, ...(sources.length ? { sources } : {}) };
     }
   }
 }

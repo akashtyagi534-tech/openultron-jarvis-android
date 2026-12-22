@@ -204,6 +204,7 @@ public class UltronAutomationPlugin extends Plugin {
         ret.put("lastHeard", JarvisVoiceService.lastHeard());
         ret.put("listenMode", JarvisVoiceService.listenMode());
         ret.put("assistantName", JarvisVoiceService.assistantName());
+        ret.put("voiceState", JarvisVoiceService.voiceState());
         call.resolve(ret);
     }
 
@@ -223,19 +224,28 @@ public class UltronAutomationPlugin extends Plugin {
             call.reject("Speech recognition is not available on this phone.");
             return;
         }
-        final String lang = call.getString("lang", "en-IN");
+        final String lang = call.getString("lang", "hi-IN");
         final Handler main = new Handler(Looper.getMainLooper());
         call.setKeepAlive(true);
-        main.post(() -> {
+        // Pause background JarvisVoiceService so War Room / push-to-talk gets exclusive mic
+        // instead of failing silently with ERROR_RECOGNIZER_BUSY ("Kuch sunai nahi diya").
+        JarvisVoiceService.pauseForOneShot(true);
+        SpeakerVerifier.grantManualBypass(20_000L);
+        main.postDelayed(() -> {
             final SpeechRecognizer[] rec = new SpeechRecognizer[1];
             final boolean[] done = new boolean[1];
-            Runnable finishEmpty = () -> {
-                if (done[0]) return;
-                done[0] = true;
+            Runnable cleanupAndResume = () -> {
                 try {
                     if (rec[0] != null) rec[0].destroy();
                 } catch (Exception ignored) {
                 }
+                rec[0] = null;
+                JarvisVoiceService.pauseForOneShot(false);
+            };
+            Runnable finishEmpty = () -> {
+                if (done[0]) return;
+                done[0] = true;
+                cleanupAndResume.run();
                 JSObject ret = new JSObject();
                 ret.put("text", "");
                 call.resolve(ret);
@@ -255,10 +265,7 @@ public class UltronAutomationPlugin extends Plugin {
                     public void onError(int error) {
                         if (done[0]) return;
                         done[0] = true;
-                        try {
-                            rec[0].destroy();
-                        } catch (Exception ignored) {
-                        }
+                        cleanupAndResume.run();
                         JSObject ret = new JSObject();
                         ret.put("text", "");
                         call.resolve(ret);
@@ -270,10 +277,7 @@ public class UltronAutomationPlugin extends Plugin {
                         done[0] = true;
                         ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         String text = got != null && !got.isEmpty() ? got.get(0) : "";
-                        try {
-                            rec[0].destroy();
-                        } catch (Exception ignored) {
-                        }
+                        cleanupAndResume.run();
                         JSObject ret = new JSObject();
                         ret.put("text", text);
                         call.resolve(ret);
@@ -282,11 +286,14 @@ public class UltronAutomationPlugin extends Plugin {
                 Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                 i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
-                i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+                i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
                 i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
+                i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
                 rec[0].startListening(i);
-                // Safety timeout so a wedged recognizer never leaves the HUD spinning.
+                // Generous 10s safety cap so users can finish a full Hindi/Hinglish directive.
                 main.postDelayed(() -> {
                     if (done[0]) return;
                     try {
@@ -294,11 +301,11 @@ public class UltronAutomationPlugin extends Plugin {
                     } catch (Exception ignored) {
                     }
                     finishEmpty.run();
-                }, 8000);
+                }, 10_000L);
             } catch (Exception e) {
                 finishEmpty.run();
             }
-        });
+        }, 160L);
     }
 
     /** Real battery percentage and RAM usage for the HUD status bar. */
@@ -1143,6 +1150,139 @@ public class UltronAutomationPlugin extends Plugin {
                 call.resolve(ret);
             }
         });
+    }
+
+    // --------------------------------------------------------- Boss Voiceprint Lock
+    @PluginMethod
+    public void getVoiceLockStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("enabled", SpeakerVerifier.isEnabled(getContext()));
+        ret.put("enrolled", SpeakerVerifier.isEnrolled(getContext()));
+        ret.put("samples", SpeakerVerifier.getSampleCount(getContext()));
+        ret.put("threshold", SpeakerVerifier.getThreshold(getContext()));
+        ret.put("bypassActive", SpeakerVerifier.isBypassActive());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setVoiceLockConfig(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", SpeakerVerifier.isEnabled(getContext()));
+        int threshold = call.getInt("threshold", SpeakerVerifier.getThreshold(getContext()));
+        SpeakerVerifier.setConfig(getContext(), enabled, threshold);
+        JSObject ret = new JSObject();
+        ret.put("enabled", SpeakerVerifier.isEnabled(getContext()));
+        ret.put("threshold", SpeakerVerifier.getThreshold(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void enrollVoiceSample(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            call.reject("Allow Microphone permission first.");
+            return;
+        }
+        int durationMs = call.getInt("durationMs", 2400);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            JarvisVoiceService.pauseForOneShot(true);
+            try {
+                sleep(160);
+                int count = SpeakerVerifier.enrollSample(getContext(), durationMs);
+                JSObject ret = new JSObject();
+                ret.put("samples", count);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Enrollment sample failed." : e.getMessage());
+            } finally {
+                JarvisVoiceService.pauseForOneShot(false);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void finishVoiceEnrollment(PluginCall call) {
+        try {
+            int count = SpeakerVerifier.finishEnrollment(getContext());
+            JSObject ret = new JSObject();
+            ret.put("enrolled", true);
+            ret.put("samples", count);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? "Could not finish enrollment." : e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void clearVoiceprint(PluginCall call) {
+        SpeakerVerifier.clear(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void testVoiceMatch(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            call.reject("Allow Microphone permission first.");
+            return;
+        }
+        int durationMs = call.getInt("durationMs", 2200);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            JarvisVoiceService.pauseForOneShot(true);
+            try {
+                sleep(160);
+                short[] pcm = SpeakerVerifier.recordPcm(durationMs);
+                int score = SpeakerVerifier.matchScore(getContext(), pcm);
+                int threshold = SpeakerVerifier.getThreshold(getContext());
+                JSObject ret = new JSObject();
+                ret.put("score", score);
+                ret.put("threshold", threshold);
+                ret.put("matched", score >= threshold);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Match test failed." : e.getMessage());
+            } finally {
+                JarvisVoiceService.pauseForOneShot(false);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void bypassVoiceLock(PluginCall call) {
+        long ms = call.getInt("durationSec", 60) * 1000L;
+        SpeakerVerifier.grantManualBypass(ms);
+        JSObject ret = new JSObject();
+        ret.put("bypassActive", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void extendFollowUp(PluginCall call) {
+        long ms = call.getInt("durationSec", 15) * 1000L;
+        JarvisVoiceService.extendFollowUpWindow(ms);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void scrollDown(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        resolveOk(call, svc.scroll("forward"), "Could not scroll down.");
+    }
+
+    @PluginMethod
+    public void scrollUp(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        resolveOk(call, svc.scroll("back"), "Could not scroll up.");
+    }
+
+    @PluginMethod
+    public void pressSend(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        resolveOk(call, svc.clickSendButton() || svc.clickInstagramSendButton() || tapSend(svc), "Send button nahi mila.");
     }
 
     // ------------------------------------------------------------ helpers

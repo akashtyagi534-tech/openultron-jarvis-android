@@ -30,6 +30,7 @@ import { openExternal } from '../lib/platform';
 import { APP_VERSION, APP_VERSION_CODE } from '../lib/version';
 import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabilities';
 import { OnboardingChecklist } from './SuperAgent';
+import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -44,6 +45,7 @@ export function MobileExtras() {
     <div className="mx">
       <style>{CSS}</style>
       <OnboardingChecklist />
+      <SecurityAndSyncSettings />
       <LanguageField />
       <UpdatePanel />
       <CapabilityPanel />

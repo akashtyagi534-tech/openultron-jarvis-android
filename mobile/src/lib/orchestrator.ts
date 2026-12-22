@@ -16,8 +16,10 @@ import { loadJarvisSettings } from './jarvis-settings';
 import { loadExtendedPrefs } from './jarvis-prefs';
 import { loadLink } from './phone';
 import { memoryContext, rememberTurn } from './memory/brain';
-import { buildAgentSystemPrompt, getActiveAgentId, type AgentId } from './agents/registry';
+import { buildAgentSystemPrompt, getActiveAgentId, normalizeAgentId, type AgentId } from './agents/registry';
 import { agentMemoryContext, recordAgentTurn } from './agents/agentMemory';
+import { formatContextWindow, pushContextTurn } from './agents/contextBuffer';
+import { searchKnowledgeContext } from './knowledge/rag';
 import type { ThemeId } from './themes';
 import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
 import { UltronScreen, type ScreenShot } from '../plugins/screen';
@@ -151,14 +153,18 @@ export async function askLocalLlm(
 export async function askWithMemoryWithAction(
   prompt: string,
   opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
-): Promise<{ text: string; action: StructuredToolAction | null }> {
-  const activeId = opts.agentId ?? getActiveAgentId();
-  const [sharedCtx, agentCtx] = await Promise.all([
-    memoryContext(prompt, 600).catch(() => ''),
-    agentMemoryContext(activeId, prompt, 700).catch(() => ''),
+): Promise<{ text: string; action: StructuredToolAction | null; sources: string[] }> {
+  const activeId = normalizeAgentId(opts.agentId ?? getActiveAgentId());
+  const [sharedCtx, agentCtx, shortCtx, rag] = await Promise.all([
+    memoryContext(prompt, 500).catch(() => ''),
+    agentMemoryContext(activeId, prompt, 600).catch(() => ''),
+    formatContextWindow(850).catch(() => ''),
+    searchKnowledgeContext(prompt, activeId, 900).catch(() => ({ context: '', sources: [] as string[] })),
   ]);
   const agentPersona = buildAgentSystemPrompt(activeId, loadJarvisSettings().assistantName);
-  const system = withIdentity([agentPersona, opts.system, agentCtx, sharedCtx].filter(Boolean).join('\n\n'));
+  const system = withIdentity(
+    [agentPersona, opts.system, shortCtx, rag.context, agentCtx, sharedCtx].filter(Boolean).join('\n\n'),
+  );
   const ext = loadExtendedPrefs();
   let raw: string;
   if (ext.brainMode === 'privacy') {
@@ -181,11 +187,13 @@ export async function askWithMemoryWithAction(
   }
   const action = extractStructuredAction(raw);
   const text = stripVendorSelfIntro(raw, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
+  pushContextTurn('user', prompt);
   if (text) {
+    pushContextTurn('assistant', text, activeId);
     void rememberTurn(prompt, text);
     void recordAgentTurn(activeId, prompt, text);
   }
-  return { text, action };
+  return { text, action, sources: rag.sources };
 }
 
 /**
