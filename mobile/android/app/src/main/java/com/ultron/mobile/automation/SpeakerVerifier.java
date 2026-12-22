@@ -99,7 +99,16 @@ public final class SpeakerVerifier {
 
     private static String toJson(double[] v) {
         JSONArray arr = new JSONArray();
-        for (double x : v) arr.put(x);
+        for (double x : v) {
+            try {
+                arr.put(Double.isFinite(x) ? x : 0.0);
+            } catch (Exception ignored) {
+                try {
+                    arr.put(0.0);
+                } catch (Exception ignored2) {
+                }
+            }
+        }
         return arr.toString();
     }
 
