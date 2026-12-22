@@ -299,6 +299,11 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('chat room kholo')).toEqual({ kind: 'warRoom', action: 'start' });
     expect(parseCommand('sabko bulao')).toEqual({ kind: 'warRoom', action: 'start' });
     expect(parseCommand('Gemini mein jaake apne aap ko upgrade karne ke features dhoondho').kind).toBe('geminiUpgrade');
+    expect(parseCommand('Gemini se naye upgrades poocho').kind).toBe('geminiUpgrade');
+    expect(parseCommand('apne aap ko upgrade karo').kind).toBe('geminiUpgrade');
+    expect(parseCommand('update check karo')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('app update karo')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('check for updates')).toEqual({ kind: 'checkUpdate' });
     expect(parseCommand('is reel mein kya hai')).toMatchObject({ kind: 'screenVisionReel', multiFrame: true });
     expect(parseCommand('yeh dekho')).toMatchObject({ kind: 'screenVisionReel', multiFrame: false });
     expect(parseCommand('neeche scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });

@@ -73,6 +73,7 @@ export type Intent =
   | { kind: 'warRoom'; action: 'start' | 'schedule'; hour?: number; minute?: number }
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
   | { kind: 'geminiUpgrade'; topic: string }
+  | { kind: 'checkUpdate' }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'autonomousGoal'; goal: string }
@@ -142,10 +143,20 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'warRoom', action: 'start' };
   }
 
+  // 0a0a. In-app OTA GitHub Release update check ("update check karo", "app update karo", "check for updates").
+  if (
+    /(?:check\s+(?:for\s+)?updates?|update\s+check(?:\s+karo|\s+kar\s*do)?|app\s+(?:ko\s+)?update(?:\s+karo|\s+kar\s*do)?|naya\s+update\s+(?:check|dekho|hai\s+kya)|latest\s+update)/i.test(low)
+  ) {
+    return { kind: 'checkUpdate' };
+  }
+
   // 0a0b. Autonomous Gemini Self-Upgrade Research Agent.
-  if (/gemini/i.test(low) && /(upgrade|update|features?|ideas?|dhoondho|dhundo|research|seekh)/i.test(low)) {
+  if (
+    (/gemini/i.test(low) && /(upgrade|update|features?|ideas?|dhoondho|dhundo|research|seekh|poocho|pucho|puchho)/i.test(low)) ||
+    /^(?:apne\s+aap\s+ko|khud\s+ko)\s+upgrade\s+(?:karo|kar\s*do)\s*$/i.test(clean)
+  ) {
     const topic = cleanText(
-      clean.replace(/\b(gemini|mein|me|jaake|jake|ja\s*kar|apne|aap|ko|upgrade|update|karne|ke|liye|features?|ideas?|dhoondho|dhundo|research|lao|batao)\b/gi, ' '),
+      clean.replace(/\b(gemini|mein|me|se|jaake|jake|ja\s*kar|apne|aap|khud|ko|naye|new|upgrade|upgrades|update|karne|ke|liye|karo|kar|do|features?|ideas?|dhoondho|dhundo|research|poocho|pucho|puchho|lao|batao)\b/gi, ' '),
     );
     return { kind: 'geminiUpgrade', topic };
   }

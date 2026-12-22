@@ -33,6 +33,7 @@ import { getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../a
 import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom';
 import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
+import { checkGitHubReleaseUpdate, getInstalledVersion, triggerUpdateCheck } from '../updater';
 import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
@@ -403,9 +404,27 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     case 'readNotifications': {
       return readAlerts(intent.app);
     }
+    case 'checkUpdate': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      deps.onStatus?.('GitHub Releases par naya update check kar raha hoon…');
+      try {
+        const current = await getInstalledVersion();
+        const found = await checkGitHubReleaseUpdate();
+        if (!found) {
+          return { text: `Aap latest version v${current.version} pe ho, ${owner}.`, agent: activeAgent };
+        }
+        triggerUpdateCheck();
+        return {
+          text: `${owner}, naya update v${found.version} available hai! Screen par "Update Now" tap karke in-app install karo.`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Update check fail hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
     case 'geminiUpgrade': {
       const res = await runGeminiUpgradeResearch(intent.topic, deps.onStatus);
-      return { text: `${res.savedTitle}\n${res.summary}`, agent: activeAgent };
+      return { text: res.summary, agent: activeAgent };
     }
     case 'autonomousGoal': {
       if (!loadExtendedPrefs().autonomousEnabled) {

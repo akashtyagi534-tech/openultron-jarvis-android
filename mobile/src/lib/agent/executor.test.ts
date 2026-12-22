@@ -48,6 +48,12 @@ vi.mock('./research', () => ({
   researchUpgrades: vi.fn(async () => ({ hindi: 'research report' })),
 }));
 
+vi.mock('../updater', () => ({
+  checkGitHubReleaseUpdate: vi.fn(async () => ({ version: '1.3.0', versionCode: 130, tag: 'v1.3.0' })),
+  getInstalledVersion: vi.fn(async () => ({ version: '1.2.21', versionCode: 120 })),
+  triggerUpdateCheck: vi.fn(),
+}));
+
 class MemoryStorage {
   private store = new Map<string, string>();
   getItem(k: string): string | null {
@@ -253,5 +259,13 @@ describe('executor — honest real-tool behaviour', () => {
     expect(reply.text).toContain('Bhej doon?');
     expect(reply.text).not.toContain('sendmessage');
     expect(reply.text).not.toContain('{');
+  });
+
+  it('triggers in-app OTA update prompt when voice asks "update check karo"', async () => {
+    const updater = await import('../updater');
+    const reply = await runIntent(parseCommand('update check karo'));
+    expect(updater.checkGitHubReleaseUpdate).toHaveBeenCalled();
+    expect(updater.triggerUpdateCheck).toHaveBeenCalled();
+    expect(reply.text).toContain('1.3.0');
   });
 });
