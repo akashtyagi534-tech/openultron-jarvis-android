@@ -1,6 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keygenAsync, signAsync } from '@noble/ed25519';
-import { compareVersions, verifyManifest } from './updater';
+import { checkForUpdate, compareVersions, readAudit, verifyManifest } from './updater';
+
+class MemoryStorage {
+  private store = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.store.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.store.set(k, v);
+  }
+  removeItem(k: string): void {
+    this.store.delete(k);
+  }
+  clear(): void {
+    this.store.clear();
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', new MemoryStorage());
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 const b64 = (b: Uint8Array): string => {
@@ -64,5 +88,45 @@ describe('verifyManifest', () => {
     const { secretKey, publicKey } = await keygenAsync();
     const payload = new TextEncoder().encode(JSON.stringify({ version: '9.9.9' }));
     await expect(verifyManifest(await envelope(secretKey, payload), hex(publicKey))).rejects.toThrow(/missing/i);
+  });
+});
+
+describe('checkForUpdate', () => {
+  const serve = (env: unknown) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify(env), { status: 200, headers: { 'Content-Type': 'application/json' } })),
+    );
+
+  it('offers a newer signed manifest and logs it', async () => {
+    const { secretKey, publicKey } = await keygenAsync();
+    localStorage.setItem('ultron.update.pubkey', hex(publicKey));
+    localStorage.setItem('ultron.update.url', 'https://example.com/update-manifest.json');
+    const payload = new TextEncoder().encode(JSON.stringify({ ...manifest, version: '9.9.9' }));
+    serve(await envelope(secretKey, payload));
+
+    const found = await checkForUpdate();
+    expect(found?.manifest.version).toBe('9.9.9');
+    expect(readAudit()[0].action).toBe('update-found');
+  });
+
+  it('returns null for an older signed manifest', async () => {
+    const { secretKey, publicKey } = await keygenAsync();
+    localStorage.setItem('ultron.update.pubkey', hex(publicKey));
+    const payload = new TextEncoder().encode(JSON.stringify({ ...manifest, version: '0.0.1' }));
+    serve(await envelope(secretKey, payload));
+
+    expect(await checkForUpdate()).toBeNull();
+    expect(readAudit()[0].action).toBe('up-to-date');
+  });
+
+  it('never trusts an unsigned manifest', async () => {
+    const { publicKey } = await keygenAsync();
+    localStorage.setItem('ultron.update.pubkey', hex(publicKey));
+    const payload = new TextEncoder().encode(JSON.stringify({ ...manifest, version: '9.9.9' }));
+    const fake = { payload: b64(payload), signature: b64(new Uint8Array(64)) };
+    serve(fake);
+
+    await expect(checkForUpdate()).rejects.toThrow(/signature/i);
   });
 });
