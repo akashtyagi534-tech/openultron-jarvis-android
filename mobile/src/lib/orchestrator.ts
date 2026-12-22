@@ -11,6 +11,7 @@
  */
 import { answer, pcKeys, routes, type Route } from './brain';
 import { askRouted, loadPool } from './ai/router';
+import { assistantIdentityPrompt, loadJarvisSettings } from './jarvis-settings';
 import { loadLink } from './phone';
 import { memoryContext, rememberTurn } from './memory/brain';
 import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
@@ -21,6 +22,14 @@ type Msg = { role: string; content: string };
 const NO_KEY =
   'Koi AI key nahi hai. Settings me free OpenRouter/NVIDIA/Google key add karo, ya apne PC se link karo.';
 
+function withIdentity(system?: string): string {
+  const id = assistantIdentityPrompt(loadJarvisSettings().assistantName);
+  const extra = (system ?? '').trim();
+  if (!extra) return id;
+  if (extra.includes(id)) return extra;
+  return `${id}\n\n${extra}`;
+}
+
 async function collect(route: Route, messages: Msg[], image: string | null, signal: AbortSignal): Promise<string> {
   let out = '';
   for await (const chunk of answer(route, messages, image, signal)) out += chunk;
@@ -30,7 +39,7 @@ async function collect(route: Route, messages: Msg[], image: string | null, sign
 /** Ask the phone's configured cloud models, trying each in order. */
 export async function askCloud(prompt: string, opts: { system?: string; image?: string | null; signal?: AbortSignal } = {}): Promise<string> {
   const messages: Msg[] = [
-    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+    { role: 'system', content: withIdentity(opts.system) },
     { role: 'user', content: prompt },
   ];
   const list = routes(loadLink(), pcKeys(), messages, opts.image ?? null, false);
@@ -49,12 +58,14 @@ export async function askCloud(prompt: string, opts: { system?: string; image?: 
 }
 
 /** Screenshot -> OCR text + JPEG. Never stored. */
-export const captureScreen = (): Promise<ScreenShot> => UltronScreen.capture();/** Ask the vision model about a screenshot or camera frame. */
+export const captureScreen = (): Promise<ScreenShot> => UltronScreen.capture();
+
+/** Ask the vision model about a screenshot or camera frame. */
 export const askAboutImage = (prompt: string, image: string): Promise<string> =>
   askCloud(prompt, {
     image,
     system:
-      'You are Ultron on the user\'s Android phone. You are looking at a screenshot or camera frame. ' +
+      'You are looking at a screenshot or camera frame. ' +
       'Answer only from what is visible, say when something is unclear, and keep it short unless asked.',
   });
 
@@ -82,7 +93,7 @@ export async function askWithMemory(
   opts: { system?: string; image?: string | null; signal?: AbortSignal } = {},
 ): Promise<string> {
   const context = await memoryContext(prompt).catch(() => '');
-  const system = [opts.system, context].filter(Boolean).join('\n\n');
+  const system = withIdentity([opts.system, context].filter(Boolean).join('\n\n'));
   let text: string;
   const pool = await loadPool().catch(() => []);
   if (pool.length) {

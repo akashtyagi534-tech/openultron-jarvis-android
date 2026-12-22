@@ -42,6 +42,7 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
 };
 
 const POOL = 'ai.keypool';
+export const AI_KEYS_EVENT = 'ultron:ai-keys';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -81,6 +82,11 @@ export async function savePool(pool: PoolKey[]): Promise<void> {
   const clean = normalizePool(pool);
   if (clean.length) await SecureKeys.set({ key: POOL, value: JSON.stringify(clean) });
   else await SecureKeys.remove({ key: POOL });
+  try {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AI_KEYS_EVENT));
+  } catch {
+    /* not in a browser */
+  }
 }
 
 let cursor = 0;

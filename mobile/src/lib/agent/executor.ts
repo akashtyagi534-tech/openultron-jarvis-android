@@ -26,7 +26,7 @@ import {
   undoDeleteOfflineFile,
 } from '../offline/files';
 import { getTheme, themeVoiceLine } from '../themes';
-import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
+import { loadJarvisSettings, saveJarvisSettings, assistantIdentityPrompt } from '../jarvis-settings';
 import { getLang } from '../i18n';
 
 export type AgentReply = { text: string; pending?: 'sendWhatsApp' };
@@ -62,7 +62,7 @@ const appLabel = (pkg: string): string =>
   })[pkg] ?? pkg.split('.').pop() ?? pkg;
 
 const truthSystem = (assistantName: string): string =>
-  `You are ${assistantName}, a personal AI assistant on the user's Android phone. ` +
+  `${assistantIdentityPrompt(assistantName)} ` +
   'You cannot open apps, send messages, read notifications or touch the phone from this answer path. ' +
   'Never claim you performed a phone action. If the user asks for one, say honestly that it was not done and give the short command they can say instead ' +
   '(for example "YouTube kholo", "mera notification padho", "WhatsApp Amit: kal aaunga", "2 plus 2 kitna hai", "Spider Mode").';
@@ -266,6 +266,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       const shot = await captureScreen();
       const ans = await askWithMemory(intent.ask || 'Is screen par kya hai? Hindi me short batao.', {
         image: shot.image,
+        system: truthSystem(loadJarvisSettings().assistantName),
       });
       return { text: ans };
     }

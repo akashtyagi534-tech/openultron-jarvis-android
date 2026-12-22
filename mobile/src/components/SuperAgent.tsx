@@ -35,6 +35,7 @@ import { automationStatus, captureScreen } from '../lib/orchestrator';
 import { voiceLoop, type JarvisStatus, type LoopState } from '../lib/voice/loop';
 import {
   GITHUB_TOKEN_KEY,
+  JARVIS_SETTINGS_EVENT,
   LISTEN_MODES,
   SEARCH_SECRET_KEY,
   getGithubBase,
@@ -281,6 +282,15 @@ function VoiceTab() {
   const turnsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => voiceLoop.subscribe(setLs), []);
+  useEffect(() => {
+    const sync = () => {
+      const next = loadJarvisSettings();
+      setPrefs(next);
+      setNameDraft(next.assistantName);
+    };
+    window.addEventListener(JARVIS_SETTINGS_EVENT, sync);
+    return () => window.removeEventListener(JARVIS_SETTINGS_EVENT, sync);
+  }, []);
 
   useEffect(() => {
     turnsRef.current?.scrollTo({ top: turnsRef.current.scrollHeight });

@@ -21,11 +21,12 @@ describe('assistant name and wake aliases', () => {
   });
 
   it('accepts classic Jarvis / Ultron speech-to-text mishearings', () => {
-    for (const heard of ['jarvis', 'jarvish', 'ultron', 'altron', 'altol', 'alltron', 'ऑल्ट्रॉन', 'जार्विस']) {
+    for (const heard of ['jarvis', 'jarvish', 'jarves', 'jar', 'jara', 'ultron', 'altron', 'altol', 'alltron', 'ऑल्ट्रॉन', 'जार्विस', 'जार्विश', 'जारा']) {
       expect(matchesWakeToken(heard, 'Jarvis'), heard).toBe(true);
     }
     expect(matchesWakeToken('hello', 'Jarvis')).toBe(false);
     expect(wakeAliases('Jarvis')).toContain('altol');
+    expect(wakeAliases('Jarvis')).toContain('jarves');
   });
 
   it('uses fuzzy matching for custom names', () => {
@@ -37,6 +38,9 @@ describe('assistant name and wake aliases', () => {
 
   it('splits leading wake words with fillers, punctuation and Devanagari', () => {
     expect(splitWake('hey Jarvis, open YouTube', 'Jarvis')).toEqual({ matched: true, command: 'open YouTube' });
+    expect(splitWake('jara YouTube kholo', 'Jarvis')).toEqual({ matched: true, command: 'YouTube kholo' });
+    expect(splitWake('jarves kya time hai', 'Jarvis')).toEqual({ matched: true, command: 'kya time hai' });
+    expect(splitWake('jar open WhatsApp', 'Jarvis')).toEqual({ matched: true, command: 'open WhatsApp' });
     expect(splitWake('Friday kya time hai', 'Friday')).toEqual({ matched: true, command: 'kya time hai' });
     expect(splitWake('जार्विस स्क्रीन पर क्या है')).toEqual({ matched: true, command: 'स्क्रीन पर क्या है' });
     expect(splitWake('YouTube kholo', 'Jarvis')).toEqual({ matched: false, command: 'YouTube kholo' });

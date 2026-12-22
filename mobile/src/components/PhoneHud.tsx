@@ -1,7 +1,7 @@
 import { onBackButtonPress } from '@tauri-apps/api/app';
 import '@fontsource-variable/geist';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, Camera, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Sparkles, Square, Wrench, X } from 'lucide-react';
+import { ArrowUp, Camera, Ear, EarOff, MessageSquareText, Mic, Orbit, PersonStanding, Settings2, Sparkles, Square, Wrench, X } from 'lucide-react';
 import { UltronAutomation, type DeviceStats } from '../plugins/automation';
 import type { ListenMode } from '../lib/jarvis-settings';
 import type { Theme } from '../lib/themes';
@@ -37,6 +37,7 @@ function greeting(name: string) {
 export function PhoneHud(p: {
   phase: Phase;
   linked: boolean;
+  linkMode?: 'pc' | 'cloud' | 'offline';
   local: boolean; // Gemma, on this phone, is answering
   log: Line[];
   heard: string;
@@ -53,6 +54,8 @@ export function PhoneHud(p: {
   assistantName: string;
   theme: Theme;
   listenMode: ListenMode;
+  wakeWord: boolean;
+  onToggleWakeWord: () => void;
   lang: string;
   pendingWhatsApp?: boolean;
   onConfirmSend?: (ok: boolean) => void;
@@ -99,7 +102,12 @@ export function PhoneHud(p: {
   const waiting = phase === 'thinking' && !(last?.role === 'ultron' && last.text);
   const head = p.heard || (waiting ? asked : talked && reply ? reply : p.vision ? '' : greeting(p.callMe));
   const size = head.length < 70 ? 'l' : head.length < 190 ? 'm' : 's';
-  const state = { idle: 'Tap the core to talk', listening: 'Listening', thinking: p.local ? 'Thinking on this phone. The first answer takes the longest.' : 'Thinking', speaking: 'Speaking' }[phase];
+  const state = {
+    idle: 'Tap the core to talk',
+    listening: p.wakeWord ? `Listening for “${p.assistantName}”` : 'Listening · Free talk',
+    thinking: p.local ? 'Thinking on this phone. The first answer takes the longest.' : 'Thinking',
+    speaking: 'Speaking',
+  }[phase];
   const busy = phase === 'thinking' || phase === 'speaking';
   const typed = !!p.draft.trim();
   const note = last?.role === 'system' ? last.text : '';
@@ -156,12 +164,22 @@ export function PhoneHud(p: {
         <span className={`ph-pill ph-link ${p.linked ? 'on' : ''}`}>
           <i aria-hidden /> {p.linked ? 'LINK ONLINE' : 'LINK OFFLINE'}
         </span>
-        <span className="ph-pill">POWER {powerLabel}</span>
-        <span className="ph-pill">MEM {memLabel}</span>
-        <span className="ph-pill">LANG {p.lang.toUpperCase()}</span>
+        <button
+          type="button"
+          className={`ph-pill ph-wake-btn ${p.wakeWord ? 'on' : 'free'}`}
+          aria-pressed={p.wakeWord}
+          onClick={p.onToggleWakeWord}
+          aria-label={p.wakeWord ? 'Wake word mode on. Tap for free talk.' : 'Free talk mode on. Tap for wake word.'}
+        >
+          {p.wakeWord ? <Ear size={12} aria-hidden /> : <EarOff size={12} aria-hidden />}
+          {p.wakeWord ? 'WAKE ON' : 'FREE TALK'}
+        </button>
         <button type="button" className="ph-pill ph-tools-btn" onClick={() => setTools(true)}>
           <Wrench size={12} aria-hidden /> TOOLS
         </button>
+        <span className="ph-pill">POWER {powerLabel}</span>
+        <span className="ph-pill">MEM {memLabel}</span>
+        <span className="ph-pill">LANG {p.lang.toUpperCase()}</span>
       </div>
 
       <button
@@ -239,7 +257,7 @@ export function PhoneHud(p: {
           <span>
             <i className={`ph-dot ${p.linked ? 'on' : ''}`} aria-hidden /> SYSTEM REPORT
           </span>
-          <small>{theme.name} · {p.listenMode}</small>
+          <small>{theme.name} · {p.listenMode}{p.linkMode === 'pc' ? ' · PC' : p.linkMode === 'cloud' ? ' · CLOUD' : ''}</small>
         </div>
         <div className="ph-report-grid">
           <span><small>LINK</small><b className={p.linked ? 'ok' : 'warn'}>{p.linked ? 'ONLINE' : 'OFFLINE'}</b></span>
@@ -464,6 +482,9 @@ const CSS = `
 .ph-pill.ph-link.on{border-color:rgba(75,224,138,.45);color:#9dffc4}
 .ph-pill.ph-link.on i{background:#4be08a;box-shadow:0 0 8px #4be08a}
 .ph-tools-btn{cursor:pointer;background:var(--acc);color:#031017;border-color:transparent;padding:0 11px}
+.ph-wake-btn{cursor:pointer;padding:0 10px;transition:background .2s,border-color .2s,color .2s}
+.ph-wake-btn.on{border-color:color-mix(in srgb,var(--acc) 55%,transparent);background:color-mix(in srgb,var(--acc) 22%,rgba(0,0,0,.35));color:#fff}
+.ph-wake-btn.free{border-color:rgba(75,224,138,.55);background:rgba(75,224,138,.18);color:#b9ffd5}
 .ph-backdrop-fx{position:absolute!important;inset:0;z-index:-1;pointer-events:none;opacity:.5;overflow:hidden}
 .ph-fx-web .ph-backdrop-fx{background:
   repeating-conic-gradient(from 0deg at 50% 38%,color-mix(in srgb,var(--acc) 18%,transparent) 0deg 1.2deg,transparent 1.2deg 15deg),

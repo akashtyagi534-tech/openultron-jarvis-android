@@ -10,7 +10,11 @@ import type { TargetApp } from '../../plugins/automation';
 
 export const DEFAULT_ASSISTANT_NAME = 'Jarvis';
 
-const JARVIS_VARIANTS = ['jarvis', 'jarvish', 'jarviss', 'jarvus', 'जार्विस'];
+const JARVIS_VARIANTS = [
+  'jarvis', 'jarvish', 'jarviss', 'jarvus', 'jarves', 'jarvas',
+  'jarviz', 'jarvies', 'jarwish', 'jervish', 'jervis', 'jarvi',
+  'jara', 'jar', 'जार्विस', 'जार्विश', 'जार्वेस', 'जारा', 'जार',
+];
 const ULTRON_VARIANTS = ['ultron', 'ultrons', 'ultran', 'altron', 'altol', 'alltron', 'ऑल्ट्रॉन'];
 
 const FILLERS = new Set(['hey', 'ok', 'okay', 'arre', 'sun', 'suno', 'hi', 'hello', 'oye']);

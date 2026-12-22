@@ -26,7 +26,9 @@ import { parseCommand, yesNo } from '../lib/voice/commands';
 import { splitWake } from '../lib/voice/fuzzy';
 import { runIntent } from '../lib/agent/executor';
 import { getTheme } from '../lib/themes';
-import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
+import { JARVIS_SETTINGS_EVENT, assistantIdentityPrompt, loadJarvisSettings, saveJarvisSettings, userAskedBackendApi, type JarvisSettings } from '../lib/jarvis-settings';
+import { AI_KEYS_EVENT, loadPool } from '../lib/ai/router';
+import { checkCloudLink } from '../lib/linkStatus';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
@@ -155,7 +157,8 @@ function loadSettings(): Settings {
 }
 
 /** brief: for Gemma on the phone, which reads its rules slowly and has no PC setup to explain. */
-function systemPrompt(s: Settings, brief = false, assistantName = 'Ultron'): string {
+function systemPrompt(s: Settings, brief = false, assistantName = 'Jarvis'): string {
+  const identity = assistantIdentityPrompt(assistantName);
   const length =
     s.replyStyle === 'short'
       ? 'Reply in one to three short spoken sentences.'
@@ -163,27 +166,18 @@ function systemPrompt(s: Settings, brief = false, assistantName = 'Ultron'): str
   const language =
     s.lang === 'pt-BR'
       ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
-      : s.lang === 'hi-IN'
-      ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
-      : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
-        'Reply in English. If the user speaks Hindi or Hinglish, reply in simple Hindi written in Devanagari script ' +
-        '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
+      : 'Answer in natural short Hindi/Hinglish (simple spoken Hindi/Devanagari is fine when speaking aloud).';
   if (brief)
     return (
-      `You are ${assistantName}, a calm, precise personal AI assistant speaking out loud. ` +
-      `Asked who you are or who made you, say exactly: I am ${assistantName}, an Artificial Intelligence created by your creator. Never call yourself Gemma. ` +
-      `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
+      `${identity} ` +
+      `Asked who you are, say you are ${assistantName}, the user's personal hands-free Android assistant. ` +
+      `${language} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
   return (
-    `Your name is ${assistantName}: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ` +
-    'Never call yourself Nemotron, Qwen, Gemma or any model name, and never mention NVIDIA, Google or who trained you. ' +
-    `If asked who you are or who made you, say exactly: I am ${assistantName}, an Artificial Intelligence created by your creator. ` +
+    `${identity} ` +
     'You cannot actually open apps, send messages or read notifications inside this chat path; never claim you did. Real phone actions run only when the user gives a direct command like "YouTube kholo" or "mera notification padho". ' +
-    // Without this it gave that line to every question about OmniRoute, models or speed.
-    'Questions about your setup are not that question: say plainly that you run on free cloud models through OmniRoute, ' +
-    'and if asked for something you have no tool for (like testing model speeds), say so in one sentence. ' +
     'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
     `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
     (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
@@ -191,19 +185,22 @@ function systemPrompt(s: Settings, brief = false, assistantName = 'Ultron'): str
   );
 }
 
-function cleanForSpeech(text: string, creator = '', name = 'Ultron'): string {
+function cleanForSpeech(text: string, creator = '', name = 'Jarvis', allowBackend = false): string {
   const by = creator ? `created by ${creator}` : 'created by my creator';
-  return text
-    .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
-    // ponytail: Nemotron ignores persona prompts (verified against NVIDIA's API
-    // directly), so rename it in the output. Swap models if this ever leaks.
-    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, name)
-    .replace(/\bNemotron\b/gi, name)
-    .replace(/\b(a |an )?(large )?language model\b/gi, 'an Artificial Intelligence')
-    .replace(/\b(trained|created|made|developed|built) by (the )?(researchers |team )?(from |at )?NVIDIA( researchers| team)?/gi, by)
-    // Creator name is applied here, on this PC only; the cloud model never sees it.
-    .replace(/\b(created |made |built )?by (your|my|the user's) creator\b/gi, by)
-    .replace(/\bbuilt on Ultron\b/gi, by)
+  let out = text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
+  if (!allowBackend) {
+    out = out
+      // Guard against cloud models reverting to their default vendor persona.
+      .replace(/\b(a |an )?(large )?language model (called |named )?(Nemotron|Qwen|Gemma|GPT|Llama)[\w.-]*/gi, `${name}, your personal assistant`)
+      .replace(/\bNemotron(?:[\s-]*\d+(?:\.\d+)*)?(?:[\s-]*(?:Nano|Super|Ultra|Lightning|Omni|VL))*\b/gi, name)
+      .replace(/\b(trained|created|made|developed|built|powered) by (the )?(researchers |team )?(from |at )?(NVIDIA|OpenAI|Anthropic|Meta)(?:\s+(?:Corporation|researchers|team|AI))?/gi, by)
+      .replace(/\b(I'm|I am)\s+(?:NVIDIA|OpenAI|a\s+(?:large\s+)?language\s+model|an\s+AI\s+language\s+model)\b/gi, `I am ${name}`)
+      .replace(/\b(main|mai)\s+(?:ek\s+)?(?:large\s+)?language\s+model\s+(?:hoon|hu)\b/gi, `main ${name} hoon`)
+      .replace(/\b(a |an )?(large )?language model\b/gi, 'your personal assistant')
+      .replace(/\b(created |made |built )?by (your|my|the user's) creator\b/gi, by)
+      .replace(/\bbuilt on Ultron\b/gi, by);
+  }
+  return out
     .replace(/[*_#`>~]/g, '')
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
     .replace(/\s+/g, ' ')
@@ -379,6 +376,7 @@ export function UltronPage() {
   const [log, setLog] = useState<Line[]>([]);
   // Phone app: 'synced' = the PC answers (its brain, voice, history); else 'standalone'.
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
+  const [cloudLinked, setCloudLinked] = useState(false);
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
   const [pairing, setPairing] = useState<{ key: string; address: string | null } | null>(null);
   // Sponsorware: a supporter key opens new features a few weeks before everyone gets them.
@@ -392,22 +390,41 @@ export function UltronPage() {
     setSupporter(lic);
     setSupKey('');
   };
+  const refreshCloudLink = useCallback(async () => {
+    if (!onPhone()) return;
+    const poolKeys = await loadPool().catch(() => []);
+    const online = await checkCloudLink({ link: loadLink(), pc: pcKeys(), poolKeys });
+    setCloudLinked(online);
+  }, []);
   const relink = useCallback(async () => {
     const ok = await checkLink();
     if (onPhone()) setLinkState(ok ? 'synced' : 'standalone');
+    await refreshCloudLink();
     // Shared chat: show where you left off (on the PC or the phone), and remember it.
     const past = await fetchHistory();
     setLog((l) => (l.length ? l : past.map((e) => ({ role: e.role, text: e.text, meta: e.from === 'phone' ? 'phone' : undefined }))));
     const fresh = Number(localStorage.getItem(FRESH_KEY) || 0); // "new conversation"
     if (!historyRef.current.length)
       historyRef.current = past.filter((e) => e.ts > fresh).slice(-10).map((e) => ({ role: e.role === 'ultron' ? 'assistant' : 'user', content: e.text }));
-  }, []);
+  }, [refreshCloudLink]);
   useEffect(() => {
     void relink();
     if (!onPhone()) return;
-    const id = setInterval(() => void checkLink().then((ok) => setLinkState(ok ? 'synced' : 'standalone')), 15000);
-    return () => clearInterval(id);
-  }, [relink]);
+    const poll = () => {
+      void checkLink().then((ok) => setLinkState(ok ? 'synced' : 'standalone'));
+      void refreshCloudLink();
+    };
+    const id = setInterval(poll, 15000);
+    window.addEventListener('online', poll);
+    window.addEventListener('offline', poll);
+    window.addEventListener(AI_KEYS_EVENT, poll);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('online', poll);
+      window.removeEventListener('offline', poll);
+      window.removeEventListener(AI_KEYS_EVENT, poll);
+    };
+  }, [relink, refreshCloudLink]);
   const [draft, setDraft] = useState('');
   // Owner lock: when on, only this window can change or restart Ultron.
   const [locked, setLocked] = useState(() => !!localStorage.getItem('ultron.owner'));
@@ -913,9 +930,10 @@ export function UltronPage() {
         return resume();
       }
 
+      const allowBackend = userAskedBackendApi(text);
       const localReply = async (raw: string, keepPending = false) => {
         const aname = jpRef.current.assistantName;
-        const shown = cleanForSpeech(raw, s.creator, aname);
+        const shown = cleanForSpeech(raw, s.creator, aname, allowBackend);
         say({ role: 'ultron', text: shown });
         spokenRef.current = shown;
         replyRef.current = shown;
@@ -984,13 +1002,13 @@ export function UltronPage() {
         h.push({ role: 'assistant', content: `${replyRef.current} (cut off: the user spoke again)`.trim() });
       replyRef.current = '';
       historyRef.current.push({ role: 'user', content: text });
-      // A worked example pins the persona harder than the system prompt alone:
-      // Nemotron otherwise falls back to "I'm a model trained by NVIDIA".
+      // A short worked example keeps cloud models anchored to the configured assistant name.
+      const aname = jpRef.current.assistantName;
       const persona = [
-        { role: 'user', content: 'Who are you, and are you Nemotron or made by NVIDIA?' },
-        { role: 'assistant', content: `I am ${jpRef.current.assistantName}, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
+        { role: 'user', content: 'Who are you?' },
+        { role: 'assistant', content: `Main ${aname} hoon, aapka personal hands-free Android assistant.` },
       ];
-      const messages = [{ role: 'system', content: systemPrompt(s, false, jpRef.current.assistantName) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      const messages = [{ role: 'system', content: systemPrompt(s, false, aname) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
@@ -998,7 +1016,7 @@ export function UltronPage() {
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
       const engine = isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
-        const clean = cleanForSpeech(sentence, s.creator, jpRef.current.assistantName);
+        const clean = cleanForSpeech(sentence, s.creator, aname, allowBackend);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
         const audio =
           engine === 'kokoro'
@@ -1057,9 +1075,9 @@ export function UltronPage() {
       const feed = (delta: string) => {
         full += delta;
         pending += delta;
-        const shown = cleanForSpeech(full, s.creator, jpRef.current.assistantName);
+        const shown = cleanForSpeech(full, s.creator, aname, allowBackend);
         spokenRef.current = shown;
-        replyRef.current = cleanForSpeech(full, s.creator, jpRef.current.assistantName);
+        replyRef.current = cleanForSpeech(full, s.creator, aname, allowBackend);
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
@@ -1165,8 +1183,8 @@ export function UltronPage() {
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
-      historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full, s.creator, jpRef.current.assistantName) });
-      if (full) void logTurn(text, cleanForSpeech(full, s.creator, jpRef.current.assistantName)); // PC and phone share it
+      historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full, s.creator, aname, allowBackend) });
+      if (full) void logTurn(text, cleanForSpeech(full, s.creator, aname, allowBackend)); // PC and phone share it
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
@@ -1662,6 +1680,14 @@ export function UltronPage() {
   }, [finishUtterance, startRecorder, stopRecorder, settings.orb]);
 
   // ------------------------------------------------------------------- view
+  const toggleWakeWord = useCallback(() => {
+    const next = !jpRef.current.wakeWord;
+    const updated = saveJarvisSettings({ wakeWord: next });
+    jpRef.current = updated;
+    setJp(updated);
+    void voiceLoop.setWakeWord(next);
+  }, []);
+
   const theme = getTheme(jp.theme);
   const accent = theme.accent;
   const aname = jp.assistantName;
@@ -1737,7 +1763,8 @@ export function UltronPage() {
       {onPhone() ? (
         <PhoneHud
           phase={phase}
-          linked={link === 'synced'}
+          linked={link === 'synced' || cloudLinked}
+          linkMode={link === 'synced' ? 'pc' : cloudLinked ? 'cloud' : 'offline'}
           local={local}
           log={log}
           heard={heardLive}
@@ -1749,6 +1776,8 @@ export function UltronPage() {
           assistantName={aname}
           theme={theme}
           listenMode={jp.listenMode}
+          wakeWord={jp.wakeWord}
+          onToggleWakeWord={toggleWakeWord}
           lang={settings.lang}
           pendingWhatsApp={pendingWa}
           onConfirmSend={(ok) => void confirmSend(ok)}

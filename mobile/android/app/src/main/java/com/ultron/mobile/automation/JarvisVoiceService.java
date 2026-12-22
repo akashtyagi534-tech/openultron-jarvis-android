@@ -70,7 +70,9 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static final long SHAKE_FOLLOW_UP_MS = 8000L;
 
     private static final String[] JARVIS_VARIANTS = {
-            "jarvis", "jarvish", "jarviss", "jarvus", "जार्विस"
+            "jarvis", "jarvish", "jarviss", "jarvus", "jarves", "jarvas",
+            "jarviz", "jarvies", "jarwish", "jervish", "jervis", "jarvi",
+            "jara", "jar", "जार्विस", "जार्विश", "जार्वेस", "जारा", "जार"
     };
     private static final String[] ULTRON_VARIANTS = {
             "ultron", "ultrons", "ultran", "altron", "altol", "alltron", "all tron",
