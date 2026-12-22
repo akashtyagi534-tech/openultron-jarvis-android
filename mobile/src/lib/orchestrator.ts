@@ -10,7 +10,7 @@
  * Keys never leave the phone except to the provider the user chose.
  */
 import { answer, pcKeys, routes, type Route } from './brain';
-import { askRouted, loadPool } from './ai/router';
+import { askRoutedCloudFirst, loadPool } from './ai/router';
 import { assistantIdentityPrompt, stripVendorSelfIntro, userAskedBackendApi } from './identity';
 import { loadJarvisSettings } from './jarvis-settings';
 import { loadExtendedPrefs } from './jarvis-prefs';
@@ -150,7 +150,7 @@ export async function askWithMemory(
   prompt: string,
   opts: { system?: string; image?: string | null; signal?: AbortSignal } = {},
 ): Promise<string> {
-  const context = await memoryContext(prompt).catch(() => '');
+  const context = await memoryContext(prompt, 700).catch(() => '');
   const system = withIdentity([opts.system, context].filter(Boolean).join('\n\n'));
   const ext = loadExtendedPrefs();
   let text: string;
@@ -160,7 +160,7 @@ export async function askWithMemory(
     const pool = await loadPool().catch(() => []);
     if (pool.length) {
       try {
-        text = (await askRouted(prompt, { system, image: opts.image ?? null })).text;
+        text = (await askRoutedCloudFirst(prompt, { system, image: opts.image ?? null })).text;
       } catch (poolError) {
         try {
           text = await askCloud(prompt, { ...opts, system });

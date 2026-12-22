@@ -11,25 +11,25 @@ type Other = { base: string; key: string; model: string };
 export type Provider = 'nvidia' | 'openrouter' | 'google' | 'claude' | 'openai';
 /** The ones that cost you money. They answer only after you switch one on; 'other' is any AI you or the PC set up by address. */
 export type Paid = 'claude' | 'openai' | 'other';
-export const FREE: Provider[] = ['nvidia', 'openrouter', 'google'];
+export const FREE: Provider[] = ['google', 'openrouter', 'nvidia'];
 export type AiKeys = { [p in Provider]?: string } & { other?: Other };
 export type Route = { name: string; url: string; key: string; body: Record<string, unknown> } | { name: 'Gemma' };
 
-// Checked 2026-12-21. The free ones are tried in this order. `sees`: the ones for pictures.
+// Cloud-first order: Google Gemini -> OpenRouter -> NVIDIA NIM.
 // reasoning_effort none: answer now instead of thinking silently first.
 const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; sees: string[]; more: object }> = {
   nvidia: {
     name: 'NVIDIA',
     base: 'https://integrate.api.nvidia.com/v1',
-    text: ['nvidia/nemotron-3.5-lightning-30b-a3b'],
+    text: ['meta/llama-3.1-70b-instruct', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
     sees: ['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
     more: { reasoning_effort: 'none' },
   },
   openrouter: {
     name: 'OpenRouter',
     base: 'https://openrouter.ai/api/v1',
-    text: ['nvidia/nemotron-3.5-lightning:free', 'z-ai/glm-5.3:free'],
-    sees: ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'],
+    text: ['z-ai/glm-5.3:free', 'google/gemma-4-26b-a4b-it:free'],
+    sees: ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'],
     more: { reasoning_effort: 'none' },
   },
   google: {

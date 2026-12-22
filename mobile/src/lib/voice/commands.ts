@@ -245,15 +245,20 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
 
     // Pattern A: "WhatsApp Amit: kal aaunga" / "WhatsApp par Amit ko: kal aaunga"
     const colon = wa.match(/^(.+?)\s*[:：]\s*(.+)$/);
+    // Pattern C: "WhatsApp pe Ayush search karke hi bhejo"
+    const searchThenSend = wa.match(/^(.+?)\s+(?:ko\s+)?search\s+(?:karke|kar\s*ke)\s+(.+?)\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)?$/i);
     if (colon) {
       to = cleanText(colon[1].replace(/\s+ko$/i, ''));
       message = cleanText(colon[2].replace(/\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)$/i, ''));
+    } else if (searchThenSend) {
+      to = cleanText(searchThenSend[1].replace(/\b(search|karo|karke)\b/gi, ' '));
+      message = cleanText(searchThenSend[2].replace(/\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)$/i, ''));
     } else {
       // Pattern B: "WhatsApp par Amit ko message bhejo ki kal aaunga"
       const toMatch = wa.match(/(.+?)\s+ko\b/i);
       to = cleanText(
         (toMatch?.[1] ?? '')
-          .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho|kaho)\b/gi, ' ')
+          .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho|kaho|search|karke)\b/gi, ' ')
           .replace(/[:\-]+/g, ' '),
       );
       const msgMatch =
@@ -264,13 +269,19 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
         message = cleanText(
           wa
             .replace(toMatch?.[0] ?? '', '')
-            .replace(/\b(message|msg|sandesh|bhejo|bhej|do|dena|send|karo|likho|ki)\b/gi, ' '),
+            .replace(/\b(message|msg|sandesh|bhejo|bhej|do|dena|send|karo|likho|ki|search|karke)\b/gi, ' '),
         );
       }
     }
+    // Strip stray action-only fragments so "bhejo"/"open" never enter WhatsApp's search box.
+    const stray = /^(?:bhejo|bhej|send|open|kholo|search|karo|message|msg)$/i;
+    if (stray.test(to)) to = '';
+    if (stray.test(message)) message = '';
     const send = /\b(bhej\w*|send\w*)\b/i.test(low) && !/mat bhej|na bhej|bhejna nahi/i.test(low);
-    // "WhatsApp Amit: ..." without an explicit verb is still a draft request; the
-    // executor always reads it back and asks before sending.
+    if (!to && !message) {
+      if (/(kholo|open|launch)/i.test(low)) return { kind: 'openApp', app: 'whatsapp' };
+      return { kind: 'chat', text: clean };
+    }
     return { kind: 'whatsapp', to, message, send };
   }
 

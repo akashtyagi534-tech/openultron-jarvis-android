@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { advance, askRouted, loadPool, normalizePool, resetRotation, rotation, savePool, type PoolKey } from './router';
+import { advance, askRouted, cloudFirstOrder, loadPool, normalizePool, resetRotation, rotation, savePool, type PoolKey } from './router';
 
 class MemoryStorage {
   private store = new Map<string, string>();
@@ -65,6 +65,16 @@ describe('rotation', () => {
     const failed = new Set([keys[0].id]);
     expect(rotation(keys, failed).map((k) => k.provider)).toEqual(['groq', 'deepseek']);
     expect(rotation(keys, new Set(keys.map((k) => k.id)))).toEqual([]);
+  });
+
+  it('orders cloud-first candidates Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek', () => {
+    const mixed = normalizePool([
+      { provider: 'groq', key: 'groq-k-111111' },
+      { provider: 'nvidia', key: 'nv-k-222222' },
+      { provider: 'openrouter', key: 'or-k-333333' },
+      { provider: 'gemini', key: 'gem-k-444444' },
+    ]);
+    expect(cloudFirstOrder(mixed).map((k) => k.provider)).toEqual(['gemini', 'openrouter', 'nvidia', 'groq']);
   });
 });
 

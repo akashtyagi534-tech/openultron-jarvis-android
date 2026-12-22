@@ -1360,27 +1360,48 @@ export function UltronPage() {
       }
       // "stop" / "wait" just silences Ultron (already done above); no reply.
       if (STOP_WORDS.test(said)) return resume();
-      const ignore = (why: string) => {
-        if (said) setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (${why}).` }]);
+      // Silently ignore non-wake speech & noise — zero spam bubbles, zero AI call, zero TTS.
+      const silentResume = () => {
         resume();
       };
-      // Whisper hallucinates short filler on near-silence; ignore it.
-      if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
+      if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return silentResume();
       const aname = jpRef.current.assistantName;
       if (jpRef.current.wakeWord) {
         const split = splitWake(said, aname);
-        // Only the first question needs the wake word; follow-ups within
-        // FOLLOW_UP_MS of the assistant finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
         if (!awake && !split.matched) {
-          return ignore(`no “${aname}” wake word — turn it off in Jarvis → Voice Orb to talk freely`);
+          return silentResume();
         }
         if (!awake) orbBeat('wakeAt');
-        if (split.matched) said = split.command || 'Yes?';
+        if (split.matched && !split.command) {
+          // Bare wake word ("Hey Jarvis" / "Hello Jarvis" / "हे जार्विस"):
+          // reply immediately with "Haan bolo, Boss" and open an 8s command window.
+          const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+          const ack = `Haan bolo, ${owner}`;
+          awakeRef.current = Date.now() + 8000;
+          setAwakeUntil(awakeRef.current);
+          go('speaking');
+          if (onPhone()) {
+            await speakAsAgent(ack, 'jarvis', jpRef.current.ttsLang).catch(() => undefined);
+          } else {
+            await playBrowser(ack, runIdRef.current);
+          }
+          resume();
+          return;
+        }
+        if (split.matched) {
+          said = split.command;
+          awakeRef.current = 0;
+          setAwakeUntil(0);
+        } else {
+          // Real command inside the 8s active window — consume window afterward.
+          awakeRef.current = 0;
+          setAwakeUntil(0);
+        }
       }
       await respond(said, true);
     },
-    [interrupt, orbBeat, respond, resume],
+    [interrupt, orbBeat, playBrowser, go, respond, resume],
   );
   heardRef.current = (said) => void handleHeard(said);
   bargeRef.current = () => {

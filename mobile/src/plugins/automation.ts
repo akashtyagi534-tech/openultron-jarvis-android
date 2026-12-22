@@ -49,7 +49,8 @@ export type DeviceStats = {
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
 export interface UltronAutomationPlugin {
   status(): Promise<AutomationStatus>;
-  openSettings(options: { what: 'accessibility' | 'notifications' | 'app' | 'overlay' | 'install' }): Promise<void>;
+  openSettings(options: { what: 'accessibility' | 'notifications' | 'app' | 'overlay' | 'install' | 'battery' }): Promise<void>;
+  batteryOptStatus(): Promise<{ ignoring: boolean }>;
   notifications(options?: { limit?: number; pkg?: string }): Promise<{ notifications: NotificationRow[] }>;
   clearNotifications(): Promise<void>;
   /** Real battery percentage and RAM usage for the HUD status bar. */

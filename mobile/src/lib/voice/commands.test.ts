@@ -233,4 +233,17 @@ describe('upgraded phone intents', () => {
       topic: 'AI tech',
     });
   });
+
+  it('handles Devanagari wake fillers, WhatsApp search-then-send, and stray words', () => {
+    expect(hasWakeWord('हे जार्विस YouTube kholo')).toBe(true);
+    expect(hasWakeWord('हेलो जार्विस')).toBe(true);
+    expect(stripWake('हे जार्विस PhonePe kholo')).toBe('PhonePe kholo');
+    expect(parseCommand('WhatsApp pe Ayush search karke hi bhejo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Ayush',
+      message: 'hi',
+      send: true,
+    });
+    expect(parseCommand('WhatsApp bhejo').kind).toBe('chat');
+  });
 });

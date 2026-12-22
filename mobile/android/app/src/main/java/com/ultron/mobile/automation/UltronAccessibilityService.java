@@ -298,11 +298,50 @@ public class UltronAccessibilityService extends AccessibilityService {
         return performGlobalAction(action);
     }
 
-    /** Click the chat's send button, by view id then by label. */
+    /**
+     * Clear any existing text in the focused/first editable field, paste/set the
+     * new text cleanly, and clear the clipboard shortly afterwards.
+     */
+    public boolean clearAndTypeText(String text) {
+        AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
+        if (edit == null) return false;
+        Bundle clearArgs = new Bundle();
+        clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+        edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);
+        edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Bundle setArgs = new Bundle();
+        setArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) return true;
+        return pasteAndClear(text);
+    }
+
+    /** Tap a matching non-editable label (so WhatsApp taps the chat row, not the search box). */
+    public boolean tapNonEditableText(String text) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || text == null || text.trim().isEmpty()) return false;
+        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(text);
+        if (matches != null) {
+            for (AccessibilityNodeInfo n : matches) {
+                if (n == null || n.isEditable()) continue;
+                if (clickSelfOrParent(n)) return true;
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0) return tap(r.centerX(), r.centerY());
+            }
+        }
+        return tapDescription(text);
+    }
+
+    /** Click the chat's send button by view id, contentDescription, label, then id suffix. */
     public boolean clickSendButton() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
-        for (String id : new String[]{"com.whatsapp:id/send", "com.whatsapp.w4b:id/send"}) {
+        for (String id : new String[]{
+                "com.whatsapp:id/send",
+                "com.whatsapp.w4b:id/send",
+                "com.whatsapp:id/send_container",
+                "com.whatsapp.w4b:id/send_container"
+        }) {
             List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
             if (nodes != null) {
                 for (AccessibilityNodeInfo n : nodes) {
@@ -310,10 +349,13 @@ public class UltronAccessibilityService extends AccessibilityService {
                 }
             }
         }
+        for (String desc : new String[]{"Send", "भेजें", "Send message", "Bhejo"}) {
+            if (tapDescription(desc)) return true;
+        }
         for (String label : new String[]{"Send", "भेजें", "Bhejo"}) {
             if (tapText(label)) return true;
         }
-        return clickByIdSuffix(root, "send", 0);
+        return clickByIdSuffix(root, "send", 0) || clickByIdSuffix(root, "send_btn", 0);
     }
 
     /** Click Instagram's DM Send button by view id, label, or content description. */

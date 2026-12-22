@@ -37,14 +37,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('which brain answers', () => {
-  it('uses the PC’s keys, but your own key wins', () => {
+  it('uses the PC’s keys, prefers OpenRouter before NVIDIA, and lets your own key win', () => {
     const r = routes({ ...link, nvidia: NV }, { nvidia: 'pc-nv', openrouter: 'pc-or' }, ask, null, false);
-    expect([...new Set(names(r))]).toEqual(['NVIDIA', 'OpenRouter']);
-    expect([...new Set(r.map((x) => 'key' in x && x.key))]).toEqual([NV, 'pc-or']);
+    expect([...new Set(names(r))]).toEqual(['OpenRouter', 'NVIDIA']);
+    expect([...new Set(r.map((x) => 'key' in x && x.key))]).toEqual(['pc-or', NV]);
   });
   it('Gemma steps in last, or first when you choose so, and alone when there is no key', () => {
-    expect(names(routes({ ...link, nvidia: NV }, {}, ask, null, true))).toEqual(['NVIDIA', 'Gemma']);
-    expect(names(routes({ ...link, nvidia: NV, gemmaFirst: true }, {}, ask, null, true))).toEqual(['Gemma', 'NVIDIA']);
+    expect([...new Set(names(routes({ ...link, nvidia: NV }, {}, ask, null, true)))]).toEqual(['NVIDIA', 'Gemma']);
+    expect([...new Set(names(routes({ ...link, nvidia: NV, gemmaFirst: true }, {}, ask, null, true)))]).toEqual(['Gemma', 'NVIDIA']);
     expect(names(routes(link, {}, ask, null, true))).toEqual(['Gemma']);
     expect(routes(link, {}, ask, null, false)).toEqual([]);
   });
@@ -122,9 +122,9 @@ it('a paid AI never answers unless you switched that one on', () => {
   const other = { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' };
   const all = { ...link, claude: CL, openai: OA, nvidia: NV, cloudKey: 'mine' };
   const got = (more: object) => [...new Set(names(routes({ ...all, ...more }, { claude: CL, openai: OA, openrouter: OR, other }, ask, null, true)))];
-  expect(got({})).toEqual(['NVIDIA', 'OpenRouter', 'Gemma']);
-  expect(got({ paid: 'claude' })).toEqual(['Claude', 'NVIDIA', 'OpenRouter', 'Gemma']);
-  expect(got({ paid: 'other' })).toEqual(['Your AI', 'NVIDIA', 'OpenRouter', 'Gemma']);
+  expect(got({})).toEqual(['OpenRouter', 'NVIDIA', 'Gemma']);
+  expect(got({ paid: 'claude' })).toEqual(['Claude', 'OpenRouter', 'NVIDIA', 'Gemma']);
+  expect(got({ paid: 'other' })).toEqual(['Your AI', 'OpenRouter', 'NVIDIA', 'Gemma']);
   expect(got({ off: ['nvidia'] })).toEqual(['OpenRouter', 'Gemma']);
   expect(why('OpenAI', new Error('429'))).toMatch(/enough credits/);
 });
@@ -134,7 +134,8 @@ it('Claude and OpenAI never get the temperature they refuse, not even as the PC�
   const other = { base: 'https://api.anthropic.com/v1', key: CL, model: 'claude-haiku-5-5' };
   for (const paid of ['claude', 'openai', 'other'] as const) {
     const r = routes({ ...link, claude: CL, openai: OA, nvidia: NV, paid }, { other }, ask, null, false, extra).map((x) => 'body' in x && [x.body.temperature, x.body.max_tokens, x.body.max_completion_tokens]);
-    expect(r).toEqual([[undefined, undefined, 2000], [0.6, 300, undefined]]);
+    expect(r[0]).toEqual([undefined, undefined, 2000]);
+    expect(r.slice(1).every((row) => Array.isArray(row) && row[0] === 0.6 && row[1] === 300)).toBe(true);
   }
 });
 

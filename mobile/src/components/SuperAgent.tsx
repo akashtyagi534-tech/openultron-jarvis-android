@@ -137,6 +137,7 @@ export function OnboardingChecklist() {
   useLang();
   const [status, setStatus] = useState<AutomationStatus | null>(null);
   const [orb, setOrb] = useState<{ permission: boolean; running: boolean } | null>(null);
+  const [batteryOk, setBatteryOk] = useState<boolean>(false);
   const [poolCount, setPoolCount] = useState<number | null>(null);
   const [mic, setMic] = useState<MicState>('unknown');
   const [err, setErr] = useState('');
@@ -144,13 +145,15 @@ export function OnboardingChecklist() {
 
   const refresh = useCallback(async () => {
     setErr('');
-    const [st, ob, pool] = await Promise.all([
+    const [st, ob, bat, pool] = await Promise.all([
       automationStatus().catch(() => null),
       UltronAutomation.orbStatus().catch(() => null),
+      UltronAutomation.batteryOptStatus().catch(() => null),
       loadPool().catch(() => [] as PoolKey[]),
     ]);
     setStatus(st);
     setOrb(ob);
+    setBatteryOk(!!bat?.ignoring);
     setPoolCount(pool.length);
     try {
       const p = await SpeechRecognition.checkPermissions();
@@ -231,6 +234,14 @@ export function OnboardingChecklist() {
       hint: bi('Hands-free listening and voice commands', 'Hands-free sunna aur voice commands'),
       label: mic === 'granted' ? bi('Allowed', 'Allowed') : bi('Allow', 'Allow karo'),
       onPress: () => void askMic(),
+    },
+    {
+      id: 'battery',
+      done: batteryOk,
+      title: bi('Unrestricted background (Battery)', 'Background me zinda rakho (Battery)'),
+      hint: bi('Allow Ignore Battery Optimizations so Android keeps Wake-Word & Orb alive after Home.', 'Battery optimization off karo taaki Home dabane par bhi Jarvis & Orb band na hon.'),
+      label: batteryOk ? bi('Allowed', 'Allowed') : bi('Allow', 'Allow karo'),
+      onPress: () => void UltronAutomation.openSettings({ what: 'battery' }).catch((e) => setErr(msg(e))),
     },
   ];
 

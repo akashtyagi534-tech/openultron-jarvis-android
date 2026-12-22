@@ -14,6 +14,7 @@ import type { PluginListenerHandle } from '@capacitor/core';
 import { UltronAutomation } from '../../plugins/automation';
 import { runIntent, type PendingAction } from '../agent/executor';
 import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
+import { loadExtendedPrefs } from '../jarvis-prefs';
 import { stripVendorSelfIntro } from '../identity';
 import { speakAsAgent } from '../elevenlabs';
 import { getTheme, type ThemeId } from '../themes';
@@ -211,6 +212,15 @@ export class VoiceLoop {
   private async process(raw: string): Promise<void> {
     const text = raw.trim();
     if (!text) return;
+    // Bare wake word from native JarvisVoiceService: instant ack + 8s active window.
+    if (text === '__WAKE__') {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      const ack = `Haan bolo, ${owner}`;
+      this.overlay(ack);
+      this.set({ state: 'listening', reply: ack });
+      await this.say(ack, 'jarvis');
+      return;
+    }
     this.turn('you', text);
     this.overlay(`You: ${text}`);
     this.set({ state: 'thinking', heard: text, reply: '' });

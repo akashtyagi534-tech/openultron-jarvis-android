@@ -143,6 +143,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'whatsapp': {
       if (!intent.to && !intent.message) return { text: 'Kisko message bhejna hai aur kya likhna hai?', agent: 'spider' };
+      if (!intent.message) return { text: `${intent.to || 'Contact'} ko kya message bhejna hai?`, agent: 'spider' };
       deps.onStatus?.('WhatsApp khol raha hoon…');
       try {
         await UltronAutomation.whatsappCompose({ to: intent.to, message: intent.message });

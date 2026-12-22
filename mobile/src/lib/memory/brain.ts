@@ -276,9 +276,37 @@ export async function memoryContext(query: string, maxChars = 1400): Promise<str
   return out.trim();
 }
 
-/** Store one chat exchange as a compact conversation memory. */
+/**
+ * Silently extract durable user facts, preferences, habits, or style
+ * corrections from a turn so the local Brain adapts over time without clutter.
+ */
+export function extractAdaptiveInsight(user: string): { kind: MemoryKind; title: string } | null {
+  const clean = user.replace(/\s+/g, ' ').trim();
+  if (clean.length < 6 || clean.length > 220 || looksLikeSecret(clean)) return null;
+  if (/\b(prefer|pasand|dislike|favorite|favourite|always\s+reply|hamesha|short\s+jawab|chhota\s+jawab|hindi\s+me\s+bolo|english\s+me\s+bolo)\b/i.test(clean)) {
+    return { kind: 'preference', title: clean.slice(0, 90) };
+  }
+  if (/\b(my\s+name\s+is|mera\s+naam|i\s+live\s+in|main\s+.*rehta|my\s+business|meri\s+company|mera\s+number|call\s+me)\b/i.test(clean)) {
+    return { kind: 'rule', title: clean.slice(0, 90) };
+  }
+  if (/\b(remind|reminder|kal\s+karna|meeting|deadline|task)\b/i.test(clean)) {
+    return { kind: 'task', title: clean.slice(0, 90) };
+  }
+  return null;
+}
+
+/** Store one chat exchange as a compact conversation memory plus any adaptive fact. */
 export async function rememberTurn(user: string, reply: string): Promise<void> {
   try {
+    const insight = extractAdaptiveInsight(user);
+    if (insight) {
+      await remember({
+        kind: insight.kind,
+        title: insight.title,
+        body: user.replace(/\s+/g, ' ').slice(0, 400),
+        tags: ['adaptive'],
+      });
+    }
     await remember({
       kind: 'conversation',
       title: user.replace(/\s+/g, ' ').slice(0, 90),

@@ -116,6 +116,7 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Broad package visibility is needed to open any installed app by name,
          as requested; the helper only ever launches the apps the user names. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />

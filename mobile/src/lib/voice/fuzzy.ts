@@ -17,7 +17,7 @@ const JARVIS_VARIANTS = [
 ];
 const ULTRON_VARIANTS = ['ultron', 'ultrons', 'ultran', 'altron', 'altol', 'alltron', 'ऑल्ट्रॉन'];
 
-const FILLERS = new Set(['hey', 'ok', 'okay', 'arre', 'sun', 'suno', 'hi', 'hello', 'oye']);
+const FILLERS = new Set(['hey', 'ok', 'okay', 'arre', 'sun', 'suno', 'hi', 'hello', 'oye', 'हे', 'हेलो', 'हाय', 'नमस्ते', 'सुनो']);
 
 /** Lowercase, collapse whitespace, drop most punctuation (keeps Devanagari). */
 export function normalizePhrase(s: string): string {
@@ -112,6 +112,12 @@ export function splitWake(raw: string, assistantName = DEFAULT_ASSISTANT_NAME): 
     const token = first[0];
     const lower = token.toLowerCase();
     if (lower === 'जार्विस' || lower === 'ऑल्ट्रॉन' || /[\u0900-\u097f]/.test(lower)) {
+      if (FILLERS.has(lower) && offset === 0) {
+        offset = first.index + token.length;
+        remaining = text.slice(offset);
+        if (!remaining.trim()) return { matched: false, command: text };
+        continue;
+      }
       if (matchesWakeToken(token, assistantName)) {
         return { matched: true, command: text.slice(first.index + token.length).replace(/^[\s,.:!\-—]+/, '').trim() };
       }

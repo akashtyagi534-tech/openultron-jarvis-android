@@ -147,6 +147,47 @@ async function callProvider(entry: PoolKey, prompt: string, opts: { system?: str
   return text;
 }
 
+const CLOUD_FIRST_PRIORITY: Record<Provider, number> = {
+  gemini: 0,
+  openrouter: 1,
+  nvidia: 2,
+  groq: 3,
+  deepseek: 4,
+};
+
+/** Ordered candidate list preferring Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek. */
+export function cloudFirstOrder(pool: PoolKey[], failed: Set<string> = new Set()): PoolKey[] {
+  return pool
+    .filter((k) => !failed.has(k.id))
+    .sort((a, b) => CLOUD_FIRST_PRIORITY[a.provider] - CLOUD_FIRST_PRIORITY[b.provider]);
+}
+
+/**
+ * Cloud-First router: always tries Gemini -> OpenRouter first for best answer
+ * quality, failing over automatically to NVIDIA NIM / Groq / DeepSeek if needed.
+ */
+export async function askRoutedCloudFirst(
+  prompt: string,
+  opts: { system?: string; image?: string | null; model?: string } = {},
+): Promise<{ text: string; via: string }> {
+  const pool = await loadPool();
+  if (!pool.length) {
+    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq keys add karo.');
+  }
+  const failed = new Set<string>();
+  const errors: string[] = [];
+  for (const entry of cloudFirstOrder(pool, failed)) {
+    try {
+      const text = await callProvider(entry, prompt, opts);
+      return { text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
+    } catch (e) {
+      failed.add(entry.id);
+      errors.push(`${PROVIDERS[entry.provider].name}: ${msg(e)}`);
+    }
+  }
+  throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
+}
+
 /**
  * Ask the pool. Every key is tried once; the first good answer wins.
  * Throws only when every key failed, with each provider's reason.

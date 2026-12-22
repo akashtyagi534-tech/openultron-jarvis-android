@@ -176,13 +176,15 @@ describe('memoryContext', () => {
 });
 
 describe('rememberTurn', () => {
-  it('stores a compact conversation memory and recalls it later', async () => {
+  it('stores a compact conversation memory plus adaptive durable insight and recalls it later', async () => {
     await rememberTurn('Mera naam Akash hai', 'Namaste Akash! Main aapki madad kar sakta hoon.');
     const rows = await recall('Akash');
-    expect(rows).toHaveLength(1);
-    expect(rows[0].kind).toBe('conversation');
-    expect(rows[0].title).toBe('Mera naam Akash hai');
-    expect(rows[0].body).toContain('Namaste Akash');
+    const kinds = rows.map((r) => r.kind);
+    expect(kinds).toContain('conversation');
+    expect(kinds).toContain('rule');
+    const conv = rows.find((r) => r.kind === 'conversation')!;
+    expect(conv.title).toBe('Mera naam Akash hai');
+    expect(conv.body).toContain('Namaste Akash');
   });
 
   it('never throws when memory refuses the entry', async () => {

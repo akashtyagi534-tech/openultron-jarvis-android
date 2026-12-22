@@ -18,6 +18,7 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.AlarmClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -111,6 +112,13 @@ public class UltronAutomationPlugin extends Plugin {
         } else if ("install".equals(what)) {
             i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     android.net.Uri.parse("package:" + getContext().getPackageName()));
+        } else if ("battery".equals(what)) {
+            try {
+                i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:" + getContext().getPackageName()));
+            } catch (Exception ignored) {
+                i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            }
         } else {
             i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     .setData(android.net.Uri.parse("package:" + getContext().getPackageName()));
@@ -320,6 +328,19 @@ public class UltronAutomationPlugin extends Plugin {
         } catch (Exception e) {
             ret.put("memoryPct", JSONObject.NULL);
         }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void batteryOptStatus(PluginCall call) {
+        boolean ignoring = false;
+        try {
+            PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null) ignoring = pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("ignoring", ignoring);
         call.resolve(ret);
     }
 
@@ -696,13 +717,21 @@ public class UltronAutomationPlugin extends Plugin {
         });
     }
 
+    private static boolean isStrayWord(String s) {
+        String low = s == null ? "" : s.trim().toLowerCase();
+        return low.isEmpty() || low.equals("bhejo") || low.equals("send") || low.equals("open")
+                || low.equals("search") || low.equals("karo") || low.equals("kholo")
+                || low.equals("message") || low.equals("msg");
+    }
+
     private boolean openChatByName(UltronAccessibilityService svc, String name) throws InterruptedException {
         if (name.isEmpty()) return true; // already in a chat
-        if (svc.tapText("Search") || svc.tapText("खोजें")) sleep(700);
-        if (!svc.pasteAndClear(name) && !svc.typeText(name)) return false;
-        sleep(1100);
-        // Prefer an exact chat row match; fall back to the first matching label.
-        return svc.tapText(name);
+        if (isStrayWord(name)) throw new Exception("Sahi contact naam batao (e.g. Ayush).");
+        if (svc.tapText("Search") || svc.tapText("खोजें") || svc.tapDescription("search")) sleep(700);
+        if (!svc.clearAndTypeText(name) && !svc.pasteAndClear(name) && !svc.typeText(name)) return false;
+        sleep(1300);
+        // Tap the non-editable chat row matching the contact name, NOT the search input.
+        return svc.tapNonEditableText(name);
     }
 
     // ---------------------------------------------------------- Instagram

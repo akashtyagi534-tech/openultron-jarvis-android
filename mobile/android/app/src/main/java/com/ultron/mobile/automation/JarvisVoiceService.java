@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -15,10 +16,12 @@ import android.hardware.SensorManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -188,6 +191,28 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private long lastDispatchedAt;
     private int restartAttempts;
     private long followUpUntil;
+    private PowerManager.WakeLock cmdWakeLock;
+
+    private void acquireCmdWakeLock() {
+        try {
+            if (cmdWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    cmdWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:cmd-wake");
+                    cmdWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (cmdWakeLock != null) cmdWakeLock.acquire(15_000L);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseCmdWakeLock() {
+        try {
+            if (cmdWakeLock != null && cmdWakeLock.isHeld()) cmdWakeLock.release();
+        } catch (Exception ignored) {
+        }
+    }
 
     // QUIET mode energy gate
     private volatile boolean gateActive;
@@ -218,7 +243,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Jarvis voice", NotificationManager.IMPORTANCE_LOW);
             ch.setDescription("Shown while the hands-free listener is on.");
             nm.createNotificationChannel(ch);
-            startForeground(NOTIFICATION_ID, buildNotification());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification());
+            }
         }
     }
 
@@ -680,28 +709,39 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (text.isEmpty()) return;
         lastHeard = text;
         long now = System.currentTimeMillis();
-        boolean inShakeFollow = (MODE_SHAKE.equals(listenMode) || shakeEnabled) && now <= followUpUntil;
+        boolean inActiveWindow = now <= followUpUntil;
         String command = text;
-        boolean requireWake = wakeWord && !inShakeFollow;
+        boolean requireWake = wakeWord && !inActiveWindow;
         int wakeEnd = wakeEndIndex(text, assistantName);
         if (requireWake) {
-            if (wakeEnd < 0) return; // no wake word yet: ignore background speech
+            // Silently ignore all non-wake speech (no spam, no reply, no AI call).
+            if (wakeEnd < 0) return;
             command = stripLeadingPunctuation(text.substring(wakeEnd));
-            if (command.isEmpty()) return;
-        } else if (inShakeFollow) {
-            // Follow-up inside the shake window needs no wake word, but strip one
-            // politely if the user still said it.
+            followUpUntil = now + SHAKE_FOLLOW_UP_MS;
+            if (command.isEmpty()) {
+                // Bare wake word ("Hey Jarvis" / "Hello Jarvis" / "हे जार्विस")
+                // triggers a short "Haan bolo, Boss" ack + 8s active window.
+                acquireCmdWakeLock();
+                Consumer c = hook;
+                if (c != null) c.onCommand("__WAKE__");
+                handler.postDelayed(this::releaseCmdWakeLock, 3500L);
+                return;
+            }
+        } else if (inActiveWindow) {
             if (wakeEnd >= 0) {
                 String rest = stripLeadingPunctuation(text.substring(wakeEnd));
                 if (!rest.isEmpty()) command = rest;
             }
-            followUpUntil = now + SHAKE_FOLLOW_UP_MS;
+            // Close the active window once a real command is dispatched.
+            followUpUntil = 0;
         }
         if (command.equals(lastDispatched) && now - lastDispatchedAt < 4000) return; // echo guard
         lastDispatched = command;
         lastDispatchedAt = now;
+        acquireCmdWakeLock();
         Consumer c = hook;
         if (c != null) c.onCommand(command);
+        handler.postDelayed(this::releaseCmdWakeLock, 12_000L);
     }
 
     // ------------------------------------------------------- RecognitionListener
@@ -778,6 +818,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         stopQuietGate();
         releaseRecognizer();
         unregisterSensor();
+        releaseCmdWakeLock();
         super.onDestroy();
     }
 
