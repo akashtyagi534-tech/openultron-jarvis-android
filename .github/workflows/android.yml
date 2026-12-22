@@ -33,7 +33,9 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      # ubuntu-latest ships the Android SDK; the Gradle Android plugin
+      # installs any missing platform/build-tools it needs (licenses are
+      # already accepted on the runner).
 
       - name: Install dependencies
         run: npm ci
