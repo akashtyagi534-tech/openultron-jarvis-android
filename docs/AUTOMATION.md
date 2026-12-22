@@ -137,7 +137,7 @@ The workflow helpers are pure, unit-tested TypeScript (`lib/workflows/{ecommerce
 
 ### 7.6 Floating orb, navigation and onboarding
 
-- `FloatingOrbService` draws a small hand-drawn orb over other apps. Drag moves it; a long-press removes it; a tap brings `MainActivity` forward with `orbVoice=true`.
+- `FloatingOrbService` draws a small hand-drawn orb over other apps plus a full-screen **pass-through** transcript HUD (`FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`), so taps still go to YouTube / Browser / WhatsApp underneath. Only the orb is tappable: drag moves it; a long-press removes it; a tap brings `MainActivity` forward with `orbVoice=true`.
 - Warm resumes dispatch `ultron:orb-voice` from `MainActivity.onNewIntent`; cold starts are picked up through `UltronAutomation.consumeOrbVoice()`, which clears the flag so one tap can never trigger two listens.
 - `lib/jarvis-nav.ts` exposes `openJarvis(tab)` / `onOpenJarvis` / `onOrbVoice`; the dashboard opens as the `jarvis` sheet tab in `PhoneHud`.
 - `OnboardingChecklist` (rendered at the top of the Settings drawer and in Settings & Permissions) walks through notification access, accessibility, microphone, overlay, battery optimisation and the optional GitHub/search keys, with a live status per row.
@@ -154,7 +154,8 @@ The workflow helpers are pure, unit-tested TypeScript (`lib/workflows/{ecommerce
 
 ## Honest status
 
-- The web layer is unit-tested (`npm test`, 322 tests across 47 files) and type-checked. New super-agent tests cover the command parser, router rotation/failover, memory scoring/secret refusal, research/draft PR payloads, e-commerce listings/QC, XLSX output, invoices and Jarvis settings.
+- The web layer is unit-tested (`npm test`, 361 tests across 53 files) and type-checked. Tests cover the command parser (including notifications, WhatsApp compose, fuzzy apps, voice themes, maths, time and file tools), fuzzy wake matching, eight HUD themes, offline maths/time/file helpers, the executor's honest tool-failure paths, router rotation/failover, memory scoring/secret refusal, research/draft PR payloads, workflow outputs and Jarvis settings.
+- Hands-free modes: `ON` (continuous wake word), `QUIET` (AudioRecord RMS energy gate) and `SHAKE` (accelerometer double-shake with an 8-second follow-up window). The recognizer runs on the Android main looper with backoff on `ERROR_NO_MATCH` / `ERROR_SPEECH_TIMEOUT` and no repeated "Didn't understand" errors. Assistant name and HUD theme are configurable in the Jarvis → Voice Orb tab (8 themes, each with `HEAR VOICE` and `ACTIVATE`); WhatsApp paste uses the clipboard and clears it shortly afterwards.
 - The Android modules compile in CI and produce an APK, but their on-device behaviour (notification stream, accessibility tree of each app, MediaProjection on a real phone, typing into third-party apps, always-on speech recognition, floating orb, SQLite plugin persistence, orb tap events) has **not** been verified on a real device in this environment. The UI shows errors instead of pretending when a module is off or an action fails.
 - Android background microphone limits, battery optimisation and each vendor's speech recognizer can pause or degrade the hands-free loop; the service notification makes it obvious when it is running.
 - API connectors and the GitHub token need your own credentials; nothing is bundled.

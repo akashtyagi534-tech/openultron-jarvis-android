@@ -49,7 +49,7 @@ Staged, smallest useful slice first. Status is what this repository actually con
 - Upstream unit suite + new updater/capability tests.
 - Type-check and web build.
 - CI compiles the Android project and uploads the APK.
-- **Status: done.** `npm test` (322 tests), `npm run build`, APK artifact from the workflow.
+- **Status: done.** `npm test` (361 tests), `npm run build`, APK artifact from the workflow.
 
 ## Stage 9 - Automation & integration layer
 - Notification reader, accessibility controller, MediaProjection + ML Kit OCR + vision,
@@ -64,7 +64,7 @@ Staged, smallest useful slice first. Status is what this repository actually con
 - Multi-AI key failover pool (Gemini/Groq/DeepSeek/OpenRouter) + Gemini/ChatGPT/YouTube macros + headless web search.
 - Voice-triggered Autonomous R&D → Hindi Upgrade Report → draft PR / draft release only after confirm.
 - Unified workflow modules: E-Commerce Auto-Lister Hub (`FLIPKART_BULK_READY.xlsx`), Shree Balaji Security Services Ops, CinePop AI Studio, Truth Lens Pro, JhatpatCompare, Clone X Pro.
-- **Status: done in code; web logic unit-tested (`npm test`, 322 tests), Java compiled in CI; on-device interactions (speech service, overlay orb, SQLite persistence, accessibility typing) still need a real phone to validate.** `docs/AUTOMATION.md` §7.
+- **Status: done in code; web logic unit-tested (`npm test`, 361 tests), Java compiled in CI; on-device interactions (speech service, overlay orb, SQLite persistence, accessibility typing) still need a real phone to validate.** `docs/AUTOMATION.md` §7.
 
 ## Stage 10 - Next work (not claimed as done)
 1. Translate the whole HUD and add a per-screen language audit.

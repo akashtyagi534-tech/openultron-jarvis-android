@@ -6,6 +6,16 @@
  * spoken confirmation).
  */
 import type { TargetApp } from '../../plugins/automation';
+import { matchThemeSpeech, type ThemeId } from '../themes';
+import { parseMathRequest } from '../offline/math';
+import {
+  APP_AUTO_OPEN_SCORE,
+  APP_META,
+  APP_SUGGEST_SCORE,
+  fuzzyAppMatch,
+  splitWake,
+  DEFAULT_ASSISTANT_NAME,
+} from './fuzzy';
 
 export type Intent =
   | { kind: 'note'; body: string }
@@ -13,69 +23,130 @@ export type Intent =
   | { kind: 'recall'; query: string }
   | { kind: 'whatsapp'; to: string; message: string; send: boolean }
   | { kind: 'readWhatsApp' }
+  | { kind: 'readNotifications'; app?: TargetApp }
   | { kind: 'openApp'; app: TargetApp }
+  | { kind: 'openUnknown'; heard: string; suggestion?: TargetApp; label?: string }
   | { kind: 'askApp'; app: 'gemini' | 'chatgpt'; prompt: string }
   | { kind: 'youtube'; query: string }
   | { kind: 'screen'; ask: string }
   | { kind: 'upgrade'; topic: string }
   | { kind: 'search'; query: string }
+  | { kind: 'theme'; theme: ThemeId }
+  | { kind: 'setName'; name: string }
+  | { kind: 'math'; raw: string; expr: string; value: number }
+  | { kind: 'time'; what: 'time' | 'date' | 'both' }
+  | { kind: 'file'; action: 'list' | 'open' | 'details' | 'compress' | 'delete' | 'undo'; name?: string }
   | { kind: 'chat'; text: string };
 
-const WAKE = /^(?:(?:hey|ok|okay|arre|sun|suno)\s+)?(?:jarvis|जार्विस|jarvish)[\s,.:!-]*/i;
+export type ParseOptions = { assistantName?: string };
 
-export const stripWake = (raw: string): string => raw.replace(WAKE, '').trim();
+export const stripWake = (raw: string, assistantName = DEFAULT_ASSISTANT_NAME): string => {
+  const split = splitWake(raw, assistantName);
+  return split.matched ? split.command : raw.trim();
+};
 
-export const hasWakeWord = (raw: string): boolean => WAKE.test(raw.trim());
+export const hasWakeWord = (raw: string, assistantName = DEFAULT_ASSISTANT_NAME): boolean =>
+  splitWake(raw.trim(), assistantName).matched;
 
 const APPS: Array<[RegExp, TargetApp]> = [
   [/whats\s?app|व्हाट्स/, 'whatsapp'],
   [/you\s?tube|यूट्यूब/, 'youtube'],
   [/gemini|जेमिनी/, 'gemini'],
-  [/chat\s?gpt|चैटजीपीटी/, 'chatgpt'],
+  [/chat\s?gpt|चैटजीपीटी|\bgpt\b/, 'chatgpt'],
   [/anti\s?gem|एंटीजेम/, 'antigem'],
   [/insta(gram)?|इंस्टा/, 'instagram'],
-  [/gmail|mail|मेल/, 'gmail'],
+  [/gmail|\bmail\b|मेल/, 'gmail'],
 ];
 
+const APP_LABELS: Record<TargetApp, string> = {
+  whatsapp: 'WhatsApp',
+  youtube: 'YouTube',
+  gemini: 'Gemini',
+  chatgpt: 'ChatGPT',
+  antigem: 'AntiGem',
+  instagram: 'Instagram',
+  gmail: 'Gmail',
+};
+
+const appFromText = (low: string): TargetApp | null => {
+  for (const [re, app] of APPS) if (re.test(low)) return app;
+  return null;
+};
+
+const cleanText = (s: string): string => s.replace(/\s+/g, ' ').replace(/^[\s:,\-–—]+|[\s:,\-–—]+$/g, '').trim();
+
 /** Lowercase only for matching; the intent keeps the original text. */
-export function parseCommand(raw: string): Intent {
-  const clean = stripWake(raw);
+export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
+  const assistantName = opts.assistantName || DEFAULT_ASSISTANT_NAME;
+  const clean = stripWake(raw, assistantName);
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
 
+  const waWord = /whats\s?app|व्हाट्स/.test(low);
+  const waSendWord = /\b(bhej\w*|send\w*|likh\w*|type\w*)\b/i.test(low);
+
   // 1. Read WhatsApp notifications aloud.
   if (
-    /whats\s?app|व्हाट्स/.test(low) &&
-    !/\b(bhej|send|likh|type)\w*/.test(low) &&
-    /(naye?|new|incoming|aaye)\s*(message|msg|sandesh)|(message|msg|sandesh)s?\s*(padho|sunao|read)/.test(low)
+    waWord &&
+    !waSendWord &&
+    /(naye?|new|incoming|aaye|aaya)\s*(message|msg|sandesh)|(message|msg|sandesh)s?\s*(padho|sunao|read)/.test(low)
   ) {
     return { kind: 'readWhatsApp' };
   }
 
+  // 1b. Read any notifications aloud ("mera notification padho", "notifications sunao").
+  if (
+    !waSendWord &&
+    (/\bnotifications?\b|नोटिफिकेशन|सूचनाएं|सूचना/.test(low)) &&
+    /(padho|padh do|sunao|batao|dikhao|check|read|aaya|aaye|aai|kya|kaun|hain|hai)/.test(low) &&
+    !/\b(band|off|clear|delete|hatao|hata do)\b/.test(low)
+  ) {
+    const app = appFromText(low) ?? undefined;
+    return { kind: 'readNotifications', ...(app ? { app } : {}) };
+  }
+
   // 2. WhatsApp compose / send.
-  if (/whats\s?app|व्हाट्स/.test(low)) {
-    const wa = clean.replace(/whats\s?app(?:\s+(?:par|pe|se|pr))?/gi, ' ');
-    const toMatch = wa.match(/(.+?)\s+ko\b/i) ?? wa.match(/\bko\s+(.+)/i);
-    const to = (toMatch?.[1] ?? '')
-      .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho)\b/gi, '')
-      .replace(/[:\-]+/g, ' ')
-      .trim();
-    const msgMatch =
-      wa.match(/(?:message|msg|sandesh|text)?\s*(?:bhejo|bhej do|send karo|likho|kaho)\s*(?:ki|:|-)?\s*(.+)$/i) ??
-      wa.match(/(?:ki|:)\s*(.+)$/i);
-    let message = (msgMatch?.[1] ?? '').trim();
-    if (!message) {
-      message = wa
-        .replace(toMatch?.[0] ?? '', '')
-        .replace(/\b(message|msg|sandesh|bhejo|bhej|do|dena|send|karo|likho|ki)\b/gi, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+  if (waWord) {
+    // Drop the leading wake-independent "WhatsApp" plus an optional preposition
+    // ("par", "pe", "se", "pr", "me", "on"). Only the first occurrence so a
+    // message that mentions WhatsApp keeps its text.
+    const wa = clean.replace(/^.*?whats\s?app(?:\s+(?:par|pe|se|pr|me|mein|on))?\s*/i, '').trim();
+
+    let to = '';
+    let message = '';
+
+    // Pattern A: "WhatsApp Amit: kal aaunga" / "WhatsApp par Amit ko: kal aaunga"
+    const colon = wa.match(/^(.+?)\s*[:：]\s*(.+)$/);
+    if (colon) {
+      to = cleanText(colon[1].replace(/\s+ko$/i, ''));
+      message = cleanText(colon[2].replace(/\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)$/i, ''));
+    } else {
+      // Pattern B: "WhatsApp par Amit ko message bhejo ki kal aaunga"
+      const toMatch = wa.match(/(.+?)\s+ko\b/i);
+      to = cleanText(
+        (toMatch?.[1] ?? '')
+          .replace(/\b(message|msg|sandesh|text|karo|bhejo|likho|kaho)\b/gi, ' ')
+          .replace(/[:\-]+/g, ' '),
+      );
+      const msgMatch =
+        wa.match(/(?:message|msg|sandesh|text)?\s*(?:bhejo|bhej do|send karo|likho|kaho)\s*(?:ki|:|-)?\s*(.+)$/i) ??
+        wa.match(/(?:ki|:)\s*(.+)$/i);
+      message = cleanText(msgMatch?.[1] ?? '');
+      if (!message) {
+        message = cleanText(
+          wa
+            .replace(toMatch?.[0] ?? '', '')
+            .replace(/\b(message|msg|sandesh|bhejo|bhej|do|dena|send|karo|likho|ki)\b/gi, ' '),
+        );
+      }
     }
     const send = /\b(bhej\w*|send\w*)\b/i.test(low) && !/mat bhej|na bhej|bhejna nahi/i.test(low);
+    // "WhatsApp Amit: ..." without an explicit verb is still a draft request; the
+    // executor always reads it back and asks before sending.
     return { kind: 'whatsapp', to, message, send };
   }
 
-  // 2b. App macros: ask Gemini / ChatGPT, or search YouTube (explicit app name wins).
+  // 2c. App macros: ask Gemini / ChatGPT, or search YouTube (explicit app name wins).
   const aiMacro = clean.match(
     /^(?:hey\s+|ok\s+|okay\s+)?(gemini|जेमिनी|chat\s?gpt|चैटजीपीटी)\s*(?:se|ko|me|par|से|को|में)?\s*(?:poochho|puchho|poocho|pucho|ask\s*(?:karo|kar\s*do)?|batao|bolo|bole|bol|likho|likh\s*do|type\s*karo|bhejo|bhej\s*do|bhejna)\s*[:\-]?\s*(.+)$/i,
   );
@@ -84,20 +155,95 @@ export function parseCommand(raw: string): Intent {
     return { kind: 'askApp', app, prompt: aiMacro[2].trim() };
   }
   if (
-    /(you\s?tube|यूट्यूब)/.test(low) &&
+    /(you\s?tube|यूट्यूब|yotube)/.test(low) &&
     /(search|dhundo|dhoondo|khojo|chalao|chala\s*do|play|sunao|bajao)/.test(low)
   ) {
-    const query = clean
-      .replace(/(you\s?tube|यूट्यूब)/i, ' ')
-      .replace(/\b(par|pe|me|on|search|karo|kar|do|dhundo|dhoondo|khojo|chalao|chala|play|sunao|bajao)\b/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const query = cleanText(
+      clean
+        .replace(/(you\s?tube|यूट्यूब|yotube)/i, ' ')
+        .replace(/\b(par|pe|me|mein|on|search|karo|kar|do|dhundo|dhoondo|khojo|chalao|chala|play|sunao|bajao)\b/gi, ' '),
+    );
     if (query) return { kind: 'youtube', query };
+  }
+
+  // 2d. HUD / voice mode by name ("Spider Mode", "activate Doom Mode"…).
+  // Also check the raw phrase so "Jarvis Mode" works even though "Jarvis" is
+  // normally stripped as the wake word.
+  const theme =
+    matchThemeSpeech(clean) ?? (clean !== raw.trim() ? matchThemeSpeech(raw.trim()) : null);
+  if (theme) return { kind: 'theme', theme: theme.id };
+
+  // 2e. Rename the assistant: "assistant name Friday", "tumhara naam Friday rakho".
+  const rename =
+    clean.match(
+      /^(?:please\s+)?(?:assistant|your|apna|tumhara|tumhra)\s+(?:naam|name)\s+(?:badal\s*(?:kar|ke)?\s*|badlo\s*|set\s*karo\s*|rakho\s*|rako\s*|is\s+|hai\s+|:\s*|-{1,2}\s*)?(.+)$/i,
+    ) ??
+    clean.match(/^(?:call yourself|you are called)\s+(.+)$/i);
+  if (rename) {
+    const name = cleanText(rename[1].replace(/\b(rakho|set karo|karo|badlo|please|hai|is|the)\b/gi, ' '));
+    if (name && !/\b(kya|kaun|what|who|kaise)\b/i.test(name) && name.length <= 24) {
+      return { kind: 'setName', name };
+    }
+  }
+
+  // 2f. Offline maths and clock/date answers (no network, no AI key needed).
+  const math = parseMathRequest(clean);
+  if (math) return { kind: 'math', raw: clean, expr: math.expr, value: math.value };
+  const timeAsk = /(?:what(?:'s| is) (?:the )?time|time\s+kya|kitne\s+baje|samay\s+kya|waqt\s+kya|टाइम\s+क्या|कितने\s+बजे|समय\s+क्या|time\s+batao|samay\s+batao|waqt\s+batao|\bclock\b.*\b(?:batao|kya|time)\b)/;
+  const dateAsk = /(?:aaj\s+(?:ki\s+|ka\s+)?(?:date|tareekh|tarikh|din)|what(?:'s| is) (?:the |today'?s )?date|today'?s date|date\s+(?:batao|kya)|tareekh\s+(?:batao|kya)|aaj\s+kya\s+din|आज\s+(?:की\s+)?(?:तारीख|दिन)|तारीख\s+(?:बताओ|क्या))/;
+  const wantTime = timeAsk.test(low);
+  const wantDate = dateAsk.test(low);
+  if (wantTime || wantDate) {
+    return { kind: 'time', what: wantTime && wantDate ? 'both' : wantTime ? 'time' : 'date' };
+  }
+
+  // 5b. Offline file toolbox (list / open / details / compress / delete / undo).
+  if (/(?:meri\s+)?files?\s+(?:list|dikhao|dikha\s*do|batao)|(?:list|show)\s+(?:my\s+)?files|files?\s+ki\s+list|kitni\s+files?\s+hain/.test(low)) {
+    return { kind: 'file', action: 'list' };
+  }
+  if (/(?:undo\s*(?:delete|deletion)?|delete\s*undo|undelete|file\s+(?:wapas|restore)|(?:wapas|restore)\s+(?:lao|karo|kar\s*do)|trash\s+se\s+(?:wapas|nikalo))/.test(low) && /(undo|delete|undelete|wapas|restore|trash)/.test(low)) {
+    return { kind: 'file', action: 'undo' };
+  }
+  const fileCompress =
+    clean.match(/^(?:file\s+)?(.+?)\s+(?:file\s+)?(?:ko\s+)?(?:compress|zip|gzip)\s*(?:karo|kar\s*do|kar)?\s*$/i) ??
+    clean.match(/^(?:compress|zip|gzip)\s+(?:file\s+)?(.+?)\s*(?:ko)?\s*(?:karo|kar\s*do)?$/i);
+  if (fileCompress && /\b(compress|zip|gzip)\b/i.test(low) && /file|compress|zip|gzip/i.test(low) && !/(screen|photo|image|video)/i.test(low)) {
+    const name = cleanText(fileCompress[1].replace(/^file\s+/i, ''));
+    if (name) return { kind: 'file', action: 'compress', name };
+  }
+  const fileDelete =
+    clean.match(/^(?:file\s+)?(.+?)\s+(?:file\s+)?(?:ko\s+)?(?:delete|hatao|hata\s*do|mita\s*do|remove)\s*(?:karo|kar\s*do|kar)?\s*$/i) ??
+    clean.match(/^(?:delete|remove|hatao)\s+(?:file\s+)?(.+?)\s*(?:ko)?\s*(?:karo|kar\s*do)?$/i);
+  if (
+    fileDelete &&
+    /\b(delete|hatao|hata|mita|remove)\b/i.test(low) &&
+    (/\bfile\b/i.test(low) || /\S+\.(?:txt|md|json|csv|log|gz)\b/i.test(low))
+  ) {
+    const name = cleanText(fileDelete[1].replace(/^file\s+/i, ''));
+    if (name) return { kind: 'file', action: 'delete', name };
+  }
+  const fileDetails =
+    clean.match(/(?:file\s+)?(.+?)\s+(?:file\s+)?(?:ki\s+|ka\s+)?(?:details|info|size|jaankari)\b/i) ??
+    clean.match(/(?:details|info|size)\s+(?:of\s+|for\s+)?(?:file\s+)?(.+)$/i);
+  if (fileDetails && /\bfile\b|\bdetails\b|\binfo\b|\bsize\b|\bjaankari\b/i.test(low) && /details|info|size|jaankari/i.test(low)) {
+    const name = cleanText(fileDetails[1].replace(/^file\s+/i, '').replace(/\b(?:kya|hai|ka|ki)\b/gi, ' '));
+    if (name) return { kind: 'file', action: 'details', name };
+  }
+  const fileOpen =
+    clean.match(/^(?:file\s+)(.+?)\s+(?:ko\s+)?(?:kholo|khol\s*do|open\s*karo|open\s*kar\s*do|padho|read\s*karo)\s*$/i) ??
+    clean.match(/^open\s+file\s+(.+)$/i) ??
+    clean.match(/^(.+?\.(?:txt|md|json|csv|log|gz))\s+(?:ko\s+)?(?:kholo|khol\s*do|open\s*karo|open\s*kar\s*do|padho|read\s*karo)\s*$/i);
+  if (fileOpen) {
+    const name = cleanText(fileOpen[1]);
+    if (name) return { kind: 'file', action: 'open', name };
   }
 
   // 3. Recall before note: "mera note check karo" is not "write a note".
   if (/(?:mera|meri|mere|my)?\s*notes?\b/.test(low) && /(check|batao|dikhao|padho|kya|yaad)/.test(low)) {
-    const query = clean.replace(/\b(mera|meri|mere|my|note|notes|check|karo|batao|dikhao|padho|kya|yaad|hai)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const query = clean
+      .replace(/\b(mera|meri|mere|my|note|notes|check|karo|batao|dikhao|padho|kya|yaad|hai)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     return { kind: 'recall', query };
   }
   if (/maine kya note kiya|yaad hai kya|mujhe kya yaad/.test(low)) {
@@ -105,7 +251,7 @@ export function parseCommand(raw: string): Intent {
   }
 
   // 4. Write a note.
-  const note = clean.match(/(?:ek\s+)?note\s*(?:likho|likh do|likh|karo|save karo|save)?\s*[:\-]?\s*(.+)$/i);
+  const note = clean.match(/(?:ek\s+)?note\b(?!s?\.)(?:\s*(?:likho|likh do|likh|karo|save karo|save))?\s*[:\-]?\s*(.+)$/i);
   if (note && note[1].trim() && !/check|batao|dikhao|padho/.test(note[1].toLowerCase())) {
     return { kind: 'note', body: note[1].trim() };
   }
@@ -118,7 +264,10 @@ export function parseCommand(raw: string): Intent {
 
   // 6. Screen.
   if (/(screen|स्क्रीन|screenshot)/.test(low) && /(dekho|padho|kya|batao|kaun|hai)/.test(low)) {
-    const ask = clean.replace(/\b(screen|screenshot|dekho|padho|batao|kaun|kya|hai|par|pe|me)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const ask = clean
+      .replace(/\b(screen|screenshot|dekho|padho|batao|kaun|kya|hai|par|pe|me)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     return { kind: 'screen', ask };
   }
 
@@ -132,10 +281,24 @@ export function parseCommand(raw: string): Intent {
     return { kind: 'upgrade', topic };
   }
 
-  // 8. Open an app.
-  if (/(kholo|open|launch|chalao|chalu karo)/.test(low)) {
+  // 8. Open an app (exact names first, then fuzzy matching for misheard speech).
+  if (/(kholo|khol do|open|launch|chalao|chalu karo|chala do)/.test(low)) {
     for (const [re, app] of APPS) {
       if (re.test(low)) return { kind: 'openApp', app };
+    }
+    // Try the app name after the verb ("open watsapp") or before it ("watsapp kholo").
+    const named =
+      clean.match(/^(?:please\s+|mujhe\s+)?(?:open|launch|start)\s+(.+)$/i)?.[1] ??
+      clean.match(/^(?:please\s+|mujhe\s+)?(.+?)\s+(?:kholo|khol do|open karo|open kar do|launch karo|launch kar do|chalu karo|chalu kar do|chala do|chalao)\s*$/i)?.[1] ??
+      '';
+    const heard = cleanText(named.replace(/\b(app|application|karo|please)\b/gi, ' '));
+    const match = heard ? fuzzyAppMatch(heard) : null;
+    if (heard) {
+      if (match && match.score >= APP_AUTO_OPEN_SCORE) return { kind: 'openApp', app: match.app };
+      if (match && match.score >= APP_SUGGEST_SCORE) {
+        return { kind: 'openUnknown', heard, suggestion: match.app, label: match.label };
+      }
+      return { kind: 'openUnknown', heard };
     }
   }
 
@@ -148,9 +311,11 @@ export function parseCommand(raw: string): Intent {
 }
 
 /** Spoken yes/no for the confirmation gate. */
-export function yesNo(raw: string): 'yes' | 'no' | 'unknown' {
-  const t = stripWake(raw).toLowerCase().trim();
+export function yesNo(raw: string, assistantName = DEFAULT_ASSISTANT_NAME): 'yes' | 'no' | 'unknown' {
+  const t = stripWake(raw, assistantName).toLowerCase().trim();
   if (/^(haan|han|ha|haa|yes|yeah|bhej do|bhejo|bhej dena|karo|kar do|ok|okay|sure|confirm)\b/.test(t)) return 'yes';
   if (/^(nahi|na|no|nope|cancel|mat|ruko|rehne do|band karo)\b/.test(t)) return 'no';
   return 'unknown';
 }
+
+export { APP_LABELS, APP_META };

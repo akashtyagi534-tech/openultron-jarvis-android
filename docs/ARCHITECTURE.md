@@ -176,7 +176,7 @@ Still in localStorage (not secrets): the PC address, model choice, flags, chat h
 
 ## 11. Testing strategy
 
-- **Unit:** the upstream frontend suite plus new tests for updater signature verification, version ordering and the capability matrix (322 tests). `npm test`.
+- **Unit:** the upstream frontend suite plus new tests for updater signature verification, version ordering, the capability matrix, voice intents/fuzzy wake, themes, offline maths/time/files and executor honesty (361 tests). `npm test`.
 - **Type-check:** `tsc -b` in the same build.
 - **Native:** CI compiles the Android project (Java plugins included) and produces the APK.
 - **Manual:** install the artifact, test voice, key save, PC link, update approve/reject. Not automated on a real device.
@@ -204,6 +204,6 @@ New files: `src/shims/*`, `src/plugins/*`, `src/lib/{platform,secure-keys,update
 1. i18n coverage of the whole HUD.
 2. Release signing + reproducible APK builds.
 3. A native streaming HTTP plugin so providers that block CORS also stream (currently one chunk).
-4. Background wake word (would need a foreground service and battery considerations).
+4. On-device verification of the foreground listening modes (ON/QUIET/SHAKE), accelerator shake tuning and vendor speech recognizers; battery optimisation can still pause the service.
 5. Agent/tools/memory screens as richer clients of the PC API.
 6. Instrumented UI tests on an emulator.

@@ -11,10 +11,14 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextPaint;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -24,13 +28,22 @@ import androidx.annotation.Nullable;
 
 import com.ultron.mobile.MainActivity;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * Module 4: a small glowing orb that floats over other apps.
+ * Module 4: a floating orb plus a pass-through HUD transcript overlay.
  *
- * Needs the overlay permission (Settings.canDrawOverlays). A tap brings Ultron
- * to the front so you can speak; a drag moves it; a long press removes it.
- * It is a normal foreground service with a visible notification, and it never
- * reads the screen or the microphone by itself.
+ * Two windows:
+ *  - The HUD overlay is full-screen and uses FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE,
+ *    so every touch passes straight through to YouTube / Browser / WhatsApp
+ *    underneath. It only draws the latest transcript line while the assistant
+ *    is active.
+ *  - The small orb window is the only tappable part: tap brings the app forward
+ *    to talk, drag moves it, long-press removes it.
+ *
+ * Needs the overlay permission (Settings.canDrawOverlays). A normal foreground
+ * service with a visible notification; it never reads the screen or mic itself.
  */
 public class FloatingOrbService extends Service {
 
@@ -38,13 +51,45 @@ public class FloatingOrbService extends Service {
     static final int NOTIFICATION_ID = 75;
     static volatile boolean running;
 
+    private static volatile FloatingOrbService instance;
+    private static volatile String hudTitle = "";
+    private static volatile String hudLine = "";
+    private static volatile boolean hudVisible = false;
+    private static volatile int accent = Color.rgb(255, 90, 70);
+
+    private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private View orb;
+    private HudView hud;
     private WindowManager.LayoutParams params;
+    private WindowManager.LayoutParams hudParams;
+
+    /** Called from the plugin when the voice loop has a transcript line. */
+    public static void updateHud(String title, String line, String colorHex, boolean visible) {
+        hudTitle = title == null ? "" : title;
+        hudLine = line == null ? "" : line;
+        hudVisible = visible;
+        if (colorHex != null && !colorHex.trim().isEmpty()) {
+            try {
+                accent = Color.parseColor(colorHex.trim());
+            } catch (Exception ignored) {
+            }
+        }
+        FloatingOrbService svc = instance;
+        if (svc != null) svc.main.post(svc::refreshHud);
+    }
+
+    private void refreshHud() {
+        if (hud != null) {
+            hud.invalidate();
+        }
+        if (orb != null) orb.invalidate();
+    }
 
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Floating orb", NotificationManager.IMPORTANCE_LOW);
@@ -74,10 +119,32 @@ public class FloatingOrbService extends Service {
     private void show() {
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) return;
-        OrbView v = new OrbView(this);
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
+
+        // 1. Pass-through transcript HUD: touches go to the app underneath.
+        hud = new HudView(this);
+        hudParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        hudParams.gravity = Gravity.TOP | Gravity.START;
+        try {
+            wm.addView(hud, hudParams);
+        } catch (Exception e) {
+            hud = null;
+            hudParams = null;
+        }
+
+        // 2. The only tappable window: the small orb.
+        OrbView v = new OrbView(this);
         params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -139,12 +206,22 @@ public class FloatingOrbService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        if (orb != null && wm != null) {
-            try {
-                wm.removeView(orb);
-            } catch (Exception ignored) {
+        if (instance == this) instance = null;
+        if (wm != null) {
+            if (hud != null) {
+                try {
+                    wm.removeView(hud);
+                } catch (Exception ignored) {
+                }
+            }
+            if (orb != null) {
+                try {
+                    wm.removeView(orb);
+                } catch (Exception ignored) {
+                }
             }
         }
+        hud = null;
         orb = null;
         super.onDestroy();
     }
@@ -155,7 +232,7 @@ public class FloatingOrbService extends Service {
         return null;
     }
 
-    /** The orb itself: a soft red core with a thin ring, drawn by hand. */
+    /** The orb itself: a soft accent core with a thin ring, drawn by hand. */
     static class OrbView extends View {
         private final Paint core = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -166,7 +243,6 @@ public class FloatingOrbService extends Service {
             size = Math.round(52 * getResources().getDisplayMetrics().density);
             ring.setStyle(Paint.Style.STROKE);
             ring.setStrokeWidth(2f * getResources().getDisplayMetrics().density);
-            ring.setColor(Color.argb(200, 255, 90, 70));
         }
 
         @Override
@@ -177,12 +253,110 @@ public class FloatingOrbService extends Service {
         @Override
         protected void onDraw(Canvas canvas) {
             float r = size / 2f;
+            int base = FloatingOrbService.accent;
+            int br = Math.min(255, Color.red(base) + 30);
+            int bg = Math.min(255, Color.green(base) + 30);
+            int bb = Math.min(255, Color.blue(base) + 30);
+            int bright = Color.rgb(br, bg, bb);
+            int dim = Color.argb(40, Color.red(base) / 3, Color.green(base) / 3, Color.blue(base) / 3);
             core.setShader(new RadialGradient(r, r, r * 0.9f,
-                    new int[]{Color.argb(255, 255, 120, 90), Color.argb(220, 255, 42, 31), Color.argb(40, 90, 0, 0)},
+                    new int[]{bright, Color.argb(235, Color.red(base), Color.green(base), Color.blue(base)), dim},
                     new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            ring.setColor(Color.argb(210, Color.red(base), Color.green(base), Color.blue(base)));
             canvas.drawCircle(r, r, r * 0.82f, core);
             canvas.drawCircle(r, r, r * 0.9f, ring);
             postInvalidateDelayed(60);
+        }
+    }
+
+    /**
+     * Full-screen transparent overlay. Draws nothing unless there is a live
+     * transcript line; because the window is NOT_TOUCHABLE every tap/drag goes
+     * through to whatever app is underneath.
+     */
+    static class HudView extends View {
+        private final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint linePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint panel = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bar = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+
+        HudView(Context c) {
+            super(c);
+            density = getResources().getDisplayMetrics().density;
+            titlePaint.setColor(Color.WHITE);
+            titlePaint.setTextSize(11f * density);
+            titlePaint.setLetterSpacing(0.18f);
+            titlePaint.setFakeBoldText(true);
+            linePaint.setColor(Color.WHITE);
+            linePaint.setTextSize(15f * density);
+            panel.setColor(Color.argb(205, 6, 8, 14));
+            border.setStyle(Paint.Style.STROKE);
+            border.setStrokeWidth(1f * density);
+            bar.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            boolean visible = hudVisible && !(hudLine.trim().isEmpty() && hudTitle.trim().isEmpty());
+            if (!visible) return;
+            int w = getWidth();
+            if (w <= 0) return;
+            float margin = 14f * density;
+            float pad = 12f * density;
+            float maxTextW = w - margin * 2 - pad * 2 - 6f * density;
+            List<String> lines = wrap(hudLine, linePaint, maxTextW, 4);
+            float lineH = linePaint.getTextSize() * 1.3f;
+            float titleH = titlePaint.getTextSize() * 1.6f;
+            float panelW = w - margin * 2;
+            float panelH = pad * 2 + titleH + Math.max(1, lines.size()) * lineH;
+            float top = 86f * density;
+            RectF r = new RectF(margin, top, margin + panelW, top + panelH);
+            float rad = 18f * density;
+            canvas.drawRoundRect(r, rad, rad, panel);
+            border.setColor(Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent)));
+            canvas.drawRoundRect(r, rad, rad, border);
+            bar.setColor(Color.argb(230, Color.red(accent), Color.green(accent), Color.blue(accent)));
+            canvas.drawRoundRect(new RectF(margin + pad, top + pad, margin + pad + 3f * density, top + panelH - pad), 2f * density, 2f * density, bar);
+            float x = margin + pad + 10f * density;
+            float y = top + pad + titlePaint.getTextSize();
+            titlePaint.setColor(Color.argb(235, Color.red(accent), Color.green(accent), Color.blue(accent)));
+            canvas.drawText(hudTitle.toUpperCase(), x, y, titlePaint);
+            y += titleH - titlePaint.getTextSize() * 0.3f;
+            linePaint.setColor(Color.WHITE);
+            for (String line : lines) {
+                y += lineH;
+                canvas.drawText(line, x, y, linePaint);
+            }
+        }
+
+        private static List<String> wrap(String text, TextPaint paint, float maxW, int maxLines) {
+            List<String> out = new ArrayList<>();
+            String rest = text == null ? "" : text.replace('\n', ' ').trim();
+            if (rest.isEmpty()) {
+                out.add("");
+                return out;
+            }
+            int guard = 0;
+            while (!rest.isEmpty() && out.size() < maxLines && guard++ < 20) {
+                int count = paint.breakText(rest, true, maxW, null);
+                if (count <= 0) break;
+                if (count >= rest.length()) {
+                    out.add(rest);
+                    rest = "";
+                } else {
+                    int sp = rest.lastIndexOf(' ', count);
+                    int cut = sp > count / 2 ? sp : count;
+                    out.add(rest.substring(0, cut).trim());
+                    rest = rest.substring(cut).trim();
+                }
+            }
+            if (!rest.isEmpty() && !out.isEmpty()) {
+                String last = out.remove(out.size() - 1);
+                out.add(last.length() > 1 ? last.substring(0, last.length() - 1) + "…" : "…");
+            }
+            return out;
         }
     }
 }

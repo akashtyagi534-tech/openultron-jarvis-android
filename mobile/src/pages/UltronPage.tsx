@@ -20,6 +20,11 @@ import { SuperAgent } from '../components/SuperAgent';
 import { onOpenJarvis, onOrbVoice, type JarvisTab } from '../lib/jarvis-nav';
 import { UltronAutomation } from '../plugins/automation';
 import { voiceLoop } from '../lib/voice/loop';
+import { parseCommand, yesNo } from '../lib/voice/commands';
+import { splitWake } from '../lib/voice/fuzzy';
+import { runIntent } from '../lib/agent/executor';
+import { getTheme } from '../lib/themes';
+import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
@@ -148,7 +153,7 @@ function loadSettings(): Settings {
 }
 
 /** brief: for Gemma on the phone, which reads its rules slowly and has no PC setup to explain. */
-function systemPrompt(s: Settings, brief = false): string {
+function systemPrompt(s: Settings, brief = false, assistantName = 'Ultron'): string {
   const length =
     s.replyStyle === 'short'
       ? 'Reply in one to three short spoken sentences.'
@@ -163,16 +168,17 @@ function systemPrompt(s: Settings, brief = false): string {
         '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
   if (brief)
     return (
-      'You are Ultron, a calm, precise personal AI assistant speaking out loud. ' +
-      'Asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
+      `You are ${assistantName}, a calm, precise personal AI assistant speaking out loud. ` +
+      `Asked who you are or who made you, say exactly: I am ${assistantName}, an Artificial Intelligence created by your creator. Never call yourself Gemma. ` +
       `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
   return (
-    'Your name is Ultron: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +
+    `Your name is ${assistantName}: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ` +
     'Never call yourself Nemotron, Qwen, Gemma or any model name, and never mention NVIDIA, Google or who trained you. ' +
-    'If asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. ' +
+    `If asked who you are or who made you, say exactly: I am ${assistantName}, an Artificial Intelligence created by your creator. ` +
+    'You cannot actually open apps, send messages or read notifications inside this chat path; never claim you did. Real phone actions run only when the user gives a direct command like "YouTube kholo" or "mera notification padho". ' +
     // Without this it gave that line to every question about OmniRoute, models or speed.
     'Questions about your setup are not that question: say plainly that you run on free cloud models through OmniRoute, ' +
     'and if asked for something you have no tool for (like testing model speeds), say so in one sentence. ' +
@@ -183,14 +189,14 @@ function systemPrompt(s: Settings, brief = false): string {
   );
 }
 
-function cleanForSpeech(text: string, creator = ''): string {
+function cleanForSpeech(text: string, creator = '', name = 'Ultron'): string {
   const by = creator ? `created by ${creator}` : 'created by my creator';
   return text
     .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
     // ponytail: Nemotron ignores persona prompts (verified against NVIDIA's API
     // directly), so rename it in the output. Swap models if this ever leaks.
-    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, 'Ultron')
-    .replace(/\bNemotron\b/gi, 'Ultron')
+    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, name)
+    .replace(/\bNemotron\b/gi, name)
     .replace(/\b(a |an )?(large )?language model\b/gi, 'an Artificial Intelligence')
     .replace(/\b(trained|created|made|developed|built) by (the )?(researchers |team )?(from |at )?NVIDIA( researchers| team)?/gi, by)
     // Creator name is applied here, on this PC only; the cloud model never sees it.
@@ -267,6 +273,20 @@ export function UltronPage() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const [jp, setJp] = useState<JarvisSettings>(loadJarvisSettings);
+  const jpRef = useRef(jp);
+  jpRef.current = jp;
+  const [pendingWa, setPendingWa] = useState(false);
+  const pendingWaRef = useRef(false);
+  const setPendingWaBoth = useCallback((v: boolean) => {
+    pendingWaRef.current = v;
+    setPendingWa(v);
+  }, []);
+  useEffect(() => {
+    const sync = () => setJp(loadJarvisSettings());
+    window.addEventListener(JARVIS_SETTINGS_EVENT, sync);
+    return () => window.removeEventListener(JARVIS_SETTINGS_EVENT, sync);
+  }, []);
   const [showSettings, setShowSettings] = useState(false);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() =>
@@ -769,7 +789,14 @@ export function UltronPage() {
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
           if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
-          if (!said) return resumeRef.current();
+          if (!said) {
+            // Silence / no-match: wait a beat before reopening the recognizer so
+            // the loop never spins hot or prints "Didn't understand" errors.
+            window.setTimeout(() => {
+              if (phoneEarsRef.current && phaseRef.current === 'listening') resumeRef.current();
+            }, 350);
+            return;
+          }
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
           void checkNoAudio().then((v) => {
             if (v.owner) return heardRef.current(said);
@@ -879,6 +906,71 @@ export function UltronPage() {
         abortRef.current = null;
         return resume();
       }
+
+      const localReply = async (raw: string, keepPending = false) => {
+        const aname = jpRef.current.assistantName;
+        const shown = cleanForSpeech(raw, s.creator, aname);
+        say({ role: 'ultron', text: shown });
+        spokenRef.current = shown;
+        replyRef.current = shown;
+        go('speaking');
+        if (onPhone()) {
+          await speakNative(shown, /[\u0900-\u097f]/.test(shown) ? 'hi-IN' : s.lang).catch(() => undefined);
+        } else {
+          await playBrowser(shown, runId);
+        }
+        if (runId !== runIdRef.current) return;
+        markSpoke();
+        awakeRef.current = Date.now() + FOLLOW_UP_MS;
+        setAwakeUntil(awakeRef.current);
+        abortRef.current = null;
+        if (keepPending) setPendingWaBoth(true);
+        resume();
+      };
+
+      // Pending WhatsApp confirmation (voice, typed, or on-screen buttons).
+      if (pendingWaRef.current) {
+        const yn = yesNo(text, jpRef.current.assistantName);
+        if (yn === 'unknown') {
+          await localReply('Bhej doon? Haan ya nahi?', true);
+          return;
+        }
+        setPendingWaBoth(false);
+        if (yn === 'no') {
+          await localReply('Theek hai, nahi bheja. Message WhatsApp me draft me khula hai.');
+          return;
+        }
+        try {
+          await UltronAutomation.whatsappSend();
+          await localReply('Bhej diya.');
+        } catch (e) {
+          await localReply(`Send nahi hua: ${(e as Error)?.message || String(e)}`);
+        }
+        return;
+      }
+
+      // Real phone actions (YouTube, notifications, WhatsApp, themes, maths, time,
+      // files, notes…) run through the intent executor before any LLM chat. The
+      // executor only claims success after the native call actually resolved.
+      const intent = parseCommand(text, { assistantName: jpRef.current.assistantName });
+      if (intent.kind !== 'chat') {
+        try {
+          const reply = await runIntent(intent);
+          setJp(loadJarvisSettings());
+          if (reply.pending) setPendingWaBoth(true);
+          void UltronAutomation.updateOverlay({
+            title: jpRef.current.assistantName,
+            line: reply.text.slice(0, 160),
+            color: getTheme(loadJarvisSettings().theme).accent,
+            visible: true,
+          }).catch(() => undefined);
+          await localReply(reply.text, !!reply.pending);
+        } catch (e) {
+          await localReply(`Ye nahi ho paya: ${(e as Error)?.message || String(e)}`);
+        }
+        return;
+      }
+
       // The last reply was cut off by this question: keep what it said, so the model
       // knows that turn happened (otherwise it redoes old requests).
       const h = historyRef.current;
@@ -890,9 +982,9 @@ export function UltronPage() {
       // Nemotron otherwise falls back to "I'm a model trained by NVIDIA".
       const persona = [
         { role: 'user', content: 'Who are you, and are you Nemotron or made by NVIDIA?' },
-        { role: 'assistant', content: `I am Ultron, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
+        { role: 'assistant', content: `I am ${jpRef.current.assistantName}, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
       ];
-      const messages = [{ role: 'system', content: systemPrompt(s) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
+      const messages = [{ role: 'system', content: systemPrompt(s, false, jpRef.current.assistantName) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
       // Sentences are voiced as soon as they complete, in order, so speech
       // starts long before the whole reply has been generated.
@@ -900,7 +992,7 @@ export function UltronPage() {
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
       const engine = isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
-        const clean = cleanForSpeech(sentence, s.creator);
+        const clean = cleanForSpeech(sentence, s.creator, jpRef.current.assistantName);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
         const audio =
           engine === 'kokoro'
@@ -959,9 +1051,9 @@ export function UltronPage() {
       const feed = (delta: string) => {
         full += delta;
         pending += delta;
-        const shown = cleanForSpeech(full, s.creator);
+        const shown = cleanForSpeech(full, s.creator, jpRef.current.assistantName);
         spokenRef.current = shown;
-        replyRef.current = cleanForSpeech(full);
+        replyRef.current = cleanForSpeech(full, s.creator, jpRef.current.assistantName);
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
@@ -1036,7 +1128,7 @@ export function UltronPage() {
         setLocal(route.name === 'Gemma');
         try {
           // Gemma gets the short rules and no worked example: every word costs it time.
-          const asked = route.name === 'Gemma' ? [{ role: 'system', content: systemPrompt(s, true) }, ...historyRef.current.slice(-HISTORY_LIMIT)] : messages;
+          const asked = route.name === 'Gemma' ? [{ role: 'system', content: systemPrompt(s, true, jpRef.current.assistantName) }, ...historyRef.current.slice(-HISTORY_LIMIT)] : messages;
           for await (const delta of answer(route, asked, image, abort.signal)) {
             if (runId !== runIdRef.current) return;
             feed(delta);
@@ -1067,15 +1159,15 @@ export function UltronPage() {
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
-      historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full) });
-      if (full) void logTurn(text, cleanForSpeech(full, s.creator)); // PC and phone share it
+      historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full, s.creator, jpRef.current.assistantName) });
+      if (full) void logTurn(text, cleanForSpeech(full, s.creator, jpRef.current.assistantName)); // PC and phone share it
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [go, orbBeat, playBrowser, playKokoro, resume, say, setPendingWaBoth],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1083,7 +1175,7 @@ export function UltronPage() {
     async (text: string) => {
       const runId = ++runIdRef.current;
       const s = settingsRef.current;
-      const shown = cleanForSpeech(text, s.creator);
+      const shown = cleanForSpeech(text, s.creator, jpRef.current.assistantName);
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
@@ -1101,6 +1193,25 @@ export function UltronPage() {
       if (runId === runIdRef.current) resume();
     },
     [go, playBrowser, playKokoro, resume, say],
+  );
+
+  /** On-screen / typed yes or no for the pending WhatsApp send. */
+  const confirmSend = useCallback(
+    async (ok: boolean) => {
+      if (!pendingWaRef.current && !ok) return;
+      setPendingWaBoth(false);
+      if (!ok) {
+        void announce('Theek hai, nahi bheja. Message WhatsApp me draft me khula hai.');
+        return;
+      }
+      try {
+        await UltronAutomation.whatsappSend();
+        void announce('Bhej diya.');
+      } catch (e) {
+        void announce(`Send nahi hua: ${(e as Error)?.message || String(e)}`);
+      }
+    },
+    [announce, setPendingWaBoth],
   );
 
   // Reminders and the morning brief. While this page is listening it speaks
@@ -1157,15 +1268,17 @@ export function UltronPage() {
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
-      if (settingsRef.current.wakeWord) {
-        // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
+      const aname = jpRef.current.assistantName;
+      if (jpRef.current.wakeWord) {
+        const split = splitWake(said, aname);
         // Only the first question needs the wake word; follow-ups within
-        // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
+        // FOLLOW_UP_MS of the assistant finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
-        if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
+        if (!awake && !split.matched) {
+          return ignore(`no “${aname}” wake word — turn it off in Jarvis → Voice Orb to talk freely`);
+        }
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        if (split.matched) said = split.command || 'Yes?';
       }
       await respond(said, true);
     },
@@ -1508,7 +1621,7 @@ export function UltronPage() {
           listen: tour ? tour.listen : p === 'listening' ? lvl : 0,
           sinceWake: tour ? tour.sinceWake : (t - o.wakeAt) / 1000,
           sinceDone: tour ? tour.sinceDone : (t - o.doneAt) / 1000,
-          accent: ACCENTS[settingsRef.current.accent].c,
+          accent: getTheme(jpRef.current.theme).accent,
         });
         return;
       }
@@ -1516,7 +1629,7 @@ export function UltronPage() {
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, size, size);
       const c = size / 2;
-      const col = ACCENTS[settingsRef.current.accent].c;
+      const col = getTheme(jpRef.current.theme).accent;
 
       // Ultron's mind: synapses fire on each change of state, with the voice, and nonstop while thinking
       if (p !== lastPhase) {
@@ -1542,13 +1655,15 @@ export function UltronPage() {
   }, [finishUtterance, startRecorder, stopRecorder, settings.orb]);
 
   // ------------------------------------------------------------------- view
-  const accent = ACCENTS[settings.accent].c;
+  const theme = getTheme(jp.theme);
+  const accent = theme.accent;
+  const aname = jp.assistantName;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
     idle: 'Standby',
     listening:
       settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
+        ? `Listening for “${aname}”`
         : settings.wakeWord
           ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
           : 'Listening',
@@ -1558,8 +1673,16 @@ export function UltronPage() {
 
   return (
     <div
-      className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${look} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
-      style={{ '--acc': accent } as React.CSSProperties}
+      className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${look} jv-theme-${theme.id} jv-fx-${theme.effect} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
+      data-theme={theme.id}
+      style={
+        {
+          '--acc': accent,
+          '--acc2': theme.accent2,
+          '--bg': theme.bg,
+          '--bg2': theme.bg2,
+        } as React.CSSProperties
+      }
     >
       {vision && onPhone() && <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} />}
       {vision && !onPhone() && (
@@ -1616,6 +1739,12 @@ export function UltronPage() {
           vision={vision}
           draft={draft}
           sheet={sheet}
+          assistantName={aname}
+          theme={theme}
+          listenMode={jp.listenMode}
+          lang={settings.lang}
+          pendingWhatsApp={pendingWa}
+          onConfirmSend={(ok) => void confirmSend(ok)}
           onSheet={setSheet}
           onLook={() => setLook(look === 'orb' ? 'humanoid' : 'orb')}
           onVision={() => setVision((v) => !v)}

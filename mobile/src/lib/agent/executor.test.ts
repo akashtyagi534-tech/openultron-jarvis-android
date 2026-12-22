@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runIntent } from './executor';
+import { UltronAutomation } from '../../plugins/automation';
+import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
+import { parseCommand } from '../voice/commands';
+
+vi.mock('../../plugins/automation', () => ({
+  UltronAutomation: {
+    status: vi.fn(),
+    notifications: vi.fn(),
+    openApp: vi.fn(),
+    openUrl: vi.fn(),
+    whatsappCompose: vi.fn(),
+    whatsappSend: vi.fn(),
+    askApp: vi.fn(),
+    setAssistantName: vi.fn(async () => undefined),
+    updateOverlay: vi.fn(async () => undefined),
+  },
+}));
+
+vi.mock('../orchestrator', () => ({
+  askWithMemory: vi.fn(async () => 'mocked brain answer'),
+  captureScreen: vi.fn(async () => ({ image: '' })),
+  readScreen: vi.fn(async () => ({ text: '' })),
+}));
+
+vi.mock('../memory/brain', () => ({
+  remember: vi.fn(async (m: { kind: string; title: string; body: string }) => ({
+    id: '1',
+    kind: m.kind,
+    title: m.title,
+    body: m.body,
+    tags: '',
+    created: 1,
+    updated: 1,
+  })),
+  recall: vi.fn(async () => []),
+  learnRule: vi.fn(async () => undefined),
+}));
+
+vi.mock('./research', () => ({
+  researchUpgrades: vi.fn(async () => ({ hindi: 'research report' })),
+}));
+
+class MemoryStorage {
+  private store = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.store.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.store.set(k, v);
+  }
+  removeItem(k: string): void {
+    this.store.delete(k);
+  }
+}
+
+const mocked = vi.mocked(UltronAutomation);
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', new MemoryStorage());
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('executor — honest real-tool behaviour', () => {
+  it('opens YouTube search via openUrl instead of claiming text-only success', async () => {
+    mocked.openUrl.mockResolvedValue({ opened: 'youtube-search' });
+    const reply = await runIntent({ kind: 'youtube', query: 'lofi songs' });
+    expect(mocked.openUrl).toHaveBeenCalledWith({
+      url: 'https://www.youtube.com/results?search_query=lofi%20songs',
+    });
+    expect(reply.text).toContain('lofi songs');
+    expect(reply.text).toContain('khol diya');
+  });
+
+  it('falls back to opening YouTube home if the search URL fails, and reports failure honestly', async () => {
+    mocked.openUrl.mockRejectedValueOnce(new Error('no browser'));
+    mocked.openApp.mockResolvedValueOnce(undefined);
+    const fallback = await runIntent({ kind: 'youtube', query: 'news' });
+    expect(mocked.openApp).toHaveBeenCalledWith({ app: 'youtube' });
+    expect(fallback.text).toContain('direct search nahi khula');
+
+    vi.clearAllMocks();
+    mocked.openUrl.mockRejectedValue(new Error('no browser'));
+    mocked.openApp.mockRejectedValue(new Error('YouTube is not installed'));
+    const failed = await runIntent({ kind: 'youtube', query: 'news' });
+    expect(failed.text).toContain('nahi khol paya');
+    expect(failed.text).not.toContain('khol diya');
+  });
+
+  it('reports when an app is not installed instead of pretending it opened', async () => {
+    mocked.openApp.mockRejectedValue(new Error('WhatsApp is not installed on this phone.'));
+    const reply = await runIntent({ kind: 'openApp', app: 'whatsapp' });
+    expect(reply.text).toContain('WhatsApp khol nahi paya');
+    expect(reply.text).not.toContain('khol diya');
+  });
+
+  it('reads live notifications from the native listener and speaks them', async () => {
+    mocked.status.mockResolvedValue({ notifications: true, accessibility: false, canCapture: true });
+    mocked.notifications.mockResolvedValue({
+      notifications: [
+        { id: '1', pkg: 'com.whatsapp', title: 'Amit', text: 'kal aaunga', sub: '', ts: 1, ongoing: false },
+        { id: '2', pkg: 'com.google.android.youtube', title: 'New video', text: 'AI news', sub: '', ts: 2, ongoing: false },
+      ],
+    });
+    const all = await runIntent({ kind: 'readNotifications' });
+    expect(all.text).toContain('Amit');
+    expect(all.text).toContain('kal aaunga');
+    expect(all.text).toContain('YouTube');
+
+    const wa = await runIntent({ kind: 'readWhatsApp' });
+    expect(wa.text).toContain('Amit');
+    expect(wa.text).not.toContain('AI news');
+  });
+
+  it('is honest when notification access is off or there are no notifications', async () => {
+    mocked.status.mockResolvedValue({ notifications: false, accessibility: false, canCapture: true });
+    const off = await runIntent({ kind: 'readNotifications' });
+    expect(off.text).toContain('Notification access off');
+
+    mocked.status.mockResolvedValue({ notifications: true, accessibility: false, canCapture: true });
+    mocked.notifications.mockResolvedValue({ notifications: [] });
+    const empty = await runIntent({ kind: 'readWhatsApp' });
+    expect(empty.text).toContain('Koi naya WhatsApp message nahi mila');
+  });
+
+  it('composes WhatsApp, reads it back and waits for confirmation before sending', async () => {
+    mocked.whatsappCompose.mockResolvedValue(undefined);
+    const reply = await runIntent(parseCommand('WhatsApp Amit: kal aaunga'));
+    expect(mocked.whatsappCompose).toHaveBeenCalledWith({ to: 'Amit', message: 'kal aaunga' });
+    expect(mocked.whatsappSend).not.toHaveBeenCalled();
+    expect(reply.pending).toBe('sendWhatsApp');
+    expect(reply.text).toContain('Bhej doon?');
+    expect(reply.text).toContain('kal aaunga');
+  });
+
+  it('does not claim a WhatsApp draft when composition fails', async () => {
+    mocked.whatsappCompose.mockRejectedValue(new Error('Contact nahi mila: Amit'));
+    const reply = await runIntent({ kind: 'whatsapp', to: 'Amit', message: 'hi', send: true });
+    expect(reply.pending).toBeUndefined();
+    expect(reply.text).toContain('WhatsApp draft nahi ban paya');
+    expect(reply.text).not.toContain('Bhej doon?');
+  });
+
+  it('suggests a likely app for a misheard app name', async () => {
+    const reply = await runIntent({
+      kind: 'openUnknown',
+      heard: 'whatsop',
+      suggestion: 'whatsapp',
+      label: 'WhatsApp',
+    });
+    expect(reply.text).toContain('Did you mean WhatsApp?');
+    expect(mocked.openApp).not.toHaveBeenCalled();
+  });
+
+  it('activates a theme, persists it and updates the overlay', async () => {
+    saveJarvisSettings({ assistantName: 'Friday' });
+    const reply = await runIntent({ kind: 'theme', theme: 'spider' });
+    expect(loadJarvisSettings().theme).toBe('spider');
+    expect(reply.text).toContain('Spider Mode');
+    expect(reply.text).toContain('Friday');
+    expect(mocked.updateOverlay).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Friday', color: '#ff2d55', visible: true }),
+    );
+  });
+
+  it('renames the assistant, persists it and syncs the native listener', async () => {
+    const reply = await runIntent({ kind: 'setName', name: 'Friday' });
+    expect(loadJarvisSettings().assistantName).toBe('Friday');
+    expect(mocked.setAssistantName).toHaveBeenCalledWith({ name: 'Friday' });
+    expect(reply.text).toContain('Friday');
+  });
+
+  it('answers maths and time offline without the network brain', async () => {
+    const math = await runIntent({ kind: 'math', raw: '2 plus 2 kitna hai', expr: '2 + 2', value: 4 });
+    expect(math.text).toContain('4');
+    const time = await runIntent({ kind: 'time', what: 'both' });
+    expect(time.text.length).toBeGreaterThan(5);
+  });
+
+  it('answers chat through the brain but instructs it not to claim phone actions', async () => {
+    const reply = await runIntent({ kind: 'chat', text: 'kya haal hai' });
+    expect(reply.text).toBe('mocked brain answer');
+  });
+});

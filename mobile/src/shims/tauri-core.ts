@@ -21,6 +21,7 @@ import { Clipboard } from '@capacitor/clipboard';
 import { Browser } from '@capacitor/browser';
 import jsQR from 'jsqr';
 import { SecureKeys } from '../plugins/secure-keys-plugin';
+import { UltronAutomation } from '../plugins/automation';
 
 type Args = Record<string, unknown>;
 
@@ -76,19 +77,40 @@ function webListen(lang: string): Promise<string> {
 async function listen(args: Args): Promise<SpeechResult> {
   const lang = typeof args.lang === 'string' ? args.lang : 'en-IN';
   if (!isAndroid()) return { text: await webListen(lang) };
-  const perm = await SpeechRecognition.requestPermissions();
-  if (perm.speechRecognition !== 'granted') {
+  const perm = await SpeechRecognition.requestPermissions().catch(() => null);
+  if (perm && perm.speechRecognition !== 'granted') {
     throw new Error('Microphone permission is needed to talk to Ultron.');
   }
-  const { available } = await SpeechRecognition.available();
-  if (!available) throw new Error('Speech recognition is not available on this device.');
-  const res = await SpeechRecognition.start({
-    language: lang,
-    maxResults: 1,
-    partialResults: false,
-    popup: false,
-  });
-  return { text: res?.matches?.[0] ?? '' };
+  const avail = await SpeechRecognition.available().catch(() => ({ available: true }));
+  // Our own bridge always creates the recognizer on the Android main looper and
+  // resolves '' for silence / ERROR_NO_MATCH instead of throwing the repeated
+  // "Didn't understand, please try again" error the community plugin surfaced.
+  try {
+    if (typeof UltronAutomation.listenOnce === 'function') {
+      const r = await UltronAutomation.listenOnce({ lang });
+      return { text: r?.text ?? '' };
+    }
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    // Permission / availability errors are real; anything else falls through to
+    // the community recognizer as a second chance.
+    if (/permission|not available/i.test(m)) throw e;
+  }
+  if (!avail.available) throw new Error('Speech recognition is not available on this device.');
+  try {
+    const res = await SpeechRecognition.start({
+      language: lang,
+      maxResults: 1,
+      partialResults: false,
+      popup: false,
+    });
+    return { text: res?.matches?.[0] ?? '' };
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    // Silence and no-match are normal in a continuous loop, not user-facing errors.
+    if (/didn't understand|no match|no speech|speech timeout|try again/i.test(m)) return { text: '' };
+    throw e;
+  }
 }
 
 async function speak(args: Args): Promise<void> {

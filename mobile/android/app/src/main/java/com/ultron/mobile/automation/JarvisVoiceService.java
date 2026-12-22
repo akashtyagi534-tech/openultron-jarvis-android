@@ -5,12 +5,21 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -19,20 +28,34 @@ import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Module 1: the hands-free "Jarvis …" listener.
+ * Module 1: the hands-free listener.
  *
- * A microphone-typed foreground service that keeps Android's speech recognizer
- * running while the app is alive, checks each final phrase for the wake word,
- * and passes the command to the WebView (JarvisVoicePlugin hook) where the
- * agent decides what to do and speaks the answer.
+ * A microphone-typed foreground service with three user-selectable modes:
+ *  - ON:    continuous SpeechRecognizer loop, wake word required by default.
+ *  - QUIET: an AudioRecord energy gate waits for speech, then starts the
+ *           recognizer; the recognizer is released again between utterances.
+ *  - SHAKE: no microphone waiting at all. A double shake of the accelerometer
+ *           wakes the assistant, then it listens for 8 seconds without needing
+ *           the wake word.
  *
- * This is deliberately a thin, visible service: a notification is always
- * shown, it stops when you stop it, and it does nothing with the audio itself.
- * Recognition quality, batteries and language support are the device's.
+ * The SpeechRecognizer is always created/started on the Android main looper and
+ * restarted with a small backoff after ERROR_NO_MATCH / ERROR_SPEECH_TIMEOUT /
+ * ERROR_RECOGNIZER_BUSY, instead of surfacing "Didn't understand" errors to the
+ * user over and over.
+ *
+ * The assistant name (default "Jarvis") is configurable. Wake-word matching is
+ * fuzzy (Levenshtein) so speech-to-text mishearings like "altol"/"jarvish"
+ * still wake it.
  */
-public class JarvisVoiceService extends Service implements RecognitionListener {
+public class JarvisVoiceService extends Service implements RecognitionListener, SensorEventListener {
 
     static final String CHANNEL = "jarvis-voice";
     static final int NOTIFICATION_ID = 74;
@@ -41,10 +64,27 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
         void onCommand(String text);
     }
 
+    private static final String MODE_ON = "ON";
+    private static final String MODE_QUIET = "QUIET";
+    private static final String MODE_SHAKE = "SHAKE";
+    private static final long SHAKE_FOLLOW_UP_MS = 8000L;
+
+    private static final String[] JARVIS_VARIANTS = {
+            "jarvis", "jarvish", "jarviss", "jarvus", "जार्विस"
+    };
+    private static final String[] ULTRON_VARIANTS = {
+            "ultron", "ultrons", "ultran", "altron", "altol", "alltron", "all tron",
+            "ul tron", "ultra on", "ऑल्ट्रॉन"
+    };
+
     private static volatile Consumer hook;
     private static volatile boolean running;
     private static volatile boolean wakeWord = true;
     private static volatile String lastHeard = "";
+    private static volatile String assistantName = "Jarvis";
+    private static volatile String listenMode = MODE_ON;
+    private static volatile boolean speaking = false;
+    private static volatile JarvisVoiceService instance;
 
     public static void setHook(Consumer c) {
         hook = c;
@@ -56,6 +96,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
 
     public static void setWakeWord(boolean on) {
         wakeWord = on;
+        notifyUpdate();
     }
 
     public static boolean wakeWord() {
@@ -66,38 +107,178 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
         return lastHeard;
     }
 
+    public static String assistantName() {
+        return assistantName;
+    }
+
+    public static void setAssistantName(String name) {
+        String clean = sanitizeName(name);
+        assistantName = clean;
+        notifyUpdate();
+    }
+
+    public static String listenMode() {
+        return listenMode;
+    }
+
+    public static void setListenMode(String mode) {
+        listenMode = normalizeMode(mode);
+        notifyUpdate();
+    }
+
+    /** Mute/unmute while the web layer speaks TTS so the loop never hears itself. */
+    public static void setSpeaking(boolean on) {
+        speaking = on;
+        JarvisVoiceService svc = instance;
+        if (svc != null) svc.handler.post(() -> svc.onSpeakingChanged(on));
+    }
+
+    public static boolean isSpeaking() {
+        return speaking;
+    }
+
+    private static void notifyUpdate() {
+        JarvisVoiceService svc = instance;
+        if (svc != null) svc.handler.post(svc::updateNotification);
+    }
+
+    private static String sanitizeName(String raw) {
+        if (raw == null) return "Jarvis";
+        String clean = raw.replaceAll("[\\u0000-\\u001f<>\"'`]", "").replaceAll("\\s+", " ").trim();
+        if (clean.isEmpty()) return "Jarvis";
+        return clean.length() > 24 ? clean.substring(0, 24) : clean;
+    }
+
+    private static String normalizeMode(String raw) {
+        if (raw == null) return MODE_ON;
+        String up = raw.trim().toUpperCase(Locale.ROOT);
+        if (MODE_QUIET.equals(up) || MODE_SHAKE.equals(up)) return up;
+        return MODE_ON;
+    }
+
     private SpeechRecognizer recognizer;
+    private int recognizerGen;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean stopped;
-    private long lastErrorAt;
+    private boolean recognizing;
     private String lastDispatched = "";
     private long lastDispatchedAt;
+    private int restartAttempts;
+    private long followUpUntil;
+
+    // QUIET mode energy gate
+    private volatile boolean gateActive;
+    private volatile boolean gateStop;
+    private volatile AudioRecord gateRecord;
+    private Thread gateThread;
+
+    // SHAKE mode accelerometer
+    private SensorManager sensorManager;
+    private boolean sensorRegistered;
+    private long lastShakePeakAt;
+    private long shakeWindowStart;
+    private int shakePeaks;
+
+    private final Runnable restartRunnable = new Runnable() {
+        @Override
+        public void run() {
+            startListening();
+        }
+    };
 
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Jarvis voice", NotificationManager.IMPORTANCE_LOW);
             ch.setDescription("Shown while the hands-free listener is on.");
             nm.createNotificationChannel(ch);
-            Notification n = new Notification.Builder(this, CHANNEL)
-                    .setContentTitle("Jarvis is listening")
-                    .setContentText(wakeWord ? "Say \"Jarvis …\" to give a command." : "Listening for your next command.")
-                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                    .setOngoing(true)
-                    .build();
-            startForeground(NOTIFICATION_ID, n);
+            startForeground(NOTIFICATION_ID, buildNotification());
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && intent.hasExtra("wakeWord")) wakeWord = intent.getBooleanExtra("wakeWord", true);
+        if (intent != null) {
+            if (intent.hasExtra("wakeWord")) wakeWord = intent.getBooleanExtra("wakeWord", true);
+            if (intent.hasExtra("listenMode")) listenMode = normalizeMode(intent.getStringExtra("listenMode"));
+            if (intent.hasExtra("assistantName")) assistantName = sanitizeName(intent.getStringExtra("assistantName"));
+        }
         stopped = false;
         running = true;
-        startListening();
+        applyMode();
         return START_NOT_STICKY;
+    }
+
+    private Notification buildNotification() {
+        String name = sanitizeName(assistantName);
+        String text;
+        if (MODE_QUIET.equals(listenMode)) {
+            text = wakeWord
+                    ? "Quiet mode: bolne par sununga — bolo \"" + name + " …\"."
+                    : "Quiet mode: bolne par sununga.";
+        } else if (MODE_SHAKE.equals(listenMode)) {
+            text = "Shake mode: phone ko do baar hilao, phir 8 second tak bolo.";
+        } else {
+            text = wakeWord ? "Say \"" + name + " …\" to give a command." : "Listening for your next command.";
+        }
+        return new Notification.Builder(this, CHANNEL)
+                .setContentTitle(name + " is listening")
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build();
+    }
+
+    private void updateNotification() {
+        if (stopped) return;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) {
+            try {
+                nm.notify(NOTIFICATION_ID, buildNotification());
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Re-arm after a start request or a mode change. Runs on the main looper. */
+    private void applyMode() {
+        handler.removeCallbacks(restartRunnable);
+        stopQuietGate();
+        releaseRecognizer();
+        unregisterSensor();
+        followUpUntil = 0;
+        restartAttempts = 0;
+        updateNotification();
+        if (stopped) return;
+        if (MODE_SHAKE.equals(listenMode)) {
+            registerSensor();
+            // No microphone waiting: a double shake starts listening.
+            return;
+        }
+        startListening();
+    }
+
+    private void onSpeakingChanged(boolean on) {
+        if (stopped) return;
+        if (on) {
+            handler.removeCallbacks(restartRunnable);
+            stopQuietGate();
+            // Destroy instead of reusing after cancel: some recognizers stay
+            // busy after a mid-utterance cancellation, which caused a tight
+            // restart loop. A fresh one is created on the main looper on resume.
+            releaseRecognizer();
+            return;
+        }
+        if (!running) return;
+        if (MODE_SHAKE.equals(listenMode)) {
+            if (System.currentTimeMillis() <= followUpUntil) startListening();
+            return;
+        }
+        startListening();
     }
 
     private boolean canRecord() {
@@ -105,54 +286,390 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
     }
 
     private void startListening() {
-        if (stopped || !canRecord()) return;
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            recognizer.setRecognitionListener(this);
+        if (stopped || speaking || !canRecord()) {
+            if (!canRecord() && !stopped) stopSelf();
+            return;
         }
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
-        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post(this::startListening);
+            return;
+        }
+        handler.removeCallbacks(restartRunnable);
+        if (MODE_SHAKE.equals(listenMode)) {
+            if (System.currentTimeMillis() > followUpUntil) {
+                releaseRecognizer();
+                return;
+            }
+            beginRecognition();
+            return;
+        }
+        if (MODE_QUIET.equals(listenMode)) {
+            if (!recognizing) startQuietGate();
+            return;
+        }
+        beginRecognition();
+    }
+
+    private void beginRecognition() {
+        if (stopped || speaking || recognizing || !canRecord()) {
+            if (!canRecord() && !stopped) stopSelf();
+            return;
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post(this::beginRecognition);
+            return;
+        }
         try {
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                recognizer.setRecognitionListener(new GenListener(++recognizerGen));
+            }
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            recognizing = true;
             recognizer.startListening(i);
         } catch (Exception e) {
-            handler.postDelayed(this::startListening, 1500);
+            recognizing = false;
+            releaseRecognizer();
+            restartLater(900);
         }
+    }
+
+    private void releaseRecognizer() {
+        recognizing = false;
+        recognizerGen++;
+        if (recognizer != null) {
+            try {
+                recognizer.cancel();
+                recognizer.destroy();
+            } catch (Exception ignored) {
+            }
+            recognizer = null;
+        }
+    }
+
+    /** Ignores callbacks from a recognizer we already cancelled/replaced. */
+    private final class GenListener implements RecognitionListener {
+        private final int gen;
+
+        GenListener(int gen) {
+            this.gen = gen;
+        }
+
+        private boolean stale() {
+            return gen != recognizerGen;
+        }
+
+        @Override
+        public void onReadyForSpeech(Bundle params) {
+            if (!stale()) JarvisVoiceService.this.onReadyForSpeech(params);
+        }
+
+        @Override
+        public void onBeginningOfSpeech() {
+            if (!stale()) JarvisVoiceService.this.onBeginningOfSpeech();
+        }
+
+        @Override
+        public void onRmsChanged(float rmsdB) {
+            if (!stale()) JarvisVoiceService.this.onRmsChanged(rmsdB);
+        }
+
+        @Override
+        public void onBufferReceived(byte[] buffer) {
+            if (!stale()) JarvisVoiceService.this.onBufferReceived(buffer);
+        }
+
+        @Override
+        public void onEndOfSpeech() {
+            if (!stale()) JarvisVoiceService.this.onEndOfSpeech();
+        }
+
+        @Override
+        public void onError(int error) {
+            if (!stale()) JarvisVoiceService.this.onError(error);
+        }
+
+        @Override
+        public void onPartialResults(Bundle partialResults) {
+            if (!stale()) JarvisVoiceService.this.onPartialResults(partialResults);
+        }
+
+        @Override
+        public void onResults(Bundle results) {
+            if (!stale()) JarvisVoiceService.this.onResults(results);
+        }
+
+        @Override
+        public void onEvent(int eventType, Bundle params) {
+            if (!stale()) JarvisVoiceService.this.onEvent(eventType, params);
+        }
+    }
+
+    private void restartLater(long ms) {
+        if (stopped || speaking) return;
+        handler.removeCallbacks(restartRunnable);
+        handler.postDelayed(restartRunnable, ms);
+    }
+
+    /** Called after a final result or an error; decides whether/when to listen again. */
+    private void onCycleEnd(long delay) {
+        if (stopped) return;
+        if (speaking) return; // onSpeakingChanged(false) resumes
+        if (MODE_QUIET.equals(listenMode)) {
+            // Free the microphone before the energy gate opens it again.
+            releaseRecognizer();
+            restartLater(delay);
+            return;
+        }
+        if (MODE_SHAKE.equals(listenMode)) {
+            if (System.currentTimeMillis() > followUpUntil) {
+                releaseRecognizer();
+                updateNotification();
+                return; // back to waiting for a double shake
+            }
+            restartLater(delay);
+            return;
+        }
+        restartLater(delay);
+    }
+
+    // ------------------------------------------------------------ QUIET gate
+    private void startQuietGate() {
+        if (gateActive || stopped || speaking || !canRecord()) return;
+        gateStop = false;
+        gateActive = true;
+        gateThread = new Thread(() -> {
+            AudioRecord rec = null;
+            boolean triggered = false;
+            try {
+                int min = AudioRecord.getMinBufferSize(
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                int bufSize = Math.max(min, 3200);
+                rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    return;
+                }
+                gateRecord = rec;
+                rec.startRecording();
+                short[] buf = new short[800]; // 50 ms at 16 kHz
+                int loud = 0;
+                while (!gateStop && !stopped && !speaking && MODE_QUIET.equals(listenMode)) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n <= 0) break;
+                    double sum = 0;
+                    for (int k = 0; k < n; k++) sum += (double) buf[k] * buf[k];
+                    double rms = Math.sqrt(sum / n);
+                    if (rms > 1200) {
+                        loud++;
+                        if (loud >= 2) {
+                            triggered = true;
+                            break;
+                        }
+                    } else {
+                        loud = 0;
+                    }
+                }
+            } catch (Exception ignored) {
+                triggered = false;
+            } finally {
+                if (rec != null) {
+                    try {
+                        rec.stop();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        rec.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+                gateRecord = null;
+                gateActive = false;
+                final boolean go = triggered;
+                final boolean shouldRetry = !go && !gateStop && !stopped && !speaking && MODE_QUIET.equals(listenMode);
+                handler.post(() -> {
+                    if (stopped || speaking) return;
+                    if (go && MODE_QUIET.equals(listenMode)) beginRecognition();
+                    else if (shouldRetry) restartLater(800);
+                });
+            }
+        }, "ultron-quiet-gate");
+        gateThread.start();
+    }
+
+    private void stopQuietGate() {
+        gateStop = true;
+        gateActive = false;
+        AudioRecord rec = gateRecord;
+        if (rec != null) {
+            try {
+                rec.stop();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ SHAKE sensor
+    private void registerSensor() {
+        if (sensorRegistered) return;
+        if (sensorManager == null) sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sensorManager == null) return;
+        Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (accel == null) {
+            updateNotification();
+            return;
+        }
+        sensorRegistered = sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void unregisterSensor() {
+        if (sensorRegistered && sensorManager != null) {
+            try {
+                sensorManager.unregisterListener(this);
+            } catch (Exception ignored) {
+            }
+        }
+        sensorRegistered = false;
+        shakePeaks = 0;
+        shakeWindowStart = 0;
+        lastShakePeakAt = 0;
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (stopped || speaking || !MODE_SHAKE.equals(listenMode)) return;
+        float x = event.values[0], y = event.values[1], z = event.values[2];
+        double g = Math.sqrt(x * x + y * y + z * z);
+        double linear = Math.abs(g - SensorManager.GRAVITY_EARTH);
+        if (linear < 13.0) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastShakePeakAt < 180) return; // one peak per strong movement
+        lastShakePeakAt = now;
+        if (now - shakeWindowStart > 1300) {
+            shakeWindowStart = now;
+            shakePeaks = 0;
+        }
+        shakePeaks++;
+        if (shakePeaks >= 2) {
+            shakePeaks = 0;
+            shakeWindowStart = 0;
+            followUpUntil = System.currentTimeMillis() + SHAKE_FOLLOW_UP_MS;
+            updateNotification();
+            startListening();
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {
+    }
+
+    // ------------------------------------------------------ wake-word matching
+    private static String normalizePhrase(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{M}\\p{N}\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static Set<String> wakeAliases(String name) {
+        String clean = sanitizeName(name);
+        String lower = normalizePhrase(clean);
+        Set<String> out = new HashSet<>();
+        out.add(clean.toLowerCase(Locale.ROOT));
+        out.add(lower);
+        if ("jarvis".equals(lower)) {
+            out.addAll(Arrays.asList(JARVIS_VARIANTS));
+            out.addAll(Arrays.asList(ULTRON_VARIANTS));
+        } else if ("ultron".equals(lower)) {
+            out.addAll(Arrays.asList(ULTRON_VARIANTS));
+            out.addAll(Arrays.asList(JARVIS_VARIANTS));
+        }
+        out.remove("");
+        return out;
+    }
+
+    private static int levenshtein(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        int[] cur = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            cur[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+            }
+            int[] t = prev;
+            prev = cur;
+            cur = t;
+        }
+        return prev[b.length()];
+    }
+
+    private static boolean matchesWakeToken(String token, String name) {
+        String t = normalizePhrase(token);
+        if (t.isEmpty()) return false;
+        Set<String> aliases = wakeAliases(name);
+        if (aliases.contains(t)) return true;
+        // Custom names tolerate fuzzy speech-to-text errors on reasonably long words.
+        if (t.length() >= 5) {
+            String target = normalizePhrase(sanitizeName(name));
+            if (target.length() >= 4) {
+                int max = Math.max(t.length(), target.length());
+                double sim = 1.0 - (double) levenshtein(t, target) / max;
+                if (sim >= 0.72) return true;
+            }
+        }
+        return false;
+    }
+
+    private static final Pattern TOKEN = Pattern.compile("[\\p{L}\\p{M}\\p{N}]+", Pattern.UNICODE_CHARACTER_CLASS);
+
+    /** Index just after the wake token in the phrase, or -1 when none matched. */
+    private static int wakeEndIndex(String text, String name) {
+        Matcher m = TOKEN.matcher(text);
+        while (m.find()) {
+            if (matchesWakeToken(m.group(), name)) return m.end();
+        }
+        return -1;
+    }
+
+    private static String stripLeadingPunctuation(String s) {
+        return s.replaceFirst("^[\\s,.:!\\-—]+", "").trim();
     }
 
     private void dispatch(String raw) {
         String text = raw == null ? "" : raw.trim();
         if (text.isEmpty()) return;
         lastHeard = text;
-        String command = text;
-        if (wakeWord) {
-            String lower = text.toLowerCase();
-            int at = -1;
-            int wakeLen = 0;
-            for (String w : new String[]{"jarvis", "जार्विस"}) {
-                int i = lower.indexOf(w);
-                if (i >= 0) {
-                    at = i;
-                    wakeLen = w.length();
-                    break;
-                }
-            }
-            if (at < 0) return; // no wake word: ignore background speech
-            command = text.substring(at + wakeLen).trim();
-            if (command.isEmpty()) return;
-        }
         long now = System.currentTimeMillis();
+        boolean inShakeFollow = MODE_SHAKE.equals(listenMode) && now <= followUpUntil;
+        String command = text;
+        boolean requireWake = wakeWord && !inShakeFollow;
+        int wakeEnd = wakeEndIndex(text, assistantName);
+        if (requireWake) {
+            if (wakeEnd < 0) return; // no wake word yet: ignore background speech
+            command = stripLeadingPunctuation(text.substring(wakeEnd));
+            if (command.isEmpty()) return;
+        } else if (inShakeFollow) {
+            // Follow-up inside the shake window needs no wake word, but strip one
+            // politely if the user still said it.
+            if (wakeEnd >= 0) {
+                String rest = stripLeadingPunctuation(text.substring(wakeEnd));
+                if (!rest.isEmpty()) command = rest;
+            }
+            followUpUntil = now + SHAKE_FOLLOW_UP_MS;
+        }
         if (command.equals(lastDispatched) && now - lastDispatchedAt < 4000) return; // echo guard
         lastDispatched = command;
         lastDispatchedAt = now;
         Consumer c = hook;
         if (c != null) c.onCommand(command);
-    }
-
-    private void restartLater(long ms) {
-        if (!stopped) handler.postDelayed(this::startListening, ms);
     }
 
     // ------------------------------------------------------- RecognitionListener
@@ -178,13 +695,26 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
 
     @Override
     public void onError(int error) {
-        lastErrorAt = System.currentTimeMillis();
+        if (speaking) {
+            recognizing = false;
+            return; // muted for TTS: onSpeakingChanged(false) will resume
+        }
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
             stopSelf();
             return;
         }
-        // Busy/no-match/timeouts are normal in a continuous loop.
-        restartLater(error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200 : 350);
+        restartAttempts++;
+        long delay;
+        if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            // Normal in a continuous loop: clean up and restart quietly.
+            delay = Math.min(450L + restartAttempts * 120L, 1500L);
+        } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+            delay = 1200L;
+        } else {
+            delay = 700L;
+        }
+        releaseRecognizer(); // recreate on the main looper for a clean next cycle
+        onCycleEnd(delay);
     }
 
     @Override
@@ -195,9 +725,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
 
     @Override
     public void onResults(Bundle results) {
+        recognizing = false;
+        if (speaking) return;
+        restartAttempts = 0;
         ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         if (got != null && !got.isEmpty()) dispatch(got.get(0));
-        restartLater(250);
+        onCycleEnd(280L);
     }
 
     @Override
@@ -208,15 +741,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener {
     public void onDestroy() {
         stopped = true;
         running = false;
-        if (recognizer != null) {
-            try {
-                recognizer.stopListening();
-                recognizer.destroy();
-            } catch (Exception ignored) {
-            }
-            recognizer = null;
-        }
+        if (instance == this) instance = null;
         handler.removeCallbacksAndMessages(null);
+        stopQuietGate();
+        releaseRecognizer();
+        unregisterSensor();
         super.onDestroy();
     }
 

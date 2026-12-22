@@ -35,6 +35,7 @@ import { automationStatus, captureScreen } from '../lib/orchestrator';
 import { voiceLoop, type JarvisStatus, type LoopState } from '../lib/voice/loop';
 import {
   GITHUB_TOKEN_KEY,
+  LISTEN_MODES,
   SEARCH_SECRET_KEY,
   getGithubBase,
   getGithubRepo,
@@ -46,8 +47,12 @@ import {
   setGithubRepo,
   setSearchEndpoint,
   type JarvisSettings,
+  type ListenMode,
   type TtsLang,
 } from '../lib/jarvis-settings';
+import { THEMES, getTheme, themeVoiceLine, type ThemeId } from '../lib/themes';
+import { sanitizeAssistantName } from '../lib/voice/fuzzy';
+import { onPhone, speakNative, stopNative } from '../lib/phone';
 import { openJarvis, type JarvisTab } from '../lib/jarvis-nav';
 import { SecureKeys } from '../lib/secure-keys';
 import {
@@ -268,6 +273,7 @@ function VoiceTab() {
   const [status, setStatus] = useState<JarvisStatus | null>(null);
   const [orb, setOrb] = useState<{ permission: boolean; running: boolean } | null>(null);
   const [prefs, setPrefs] = useState<JarvisSettings>(loadJarvisSettings);
+  const [nameDraft, setNameDraft] = useState(() => loadJarvisSettings().assistantName);
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
@@ -325,6 +331,59 @@ function VoiceTab() {
   const changeTts = (ttsLang: TtsLang) => setPrefs(saveJarvisSettings({ ttsLang }));
   const changeSpeaker = (speakerVerify: boolean) => setPrefs(saveJarvisSettings({ speakerVerify }));
 
+  const saveName = async () => {
+    const clean = sanitizeAssistantName(nameDraft);
+    const next = saveJarvisSettings({ assistantName: clean });
+    setPrefs(next);
+    setNameDraft(next.assistantName);
+    await voiceLoop.setAssistantName(next.assistantName);
+  };
+
+  const changeMode = async (mode: ListenMode) => {
+    const next = saveJarvisSettings({ listenMode: mode });
+    setPrefs(next);
+    await voiceLoop.setListenMode(mode).catch((e) => setErr(msg(e)));
+  };
+
+  const activateTheme = async (id: ThemeId) => {
+    const next = saveJarvisSettings({ theme: id });
+    setPrefs(next);
+    const theme = getTheme(next.theme);
+    setErr('');
+    await UltronAutomation.updateOverlay({
+      title: next.assistantName,
+      line: `${theme.name} active.`,
+      color: theme.accent,
+      visible: true,
+    }).catch(() => undefined);
+  };
+
+  const hearTheme = async (id: ThemeId) => {
+    const theme = getTheme(id);
+    const line = themeVoiceLine(theme, prefs.assistantName);
+    setErr('');
+    setBusy(`voice-${id}`);
+    try {
+      if (onPhone()) {
+        try {
+          stopNative();
+        } catch {
+          /* not speaking */
+        }
+        await speakNative(line, prefs.ttsLang);
+      } else if (typeof speechSynthesis !== 'undefined') {
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(line);
+        u.lang = prefs.ttsLang;
+        speechSynthesis.speak(u);
+      }
+    } catch (e) {
+      setErr(msg(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const t = text.trim();
@@ -369,8 +428,8 @@ function VoiceTab() {
       <Section
         title={bi('Voice Orb', 'Voice Orb', 'वॉइस ऑर्ब')}
         hint={bi(
-          'Hands-free loop: say "Jarvis …" and the agent acts or answers aloud in Hinglish. Sending a WhatsApp message always waits for your yes or tap.',
-          'Hands-free loop: "Jarvis …" bolo, agent Hinglish me kaam karta hai ya bolke jawab deta hai. WhatsApp message bhejne se pehle hamesha aapka haan ya tap chahiye.',
+          `Hands-free loop: say "${prefs.assistantName} …" and the agent acts or answers aloud in Hinglish. Sending a WhatsApp message always waits for your yes or tap.`,
+          `Hands-free loop: "${prefs.assistantName} …" bolo, agent Hinglish me kaam karta hai ya bolke jawab deta hai. WhatsApp message bhejne se pehle hamesha aapka haan ya tap chahiye.`,
         )}
       >
         <div className="sa-card hot">
@@ -415,10 +474,10 @@ function VoiceTab() {
           <Toggle
             checked={prefs.wakeWord}
             onChange={(on) => void changeWake(on)}
-            label={bi('Wake word "Jarvis"', 'Wake word "Jarvis"')}
+            label={bi(`Wake word "${prefs.assistantName}"`, `Wake word "${prefs.assistantName}"`)}
             hint={bi(
-              'On: only phrases containing "Jarvis" run. Off: everything heard runs, and the mic pauses briefly while the reply is spoken.',
-              'On: sirf "Jarvis" wale phrases chalte hain. Off: jo bhi sunai de wo chalta hai, aur jawab bolte waqt mic briefly pause hota hai.',
+              `On: only phrases containing "${prefs.assistantName}" run. Off: everything heard runs, and the mic pauses briefly while the reply is spoken.`,
+              `On: sirf "${prefs.assistantName}" wale phrases chalte hain. Off: jo bhi sunai de wo chalta hai, aur jawab bolte waqt mic briefly pause hota hai.`,
             )}
           />
           {ls.pending === 'sendWhatsApp' && (
@@ -445,7 +504,112 @@ function VoiceTab() {
       </Section>
 
       <Section
-        title={bi('Tell Jarvis what to do', 'Jarvis ko bolo kya karna hai')}
+        title={bi('Assistant identity', 'Assistant ki pehchaan')}
+        hint={bi(
+          'Change the name it answers to and the look of the HUD. The header, greetings, TTS, wake-word matcher and floating overlay all update.',
+          'Naam badlo jisse ye bulaya jata hai aur HUD ka look chuno. Header, greeting, TTS, wake-word matcher aur floating overlay sab update ho jate hain.',
+        )}
+      >
+        <div className="sa-card">
+          <b>{bi('Assistant name', 'Assistant ka naam')}</b>
+          <div className="sa-row">
+            <input
+              className="sa-in"
+              style={{ flex: 1, minWidth: 140 }}
+              value={nameDraft}
+              maxLength={24}
+              onChange={(e) => setNameDraft(e.target.value)}
+              placeholder="Jarvis"
+              aria-label={bi('Assistant name', 'Assistant ka naam')}
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              className="sa-btn primary"
+              disabled={!nameDraft.trim() || sanitizeAssistantName(nameDraft) === prefs.assistantName}
+              onClick={() => void saveName()}
+            >
+              {bi('Save name', 'Naam save karo')}
+            </button>
+          </div>
+          <p className="sa-hint">
+            {bi(
+              `Right now the wake word is "${prefs.assistantName}". Examples: Jarvis, Ultron, Friday, or any short name.`,
+              `Abhi wake word "${prefs.assistantName}" hai. Examples: Jarvis, Ultron, Friday, ya koi bhi chhota naam.`,
+            )}
+          </p>
+          <p className="sa-hint">
+            {bi('Listening mode', 'Listening mode')}
+          </p>
+          <div className="sa-chips">
+            {LISTEN_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={prefs.listenMode === m.id ? 'sa-chip on' : 'sa-chip'}
+                onClick={() => void changeMode(m.id)}
+                title={m.hint}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <p className="sa-hint">{LISTEN_MODES.find((m) => m.id === prefs.listenMode)?.hint}</p>
+        </div>
+
+        <div className="sa-card">
+          <b>{bi('HUD / voice modes', 'HUD / voice modes')}</b>
+          <p className="sa-hint">
+            {bi(
+              'Eight modes. Tap HEAR VOICE to preview in the assistant voice, or ACTIVATE to switch the HUD by tap. You can also say "Spider Mode", "Doom Mode", "Thunder Mode" or "Jarvis Mode".',
+              'Aath modes. HEAR VOICE se assistant ki aawaz me preview suno, ACTIVATE se HUD tap karke badlo. Bolkar bhi: "Spider Mode", "Doom Mode", "Thunder Mode" ya "Jarvis Mode".',
+            )}
+          </p>
+          <div className="sa-themes">
+            {THEMES.map((t) => {
+              const active = prefs.theme === t.id;
+              return (
+                <div
+                  key={t.id}
+                  className={`sa-theme ${active ? 'on' : ''}`}
+                  style={{ '--th': t.accent, '--th2': t.accent2 } as React.CSSProperties}
+                >
+                  <div className="sa-theme-top">
+                    <span className={`sa-theme-swatch fx-${t.effect}`} aria-hidden />
+                    <div>
+                      <b>{t.name}</b>
+                      <small>{t.tagline}</small>
+                    </div>
+                    {active && <span className="sa-badge on">{bi('active', 'chal raha')}</span>}
+                  </div>
+                  <p className="sa-theme-line" lang="hi">{themeVoiceLine(t, prefs.assistantName)}</p>
+                  <div className="sa-row">
+                    <button
+                      type="button"
+                      className="sa-btn sm"
+                      disabled={busy === `voice-${t.id}`}
+                      onClick={() => void hearTheme(t.id)}
+                    >
+                      <Volume2 size={13} aria-hidden />{' '}
+                      {busy === `voice-${t.id}` ? bi('Speaking…', 'Bol raha…') : bi('HEAR VOICE', 'HEAR VOICE')}
+                    </button>
+                    <button
+                      type="button"
+                      className={active ? 'sa-btn sm' : 'sa-btn sm primary'}
+                      onClick={() => void activateTheme(t.id)}
+                    >
+                      {active ? bi('ACTIVE', 'ACTIVE') : bi('ACTIVATE', 'ACTIVATE')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </Section>
+
+      <Section
+        title={bi(`Tell ${prefs.assistantName} what to do`, `${prefs.assistantName} ko bolo kya karna hai`)}
         hint={bi(
           'Same agent as the voice loop, typed. Examples: "Note likho: kal 10 baje meeting", "Yaad rakho: mujhe Hindi me jawab dena", "WhatsApp par Amit ko message bhejo ki kal aaunga", "Screen par kya hai?", "Self upgrade karo: accessibility automation".',
           'Voice loop wala hi agent, type karke. Examples: "Note likho: kal 10 baje meeting", "Yaad rakho: mujhe Hindi me jawab dena", "WhatsApp par Amit ko message bhejo ki kal aaunga", "Screen par kya hai?", "Self upgrade karo: accessibility automation".',
@@ -458,7 +622,7 @@ function VoiceTab() {
               style={{ flex: 1, minWidth: 160 }}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder={bi('Jarvis, …', 'Jarvis, …')}
+              placeholder={`${prefs.assistantName}, …`}
               autoComplete="off"
             />
             <button type="submit" className="sa-btn primary" disabled={!text.trim()}>
@@ -471,7 +635,7 @@ function VoiceTab() {
             <div className="sa-log" ref={turnsRef} aria-live="polite">
               {ls.turns.map((t) => (
                 <div key={t.id} className={`sa-turn ${t.who}`}>
-                  <b>{t.who === 'you' ? bi('You', 'Aap') : t.who === 'jarvis' ? 'Jarvis' : bi('Note', 'Note')}</b>
+                  <b>{t.who === 'you' ? bi('You', 'Aap') : t.who === 'jarvis' ? prefs.assistantName : bi('Note', 'Note')}</b>
                   <span>{t.text}</span>
                 </div>
               ))}

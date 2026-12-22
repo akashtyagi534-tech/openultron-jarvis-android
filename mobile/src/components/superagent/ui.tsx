@@ -259,4 +259,19 @@ export const SA_CSS = `
 .sa-kv dt{color:var(--muted,#cdaea9)}
 .sa-kv dd{margin:0;overflow-wrap:anywhere}
 .sa-divider{height:1px;background:var(--edge,rgba(255,255,255,.1));margin:2px 0}
+
+.sa-themes{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.sa-theme{display:flex;flex-direction:column;gap:8px;padding:11px;border-radius:16px;background:linear-gradient(160deg,color-mix(in srgb,var(--th) 13%,rgba(255,255,255,.03)),rgba(0,0,0,.18));border:1px solid color-mix(in srgb,var(--th) 30%,transparent)}
+.sa-theme.on{border-color:var(--th);box-shadow:0 0 22px color-mix(in srgb,var(--th) 32%,transparent)}
+.sa-theme-top{display:flex;align-items:center;gap:9px}
+.sa-theme-top>div{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+.sa-theme-top b{font-size:13.5px;font-weight:600;color:var(--th2)}
+.sa-theme-top small{font-size:10.5px;line-height:1.3;color:var(--muted,#cdaea9)}
+.sa-theme-swatch{flex:none;width:34px;height:34px;border-radius:50%;position:relative;background:radial-gradient(circle at 35% 35%,var(--th2),var(--th) 48%,rgba(0,0,0,.75) 78%);box-shadow:0 0 16px color-mix(in srgb,var(--th) 65%,transparent),inset 0 0 0 1.5px color-mix(in srgb,var(--th2) 60%,transparent)}
+.sa-theme-swatch.fx-web::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:repeating-conic-gradient(var(--th) 0 4deg,transparent 4deg 30deg);-webkit-mask:radial-gradient(circle,transparent 48%,#000 52%,#000 68%,transparent 72%);mask:radial-gradient(circle,transparent 48%,#000 52%,#000 68%,transparent 72%)}
+.sa-theme-swatch.fx-lightning{box-shadow:0 0 18px var(--th),0 0 0 2px color-mix(in srgb,var(--th) 45%,transparent),inset 0 0 0 1.5px var(--th2)}
+.sa-theme-swatch.fx-hex::after{content:"";position:absolute;inset:2px;border-radius:50%;background:repeating-conic-gradient(from 0deg,var(--th2) 0 8deg,transparent 8deg 60deg);-webkit-mask:radial-gradient(circle,transparent 36%,#000 40%,#000 62%,transparent 66%);mask:radial-gradient(circle,transparent 36%,#000 40%,#000 62%,transparent 66%)}
+.sa-theme-line{margin:0;font-size:11px;line-height:1.4;color:var(--muted,#cdaea9);min-height:2.8em;overflow-wrap:anywhere}
+.sa-theme .sa-row{gap:6px}
+.sa-theme .sa-btn.sm{flex:1;justify-content:center;padding:0 8px;font-size:11px}
 `;

@@ -1,9 +1,25 @@
 package com.ultron.mobile.automation;
 
+import android.Manifest;
 import android.accessibilityservice.AccessibilityService;
+import android.app.ActivityManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+
+import androidx.core.content.ContextCompat;
+
+import java.util.ArrayList;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -100,6 +116,10 @@ public class UltronAutomationPlugin extends Plugin {
     public void startJarvis(PluginCall call) {
         Intent i = new Intent(getContext(), JarvisVoiceService.class);
         i.putExtra("wakeWord", call.getBoolean("wakeWord", true));
+        String mode = call.getString("listenMode", "");
+        if (mode != null && !mode.isEmpty()) i.putExtra("listenMode", mode);
+        String name = call.getString("assistantName", "");
+        if (name != null && !name.isEmpty()) i.putExtra("assistantName", name);
         getContext().startForegroundService(i);
         JSObject ret = new JSObject();
         ret.put("running", true);
@@ -119,11 +139,173 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setListenMode(PluginCall call) {
+        JarvisVoiceService.setListenMode(call.getString("mode", "ON"));
+        Intent i = new Intent(getContext(), JarvisVoiceService.class);
+        i.putExtra("listenMode", call.getString("mode", "ON"));
+        if (JarvisVoiceService.isRunning()) {
+            // onStartCommand re-applies the mode (stops the quiet gate / recognizer,
+            // registers or unregisters the shake sensor).
+            getContext().startService(i);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setAssistantName(PluginCall call) {
+        JarvisVoiceService.setAssistantName(call.getString("name", "Jarvis"));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setJarvisSpeaking(PluginCall call) {
+        JarvisVoiceService.setSpeaking(call.getBoolean("speaking", false));
+        call.resolve();
+    }
+
+    @PluginMethod
     public void jarvisStatus(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("running", JarvisVoiceService.isRunning());
         ret.put("wakeWord", JarvisVoiceService.wakeWord());
         ret.put("lastHeard", JarvisVoiceService.lastHeard());
+        ret.put("listenMode", JarvisVoiceService.listenMode());
+        ret.put("assistantName", JarvisVoiceService.assistantName());
+        call.resolve(ret);
+    }
+
+    /**
+     * One-shot SpeechRecognizer for the main HUD / floating orb push-to-talk.
+     * Always created and started on the Android main looper and resolves with
+     * an empty string for silence/no-match instead of throwing a scary error.
+     */
+    @PluginMethod
+    public void listenOnce(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            call.reject("Microphone permission is off. Allow Microphone for Ultron.");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
+            call.reject("Speech recognition is not available on this phone.");
+            return;
+        }
+        final String lang = call.getString("lang", "en-IN");
+        final Handler main = new Handler(Looper.getMainLooper());
+        call.setKeepAlive(true);
+        main.post(() -> {
+            final SpeechRecognizer[] rec = new SpeechRecognizer[1];
+            final boolean[] done = new boolean[1];
+            Runnable finishEmpty = () -> {
+                if (done[0]) return;
+                done[0] = true;
+                try {
+                    if (rec[0] != null) rec[0].destroy();
+                } catch (Exception ignored) {
+                }
+                JSObject ret = new JSObject();
+                ret.put("text", "");
+                call.resolve(ret);
+            };
+            try {
+                rec[0] = SpeechRecognizer.createSpeechRecognizer(getContext());
+                rec[0].setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle params) {}
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onBufferReceived(byte[] buffer) {}
+                    @Override public void onEndOfSpeech() {}
+                    @Override public void onEvent(int eventType, Bundle params) {}
+                    @Override public void onPartialResults(Bundle partialResults) {}
+
+                    @Override
+                    public void onError(int error) {
+                        if (done[0]) return;
+                        done[0] = true;
+                        try {
+                            rec[0].destroy();
+                        } catch (Exception ignored) {
+                        }
+                        JSObject ret = new JSObject();
+                        ret.put("text", "");
+                        call.resolve(ret);
+                    }
+
+                    @Override
+                    public void onResults(Bundle results) {
+                        if (done[0]) return;
+                        done[0] = true;
+                        ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        String text = got != null && !got.isEmpty() ? got.get(0) : "";
+                        try {
+                            rec[0].destroy();
+                        } catch (Exception ignored) {
+                        }
+                        JSObject ret = new JSObject();
+                        ret.put("text", text);
+                        call.resolve(ret);
+                    }
+                });
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+                i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+                i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
+                rec[0].startListening(i);
+                // Safety timeout so a wedged recognizer never leaves the HUD spinning.
+                main.postDelayed(() -> {
+                    if (done[0]) return;
+                    try {
+                        if (rec[0] != null) rec[0].cancel();
+                    } catch (Exception ignored) {
+                    }
+                    finishEmpty.run();
+                }, 8000);
+            } catch (Exception e) {
+                finishEmpty.run();
+            }
+        });
+    }
+
+    /** Real battery percentage and RAM usage for the HUD status bar. */
+    @PluginMethod
+    public void deviceStats(PluginCall call) {
+        JSObject ret = new JSObject();
+        try {
+            BatteryManager bm = (BatteryManager) getContext().getSystemService(Context.BATTERY_SERVICE);
+            int pct = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
+            Intent batt = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            boolean charging = false;
+            if (batt != null) {
+                int status = batt.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                        || status == BatteryManager.BATTERY_STATUS_FULL;
+                if (pct < 0) {
+                    int level = batt.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                    int scale = batt.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                    if (level >= 0 && scale > 0) pct = Math.round(level * 100f / scale);
+                }
+            }
+            if (pct >= 0) ret.put("power", pct);
+            else ret.put("power", JSONObject.NULL);
+            ret.put("charging", charging);
+        } catch (Exception e) {
+            ret.put("power", JSONObject.NULL);
+            ret.put("charging", false);
+        }
+        try {
+            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            if (am != null) am.getMemoryInfo(mi);
+            if (mi.totalMem > 0) {
+                ret.put("memoryPct", Math.round((mi.totalMem - mi.availMem) * 100f / mi.totalMem));
+            } else {
+                ret.put("memoryPct", JSONObject.NULL);
+            }
+        } catch (Exception e) {
+            ret.put("memoryPct", JSONObject.NULL);
+        }
         call.resolve(ret);
     }
 
@@ -153,6 +335,17 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     /** True once when the app was opened by tapping the floating orb; clears the flag. */
+    /** Update the pass-through transcript overlay (touches still go to the app underneath). */
+    @PluginMethod
+    public void updateOverlay(PluginCall call) {
+        String title = call.getString("title", "");
+        String line = call.getString("line", "");
+        String color = call.getString("color", "");
+        boolean visible = call.getBoolean("visible", line != null && !line.isEmpty());
+        FloatingOrbService.updateHud(title, line, color, visible);
+        call.resolve();
+    }
+
     @PluginMethod
     public void consumeOrbVoice(PluginCall call) {
         boolean voice = false;
@@ -286,12 +479,45 @@ public class UltronAutomationPlugin extends Plugin {
             call.reject("Only http(s) links are allowed.");
             return;
         }
+        boolean isYouTube = false;
+        try {
+            String host = Uri.parse(url).getHost();
+            isYouTube = host != null && (host.endsWith("youtube.com") || host.endsWith("youtu.be"));
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        // For YouTube links, prefer the installed YouTube app directly; some
+        // phones have no browser or the browser drops the app link.
+        if (isYouTube) {
+            Intent yt = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            yt.setPackage("com.google.android.youtube");
+            yt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                getContext().startActivity(yt);
+                ret.put("opened", "youtube-search");
+                call.resolve(ret);
+                return;
+            } catch (Exception ignored) {
+                // fall through to generic / home launch
+            }
+        }
         try {
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(i);
-            call.resolve();
+            ret.put("opened", "url");
+            call.resolve(ret);
         } catch (Exception e) {
+            if (isYouTube) {
+                Intent home = getContext().getPackageManager().getLaunchIntentForPackage("com.google.android.youtube");
+                if (home != null) {
+                    home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(home);
+                    ret.put("opened", "youtube-home");
+                    call.resolve(ret);
+                    return;
+                }
+            }
             call.reject("Koi app is link ko nahi khol paya.");
         }
     }
@@ -424,9 +650,15 @@ public class UltronAutomationPlugin extends Plugin {
         worker.execute(() -> {
             try {
                 sleep(1800);
-                if (!openChatByName(svc, to)) throw new Exception("Contact nahi mila: " + to);
-                sleep(900);
-                if (!svc.typeText(message)) throw new Exception("Message box nahi mila.");
+                if (!to.isEmpty() && !openChatByName(svc, to)) throw new Exception("Contact nahi mila: " + to);
+                sleep(to.isEmpty() ? 300 : 900);
+                if (!message.isEmpty()) {
+                    // Paste through the clipboard and clear it shortly afterwards so
+                    // private message text does not linger in the clipboard.
+                    if (!svc.pasteAndClear(message) && !svc.typeText(message)) {
+                        throw new Exception("Message box nahi mila. Pehle kisi chat ko kholo.");
+                    }
+                }
                 call.resolve();
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? "WhatsApp could not be prepared." : e.getMessage());
@@ -453,8 +685,9 @@ public class UltronAutomationPlugin extends Plugin {
     private boolean openChatByName(UltronAccessibilityService svc, String name) throws InterruptedException {
         if (name.isEmpty()) return true; // already in a chat
         if (svc.tapText("Search") || svc.tapText("खोजें")) sleep(700);
-        if (!svc.typeText(name)) return false;
-        sleep(1000);
+        if (!svc.pasteAndClear(name) && !svc.typeText(name)) return false;
+        sleep(1100);
+        // Prefer an exact chat row match; fall back to the first matching label.
         return svc.tapText(name);
     }
 

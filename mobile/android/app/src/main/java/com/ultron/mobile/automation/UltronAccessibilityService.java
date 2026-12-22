@@ -7,7 +7,10 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -229,12 +232,66 @@ public class UltronAccessibilityService extends AccessibilityService {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
-        // Fallback for fields that refuse ACTION_SET_TEXT: focus, paste.
+        // Fallback for fields that refuse ACTION_SET_TEXT: focus, paste, then
+        // clear the clipboard so private message text does not linger.
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return false;
         cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
-        return edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        boolean ok = edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        scheduleClipboardClear(cm);
+        return ok;
+    }
+
+    /**
+     * Paste text into the focused editable field through the clipboard and
+     * always clear the clipboard shortly afterwards (WhatsApp messages etc.).
+     */
+    public boolean pasteAndClear(String text) {
+        AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
+        if (edit == null) return false;
+        edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null) return typeText(text);
+        cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
+        boolean ok = edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        if (!ok) {
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            ok = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        }
+        scheduleClipboardClear(cm);
+        return ok;
+    }
+
+    private void scheduleClipboardClear(ClipboardManager cm) {
+        final Context app = getApplicationContext();
+        new Handler(Looper.getMainLooper()).postDelayed(() -> clearClipboard(cm, app), 600);
+    }
+
+    private static void clearClipboard(ClipboardManager cm, Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                cm.clearPrimaryClip();
+            } else {
+                cm.setPrimaryClip(ClipData.newPlainText("", ""));
+            }
+        } catch (Exception ignored) {
+            try {
+                cm.setPrimaryClip(ClipData.newPlainText("", ""));
+            } catch (Exception ignored2) {
+            }
+        }
+        if (ctx != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.P && cm != null) {
+            // Old Android versions keep the empty primary clip; nothing else to clear.
+        }
+    }
+
+    /** Click any clickable node whose view id ends with ":id/<suffix>". */
+    public boolean tapIdSuffix(String suffix) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || suffix == null || suffix.isEmpty()) return false;
+        return clickByIdSuffix(root, suffix, 0);
     }
 
     public boolean pressAction(int action) {

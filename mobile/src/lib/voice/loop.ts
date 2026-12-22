@@ -13,7 +13,8 @@
 import type { PluginListenerHandle } from '@capacitor/core';
 import { UltronAutomation } from '../../plugins/automation';
 import { runIntent } from '../agent/executor';
-import { loadJarvisSettings } from '../jarvis-settings';
+import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
+import { getTheme } from '../themes';
 import { parseCommand, yesNo } from './commands';
 
 export type LoopStateName = 'off' | 'listening' | 'thinking' | 'confirming';
@@ -28,7 +29,13 @@ export type LoopState = {
   turns: Turn[];
 };
 
-export type JarvisStatus = { running: boolean; wakeWord: boolean; lastHeard: string };
+export type JarvisStatus = {
+  running: boolean;
+  wakeWord: boolean;
+  lastHeard: string;
+  listenMode?: ListenMode;
+  assistantName?: string;
+};
 
 const short = (s: string, n = 220): string => (s.length > n ? `${s.slice(0, n)}…` : s);
 
@@ -75,6 +82,22 @@ export class VoiceLoop {
     this.set({ turns: [] });
   }
 
+  /** Mirror the current line onto the pass-through floating HUD overlay. */
+  private overlay(line: string): void {
+    try {
+      const prefs = loadJarvisSettings();
+      const theme = getTheme(prefs.theme);
+      void UltronAutomation.updateOverlay({
+        title: prefs.assistantName,
+        line: short(line, 160),
+        color: theme.accent,
+        visible: !!line.trim(),
+      }).catch(() => undefined);
+    } catch {
+      /* browser/tests: overlay bridge is not there */
+    }
+  }
+
   private async attach(): Promise<void> {
     if (this.handle) return;
     this.handle = await UltronAutomation.addListener('voiceCommand', (e) => {
@@ -88,14 +111,32 @@ export class VoiceLoop {
     await h?.remove().catch(() => undefined);
   }
 
+  private nativeOpts() {
+    const prefs = loadJarvisSettings();
+    return { wakeWord: this.wake, listenMode: prefs.listenMode, assistantName: prefs.assistantName };
+  }
+
   async start(wakeWord = true): Promise<void> {
     if (this.running) return;
     this.wake = wakeWord;
-    await UltronAutomation.startJarvis({ wakeWord });
+    const prefs = loadJarvisSettings();
+    await UltronAutomation.startJarvis(this.nativeOpts());
     this.running = true;
     await this.attach();
     this.set({ state: 'listening' });
-    this.turn('system', wakeWord ? 'Hands-free on. Bolo "Jarvis …".' : 'Hands-free on. Bas bolo.');
+    const name = prefs.assistantName;
+    const msg =
+      prefs.listenMode === 'SHAKE'
+        ? `Shake mode on. Phone ko do baar hilao, phir bolo (8 second window).`
+        : prefs.listenMode === 'QUIET'
+          ? wakeWord
+            ? `Quiet mode on. Bolo "${name} …", bolne par sununga.`
+            : 'Quiet mode on. Bas bolo.'
+          : wakeWord
+            ? `Hands-free on. Bolo "${name} …".`
+            : 'Hands-free on. Bas bolo.';
+    this.turn('system', msg);
+    this.overlay(msg);
   }
 
   async stop(): Promise<void> {
@@ -105,11 +146,20 @@ export class VoiceLoop {
     await UltronAutomation.stopJarvis().catch(() => undefined);
     this.set({ state: 'off', pending: undefined });
     this.turn('system', 'Hands-free off.');
+    this.overlay('');
   }
 
   async setWakeWord(on: boolean): Promise<void> {
     this.wake = on;
     await UltronAutomation.setWakeWord({ on }).catch(() => undefined);
+  }
+
+  async setListenMode(mode: ListenMode): Promise<void> {
+    await UltronAutomation.setListenMode({ mode }).catch(() => undefined);
+  }
+
+  async setAssistantName(name: string): Promise<void> {
+    await UltronAutomation.setAssistantName({ name }).catch(() => undefined);
   }
 
   /**
@@ -139,15 +189,15 @@ export class VoiceLoop {
   private async say(text: string): Promise<void> {
     if (!text) return;
     const { speakNative } = await import('../phone');
-    // With the wake word on, our own speech has no "Jarvis", so the native
-    // recognizer ignores it. Without a wake word it could loop on our TTS:
-    // pause listening while speaking, then resume.
-    const pause = this.running && !this.wake;
-    if (pause) await UltronAutomation.stopJarvis().catch(() => undefined);
+    const prefs = loadJarvisSettings();
+    // Mute the native listener while our own TTS talks so it does not hear its
+    // own voice (important in QUIET and SHAKE follow-up mode).
+    const pause = this.running;
+    if (pause) await UltronAutomation.setJarvisSpeaking({ speaking: true }).catch(() => undefined);
     try {
-      await speakNative(short(text, 600), loadJarvisSettings().ttsLang).catch(() => undefined);
+      await speakNative(short(text, 600), prefs.ttsLang).catch(() => undefined);
     } finally {
-      if (pause && this.running) await UltronAutomation.startJarvis({ wakeWord: false }).catch(() => undefined);
+      if (pause && this.running) await UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
     }
   }
 
@@ -166,10 +216,12 @@ export class VoiceLoop {
     const text = raw.trim();
     if (!text) return;
     this.turn('you', text);
+    this.overlay(`You: ${text}`);
     this.set({ state: 'thinking', heard: text, reply: '' });
     try {
+      const prefs = loadJarvisSettings();
       if (this.pending) {
-        const yn = yesNo(text);
+        const yn = yesNo(text, prefs.assistantName);
         if (yn === 'unknown') {
           const ask = 'Haan ya nahi? Bhejna hai?';
           await this.say(ask);
@@ -183,7 +235,6 @@ export class VoiceLoop {
       // Optional speaker verification: only meaningful when a PC is linked
       // and a voice was learned there. Native hands-free audio has no PCM, so
       // the server's fail-open path applies (it never blocks on missing audio).
-      const prefs = loadJarvisSettings();
       if (prefs.speakerVerify) {
         const { isSynced } = await import('../phone');
         if (isSynced()) {
@@ -192,6 +243,7 @@ export class VoiceLoop {
           if (!verdict.owner) {
             const msg = 'Aawaz aapki nahi lag rahi, isliye command ignore kiya.';
             this.turn('system', msg);
+            this.overlay(msg);
             await this.say(msg);
             this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: msg });
             return;
@@ -199,11 +251,12 @@ export class VoiceLoop {
         }
       }
 
-      const reply = await runIntent(parseCommand(text), {
+      const reply = await runIntent(parseCommand(text, { assistantName: prefs.assistantName }), {
         onStatus: (s) => this.set({ state: 'thinking', heard: text, reply: s }),
       });
       if (reply.pending) this.pending = reply.pending;
       this.turn('jarvis', reply.text);
+      this.overlay(reply.text);
       await this.say(reply.text);
       this.set({
         state: reply.pending ? 'confirming' : this.running ? 'listening' : 'off',
@@ -214,6 +267,7 @@ export class VoiceLoop {
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Nahi ho paya: ${short(m, 240)}`);
+      this.overlay(`Error: ${short(m, 120)}`);
       await this.say(`Sorry, ye nahi ho paya: ${short(m, 200)}`);
       this.set({ state: this.running ? 'listening' : 'off', reply: m });
     }
@@ -230,6 +284,7 @@ export class VoiceLoop {
     if (!ok) {
       const msg = 'Theek hai, nahi bheja. Message WhatsApp me draft me khula hai.';
       this.turn('jarvis', msg);
+      this.overlay(msg);
       await this.say(msg);
       this.set({ state: doneState, pending: undefined, reply: msg });
       return;
@@ -238,11 +293,13 @@ export class VoiceLoop {
       await UltronAutomation.whatsappSend();
       const msg = 'Bhej diya.';
       this.turn('jarvis', msg);
+      this.overlay(msg);
       await this.say(msg);
       this.set({ state: doneState, pending: undefined, reply: msg });
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Send nahi hua: ${short(m, 240)}`);
+      this.overlay(`Send nahi hua: ${short(m, 120)}`);
       await this.say(`Send nahi hua: ${short(m, 180)}`);
       this.set({ state: doneState, pending: undefined, reply: m });
     }
@@ -259,6 +316,7 @@ export class VoiceLoop {
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Mic nahi chala: ${short(m, 200)}`);
+      this.overlay(`Mic nahi chala: ${short(m, 120)}`);
       this.set({ state: this.running ? 'listening' : 'off', reply: m });
     }
   }

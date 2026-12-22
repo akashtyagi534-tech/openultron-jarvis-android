@@ -41,17 +41,39 @@ afterEach(() => {
 
 describe('Jarvis settings', () => {
   it('uses safe defaults when nothing is saved', () => {
-    expect(loadJarvisSettings()).toEqual({ wakeWord: true, ttsLang: 'hi-IN', speakerVerify: false });
+    expect(loadJarvisSettings()).toEqual({
+      wakeWord: true,
+      ttsLang: 'hi-IN',
+      speakerVerify: false,
+      assistantName: 'Jarvis',
+      listenMode: 'ON',
+      theme: 'jarvis',
+    });
     expect(DEFAULT_JARVIS_SETTINGS.wakeWord).toBe(true);
   });
 
   it('merges patches and persists them', () => {
     const next = saveJarvisSettings({ wakeWord: false, ttsLang: 'en-IN' });
-    expect(next).toEqual({ wakeWord: false, ttsLang: 'en-IN', speakerVerify: false });
+    expect(next).toEqual({
+      wakeWord: false,
+      ttsLang: 'en-IN',
+      speakerVerify: false,
+      assistantName: 'Jarvis',
+      listenMode: 'ON',
+      theme: 'jarvis',
+    });
     expect(loadJarvisSettings()).toEqual(next);
 
     saveJarvisSettings({ speakerVerify: true });
-    expect(loadJarvisSettings()).toEqual({ wakeWord: false, ttsLang: 'en-IN', speakerVerify: true });
+    expect(loadJarvisSettings()).toMatchObject({ wakeWord: false, ttsLang: 'en-IN', speakerVerify: true });
+  });
+
+  it('stores a custom assistant name, listen mode and theme with validation', () => {
+    saveJarvisSettings({ assistantName: '  Friday  ', listenMode: 'SHAKE', theme: 'spider' });
+    expect(loadJarvisSettings()).toMatchObject({ assistantName: 'Friday', listenMode: 'SHAKE', theme: 'spider' });
+
+    saveJarvisSettings({ assistantName: '   ', listenMode: 'NOPE' as never, theme: 'nope' as never });
+    expect(loadJarvisSettings()).toMatchObject({ assistantName: 'Jarvis', listenMode: 'ON', theme: 'jarvis' });
   });
 
   it('falls back to defaults when storage is corrupt or has wrong types', () => {

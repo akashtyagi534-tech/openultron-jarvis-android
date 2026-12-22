@@ -139,3 +139,66 @@ describe('yesNo', () => {
     expect(yesNo('')).toBe('unknown');
   });
 });
+
+describe('upgraded phone intents', () => {
+  it('reads any notification or WhatsApp notifications aloud', () => {
+    expect(parseCommand('mera notification padho')).toEqual({ kind: 'readNotifications' });
+    expect(parseCommand('notifications sunao')).toEqual({ kind: 'readNotifications' });
+    expect(parseCommand('WhatsApp ke notifications padho')).toEqual({ kind: 'readNotifications', app: 'whatsapp' });
+    expect(parseCommand('mera notification clear karo').kind).toBe('chat');
+  });
+
+  it('parses plain WhatsApp compose requests without a verb', () => {
+    expect(parseCommand('WhatsApp Amit: kal aaunga')).toEqual({
+      kind: 'whatsapp',
+      to: 'Amit',
+      message: 'kal aaunga',
+      send: false,
+    });
+    expect(parseCommand('WhatsApp par Amit ko: kal aaunga bhej do')).toEqual({
+      kind: 'whatsapp',
+      to: 'Amit',
+      message: 'kal aaunga',
+      send: true,
+    });
+  });
+
+  it('uses fuzzy app matching and suggests a likely app for misheard names', () => {
+    expect(parseCommand('watsapp kholo')).toEqual({ kind: 'openApp', app: 'whatsapp' });
+    expect(parseCommand('yotube open karo')).toEqual({ kind: 'openApp', app: 'youtube' });
+    expect(parseCommand('whatsaap kholo')).toMatchObject({ kind: 'openApp', app: 'whatsapp' });
+    expect(parseCommand('calculator kholo')).toMatchObject({ kind: 'openUnknown', heard: 'calculator' });
+  });
+
+  it('switches themes by voice, including Jarvis Mode and accents', () => {
+    expect(parseCommand('Spider Mode')).toEqual({ kind: 'theme', theme: 'spider' });
+    expect(parseCommand('jarvis mode')).toEqual({ kind: 'theme', theme: 'jarvis' });
+    expect(parseCommand('Jarvis, activate Doom Mode')).toEqual({ kind: 'theme', theme: 'doom' });
+    expect(parseCommand('Thunder Mode lagao')).toEqual({ kind: 'theme', theme: 'thunder' });
+    expect(parseCommand('neon blue theme')).toEqual({ kind: 'theme', theme: 'neon' });
+  });
+
+  it('renames the assistant by voice and honours the custom name for wake stripping', () => {
+    expect(parseCommand('assistant name Friday rakho')).toEqual({ kind: 'setName', name: 'Friday' });
+    expect(stripWake('Friday YouTube kholo', 'Friday')).toBe('YouTube kholo');
+    expect(parseCommand('Friday YouTube kholo', { assistantName: 'Friday' })).toEqual({ kind: 'openApp', app: 'youtube' });
+    expect(hasWakeWord('Friday kya haal hai', 'Friday')).toBe(true);
+  });
+
+  it('answers offline maths and time requests', () => {
+    expect(parseCommand('2 plus 2 kitna hai')).toMatchObject({ kind: 'math', value: 4 });
+    expect(parseCommand('15% of 200')).toMatchObject({ kind: 'math', value: 30 });
+    expect(parseCommand('time kya hai')).toEqual({ kind: 'time', what: 'time' });
+    expect(parseCommand('aaj ki date batao')).toEqual({ kind: 'time', what: 'date' });
+  });
+
+  it('parses offline file tool commands', () => {
+    expect(parseCommand('meri files dikhao')).toEqual({ kind: 'file', action: 'list' });
+    expect(parseCommand('file notes.txt kholo')).toEqual({ kind: 'file', action: 'open', name: 'notes.txt' });
+    expect(parseCommand('notes.txt kholo')).toEqual({ kind: 'file', action: 'open', name: 'notes.txt' });
+    expect(parseCommand('notes.txt compress karo')).toEqual({ kind: 'file', action: 'compress', name: 'notes.txt' });
+    expect(parseCommand('notes.txt delete karo')).toEqual({ kind: 'file', action: 'delete', name: 'notes.txt' });
+    expect(parseCommand('file notes.txt ki details')).toEqual({ kind: 'file', action: 'details', name: 'notes.txt' });
+    expect(parseCommand('undo delete')).toEqual({ kind: 'file', action: 'undo' });
+  });
+});

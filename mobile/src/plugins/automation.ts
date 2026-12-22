@@ -38,12 +38,22 @@ export type AutomationStatus = {
   canCapture: boolean;
 };
 
+export type NativeListenMode = 'ON' | 'QUIET' | 'SHAKE';
+
+export type DeviceStats = {
+  power: number | null;
+  charging: boolean;
+  memoryPct: number | null;
+};
+
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
 export interface UltronAutomationPlugin {
   status(): Promise<AutomationStatus>;
   openSettings(options: { what: 'accessibility' | 'notifications' | 'app' | 'overlay' | 'install' }): Promise<void>;
   notifications(options?: { limit?: number; pkg?: string }): Promise<{ notifications: NotificationRow[] }>;
   clearNotifications(): Promise<void>;
+  /** Real battery percentage and RAM usage for the HUD status bar. */
+  deviceStats(): Promise<DeviceStats>;
   screenText(): Promise<{ text: string; pkg: string }>;
   screenNodes(): Promise<{ nodes: ScreenNode[]; pkg: string }>;
   tap(options: { text?: string; x?: number; y?: number }): Promise<void>;
@@ -51,21 +61,29 @@ export interface UltronAutomationPlugin {
   typeText(options: { text: string }): Promise<void>;
   press(options: { action: 'back' | 'home' | 'recents' }): Promise<void>;
   openApp(options: { app: TargetApp }): Promise<void>;
-  /** Opens an http(s) URL in the default handler (e.g. YouTube search). */
-  openUrl(options: { url: string }): Promise<void>;
+  /** Opens an http(s) URL in the default handler (e.g. YouTube search). Resolves with how it opened. */
+  openUrl(options: { url: string }): Promise<{ opened?: 'url' | 'youtube-search' | 'youtube-home' }>;
   shareText(options: { app: TargetApp; text: string }): Promise<void>;
   askApp(options: { app: TargetApp; prompt: string }): Promise<{ text: string; screen: string }>;
 
   // hands-free listener
-  startJarvis(options?: { wakeWord?: boolean }): Promise<{ running: boolean }>;
+  startJarvis(options?: { wakeWord?: boolean; listenMode?: NativeListenMode; assistantName?: string }): Promise<{ running: boolean }>;
   stopJarvis(): Promise<void>;
   setWakeWord(options: { on: boolean }): Promise<void>;
-  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string }>;
+  setListenMode(options: { mode: NativeListenMode }): Promise<void>;
+  setAssistantName(options: { name: string }): Promise<void>;
+  /** Mute the native listener while TTS speaks (avoids the loop hearing its own voice). */
+  setJarvisSpeaking(options: { speaking: boolean }): Promise<void>;
+  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string; listenMode?: NativeListenMode; assistantName?: string }>;
+  /** One-shot Android SpeechRecognizer on the main looper. Resolves '' on silence/no-match. */
+  listenOnce(options?: { lang?: string }): Promise<{ text: string }>;
 
-  // floating orb
+  // floating orb + pass-through HUD overlay
   showOrb(): Promise<void>;
   hideOrb(): Promise<void>;
   orbStatus(): Promise<{ permission: boolean; running: boolean }>;
+  /** Update the non-touchable overlay transcript (passes touches through to other apps). */
+  updateOverlay(options: { title?: string; line?: string; color?: string; visible?: boolean }): Promise<void>;
   /** One-shot check for a tap on the floating orb (cold start and warm resume). */
   consumeOrbVoice(): Promise<{ orbVoice: boolean }>;
 
