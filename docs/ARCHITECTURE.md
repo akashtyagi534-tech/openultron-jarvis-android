@@ -160,7 +160,7 @@ Still in localStorage (not secrets): the PC address, model choice, flags, chat h
 ## 10. Build and release
 
 - Local: `npm ci && npm run build && npx cap sync android && cd android && ./gradlew assembleDebug`.
-- CI (`.github/workflows/android.yml`): Node 22, Temurin 21, Android SDK; runs the web build, the unit tests, `cap sync`, `assembleDebug`, uploads the APK artifact. On a `v*` tag it attaches the APK to a GitHub release.
+- CI (`.github/workflows/android.yml`): Node 24, Temurin 21, Android SDK; runs the web build, the unit tests, `cap sync`, `assembleDebug`, uploads the APK artifact. On a `v*` tag it attaches the APK to a GitHub release.
 - The APK is debug-signed. For a store or a trusted release, add a release keystore in CI secrets and sign the release build (documented as next work).
 
 ## 11. Testing strategy

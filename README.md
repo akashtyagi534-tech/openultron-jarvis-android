@@ -32,7 +32,7 @@ Every permission is optional and revocable; the details, module APIs and securit
 
 ## Build
 
-Requires Node 22+, JDK 21 and the Android SDK (platform/build-tools as pinned by Capacitor). Everything is also built by CI: see [`.github/workflows/android.yml`](.github/workflows/android.yml).
+Requires Node 24+, JDK 21 and the Android SDK (platform/build-tools as pinned by Capacitor). Everything is also built by CI: see [`.github/workflows/android.yml`](.github/workflows/android.yml).
 
 ```bash
 cd mobile
