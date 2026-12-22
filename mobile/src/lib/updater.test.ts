@@ -3,7 +3,11 @@ import { keygenAsync, signAsync } from '@noble/ed25519';
 import { compareVersions, verifyManifest } from './updater';
 
 const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64');
+const b64 = (b: Uint8Array): string => {
+  let s = '';
+  for (const x of b) s += String.fromCharCode(x);
+  return btoa(s);
+};
 
 const manifest = {
   version: '1.1.0',

@@ -1,7 +1,7 @@
 {
   "version": "1.1.0",
   "versionCode": 2,
-  "apkUrl": "https://github.com/akashtyagi534-tech/openultron-jarvis/releases/download/v1.1.0/ultron-mobile-debug.apk",
+  "apkUrl": "https://github.com/akashtyagi534-tech/openultron-jarvis-android/releases/download/v1.1.0/ultron-mobile-debug.apk",
   "sha256": "REPLACE_WITH_node_scripts_sign-update.mjs_sha256_OUTPUT",
   "size": 0,
   "notes": "What changed in this version, in a sentence or two.",

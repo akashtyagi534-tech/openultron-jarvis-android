@@ -20,6 +20,8 @@ cd android && ./gradlew assembleDebug
 
 Or let GitHub Actions build it (`.github/workflows/android.yml`).
 
+> Building the APK **on the phone itself** is not supported: Google ships the Android build tools (`aapt2`) only for x86_64 hosts, so Gradle cannot run them on an ARM device. Use the CI workflow or an x86_64 PC.
+
 ## What runs where
 
 - **In the APK:** the HUD, chat with your own AI key, Android speech recognition and TTS, camera frames, pairing QR scan, Keystore secret storage, the approval-based updater.
