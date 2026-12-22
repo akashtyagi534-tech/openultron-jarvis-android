@@ -9,11 +9,14 @@
  *    unless the user explicitly asked which backend API is running.
  */
 import { sanitizeAssistantName } from './voice/fuzzy';
+import { loadExtendedPrefs } from './jarvis-prefs';
 
-export function assistantIdentityPrompt(name?: string): string {
+export function assistantIdentityPrompt(name?: string, ownerTitle?: string): string {
   const assistantName = sanitizeAssistantName(name);
+  const owner = (ownerTitle ?? loadExtendedPrefs().ownerTitle ?? 'Boss').trim() || 'Boss';
   return (
     `You are ${assistantName}, a personal hands-free Android phone assistant. ` +
+    `Address the user naturally as "${owner}" (for example "Bolo ${owner}"). ` +
     `You are NOT Nemotron, NVIDIA, OpenAI, or a generic language model. ` +
     `Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ` +
     `Answer naturally in short Hindi/Hinglish. ` +

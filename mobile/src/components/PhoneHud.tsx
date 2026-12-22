@@ -86,7 +86,8 @@ export function PhoneHud(p: {
   onScreenVision?: () => void;
   onQuickApp?: (app: TargetApp) => void;
   lang: string;
-  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | null;
+  brainMode?: 'cloud' | 'privacy';
+  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | null;
   pendingWhatsApp?: boolean;
   onConfirmSend?: (ok: boolean) => void;
   onSheet: (s: Sheet | null) => void;
@@ -256,6 +257,11 @@ export function PhoneHud(p: {
         <button type="button" className="ph-pill ph-tools-btn" onClick={() => setTools(true)}>
           <Wrench size={11} aria-hidden /> TOOLS
         </button>
+        {p.brainMode && (
+          <span className={`ph-pill ${p.brainMode === 'privacy' ? 'ph-pill-ok' : ''}`}>
+            {p.brainMode === 'privacy' ? 'LOCAL' : 'CLOUD'}
+          </span>
+        )}
         <span className="ph-pill">PWR {powerLabel}</span>
         <span className="ph-pill ph-ram-pill" aria-label={`RAM ${memLabel}`}>
           <span>RAM</span>
@@ -321,7 +327,9 @@ export function PhoneHud(p: {
               ? 'WhatsApp bhej doon?'
               : pendingKind === 'sendInstagram'
                 ? 'Instagram DM bhej doon?'
-                : 'Instagram post share kar doon?'}
+                : pendingKind === 'publishReel'
+                  ? 'Reel / Short post kar doon?'
+                  : 'Instagram post share kar doon?'}
           </b>
           <div>
             <button type="button" className="ph-confirm-yes" onClick={() => p.onConfirmSend?.(true)}>Haan</button>
@@ -349,7 +357,7 @@ export function PhoneHud(p: {
         </button>
         <button type="button" className="ph-qapp" onClick={() => p.onSheet('routines')}>
           <MonitorSmartphone size={16} style={{ color: 'var(--acc2)' }} aria-hidden />
-          <span>Routines</span>
+          <span>Skills</span>
         </button>
         <button type="button" className="ph-qapp" onClick={() => p.onSheet('chat')}>
           <MessageSquareText size={16} style={{ color: '#c8f7ff' }} aria-hidden />
@@ -413,7 +421,7 @@ export function PhoneHud(p: {
               <div className="ph-tabs" role="tablist">
                 {(['chat', 'agents', 'routines', 'studio', 'jarvis'] as const).map((t) => (
                   <button key={t} role="tab" aria-selected={p.sheet === t} onClick={() => p.onSheet(t)}>
-                    {{ chat: 'Chat', agents: 'Agents', routines: 'Routines', studio: 'Studio', jarvis: 'Jarvis' }[t]}
+                    {{ chat: 'Chat', agents: 'Agents', routines: 'Skills', studio: 'Studio', jarvis: 'Jarvis' }[t]}
                   </button>
                 ))}
               </div>

@@ -219,4 +219,18 @@ describe('upgraded phone intents', () => {
     );
     expect(rt.kind).toBe('scheduleRoutine');
   });
+
+  it('routes torch, hardware controls, alarms, morning briefing, and reel creation', () => {
+    expect(parseCommand('Hello Jarvis, torch on kar do')).toEqual({ kind: 'torch', on: true });
+    expect(parseCommand('torch band kar do')).toEqual({ kind: 'torch', on: false });
+    expect(parseCommand('volume up')).toEqual({ kind: 'deviceControl', action: 'volume_up' });
+    expect(parseCommand('bluetooth settings kholo')).toEqual({ kind: 'deviceControl', action: 'bluetooth_settings' });
+    expect(parseCommand('subah 7 baje alarm lagao')).toMatchObject({ kind: 'deviceControl', action: 'set_alarm', hour: 7, minute: 0 });
+    expect(parseCommand('Good morning briefing')).toEqual({ kind: 'morningBriefing' });
+    expect(parseCommand('Instagram mein AI tech pe Reel bana kar daal do')).toEqual({
+      kind: 'reel',
+      platform: 'instagram',
+      topic: 'AI tech',
+    });
+  });
 });

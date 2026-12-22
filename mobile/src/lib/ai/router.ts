@@ -8,7 +8,7 @@
  */
 import { SecureKeys } from '../secure-keys';
 
-export type Provider = 'gemini' | 'groq' | 'deepseek' | 'openrouter';
+export type Provider = 'gemini' | 'groq' | 'deepseek' | 'openrouter' | 'nvidia';
 
 export type PoolKey = { id: string; provider: Provider; key: string; label: string };
 
@@ -39,6 +39,12 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
     model: 'z-ai/glm-5.3:free',
     visionModel: 'google/gemma-4-26b-a4b-it:free',
   },
+  nvidia: {
+    name: 'NVIDIA NIM',
+    base: 'https://integrate.api.nvidia.com/v1',
+    model: 'meta/llama-3.1-70b-instruct',
+    visionModel: 'meta/llama-3.2-90b-vision-instruct',
+  },
 };
 
 const POOL = 'ai.keypool';
@@ -48,7 +54,8 @@ const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 export const keyId = (provider: Provider, key: string): string => `${provider}:${key.slice(-6)}`;
 
-const isProvider = (p: unknown): p is Provider => p === 'gemini' || p === 'groq' || p === 'deepseek' || p === 'openrouter';
+const isProvider = (p: unknown): p is Provider =>
+  p === 'gemini' || p === 'groq' || p === 'deepseek' || p === 'openrouter' || p === 'nvidia';
 
 /** Trim, drop empties and duplicates; ids are stable per provider+key. */
 export function normalizePool(input: Array<{ provider: string; key: string; label?: string }>): PoolKey[] {

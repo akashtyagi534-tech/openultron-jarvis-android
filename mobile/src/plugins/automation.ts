@@ -98,6 +98,33 @@ export interface UltronAutomationPlugin {
   // Music playback intent (keeps background voice service alive)
   playMusic(options: { query: string }): Promise<{ opened?: 'youtube-play' | 'youtube-search' | 'media' }>;
 
+  // Hardware & phone controls
+  setTorch(options: { on?: boolean }): Promise<{ on: boolean }>;
+  setShakeConfig(options: { enabled: boolean; sensitivity: 'low' | 'medium' | 'high' }): Promise<{ enabled: boolean; sensitivity: string }>;
+  deviceControl(options: {
+    action:
+      | 'volume_up'
+      | 'volume_down'
+      | 'volume_set'
+      | 'mute'
+      | 'unmute'
+      | 'media_play_pause'
+      | 'media_next'
+      | 'media_prev'
+      | 'set_brightness'
+      | 'wifi_settings'
+      | 'bluetooth_settings'
+      | 'display_settings'
+      | 'sound_settings'
+      | 'set_alarm';
+    value?: number;
+    hour?: number;
+    minute?: number;
+    label?: string;
+  }): Promise<{ ok?: boolean; action?: string; openedSettings?: boolean }>;
+  openAppByName(options: { name: string }): Promise<{ app: string; pkg: string }>;
+  prepareReelUpload(options: { app: 'instagram' | 'youtube'; caption: string }): Promise<{ staged: boolean; note?: string }>;
+
   addListener(event: 'notification', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
 }

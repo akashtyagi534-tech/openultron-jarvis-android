@@ -30,9 +30,14 @@ import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../identity';
 import { agentPipeline } from '../agents/pipeline';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
+import { isSkillEnabled } from '../skills/registry';
+import { buildMorningBriefing } from './morningBriefing';
+import { runReelPipeline } from './reelPipeline';
+import { runGeminiWebFallback } from './fallback';
+import { loadExtendedPrefs } from '../jarvis-prefs';
 import { getLang } from '../i18n';
 
-export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram';
+export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel';
 
 export type AgentReply = {
   text: string;
@@ -304,7 +309,69 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       }
       return { text: `${label} khol diya.` };
     }
+    case 'torch': {
+      if (!isSkillEnabled('torch')) {
+        return { text: 'Torch skill off hai. Skills & Routines me enable karo.', agent: 'emerald' };
+      }
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      try {
+        const res = await UltronAutomation.setTorch({ on: intent.on });
+        return {
+          text: res.on ? `Torch on kar diya ${owner}.` : `Torch band kar diya ${owner}.`,
+          agent: 'emerald',
+        };
+      } catch (e) {
+        return { text: `Torch toggle nahi hua: ${short(errMsg(e), 160)}`, agent: 'emerald' };
+      }
+    }
+    case 'deviceControl': {
+      if (!isSkillEnabled(intent.action === 'set_alarm' ? 'reminder' : 'torch')) {
+        return { text: 'Ye hardware skill off hai. Skills & Routines me on karo.', agent: 'emerald' };
+      }
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      try {
+        await UltronAutomation.deviceControl({
+          action: intent.action,
+          hour: intent.hour,
+          minute: intent.minute,
+          label: intent.label,
+        });
+        if (intent.action === 'set_alarm') {
+          return {
+            text: `Alarm set kar diya ${owner}: ${formatRoutineTime(intent.hour ?? 7, intent.minute ?? 0)}.`,
+            agent: 'jarvis',
+          };
+        }
+        return { text: `Ho gaya ${owner}: ${intent.action.replace(/_/g, ' ')}.`, agent: 'emerald' };
+      } catch (e) {
+        return { text: `Device action fail hua: ${short(errMsg(e), 160)}`, agent: 'emerald' };
+      }
+    }
+    case 'morningBriefing': {
+      if (!isSkillEnabled('morning_briefing')) {
+        return { text: 'Morning Briefing skill off hai. Skills & Routines me on karo.', agent: 'neon' };
+      }
+      deps.onStatus?.('Overnight messages aur reminders check kar raha hoon…');
+      const brief = await buildMorningBriefing({ markDone: true });
+      return { text: brief.text, agent: 'jarvis' };
+    }
+    case 'reel': {
+      if (!isSkillEnabled('daily_reel_post')) {
+        return { text: 'Daily Reel / Short skill off hai. Skills & Routines me enable karo.', agent: 'thunder' };
+      }
+      deps.onStatus?.(`${intent.topic} ke liye 4-step Reel pipeline start…`);
+      const out = await runReelPipeline(intent.topic, intent.platform, deps.onStatus);
+      return { text: out.text, pending: out.pending, agent: 'emerald' };
+    }
     case 'openUnknown': {
+      if (isSkillEnabled('open_app')) {
+        try {
+          const opened = await UltronAutomation.openAppByName({ name: intent.heard });
+          return { text: `${opened.app} khol diya.`, agent: 'spider' };
+        } catch {
+          // Fall through to suggestion / honest reply
+        }
+      }
       if (intent.suggestion && intent.label) {
         return {
           text: `Did you mean ${intent.label}? "${short(intent.heard, 40)}" sahi naam nahi laga. Bolo "${intent.label} kholo".`,
@@ -430,9 +497,23 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'chat':
     default: {
-      if (!intent.text) return { text: 'Haan, bolo.', agent: 'jarvis' };
+      if (!intent.text) return { text: `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: 'jarvis' };
       const aname = loadJarvisSettings().assistantName;
-      const raw = await askWithMemory(intent.text, { system: truthSystem(aname) });
+      let raw = '';
+      try {
+        raw = await askWithMemory(intent.text, { system: truthSystem(aname) });
+      } catch (e) {
+        if (loadExtendedPrefs().autoGeminiFallback && isSkillEnabled('gemini_fallback')) {
+          const fb = await runGeminiWebFallback(intent.text, { onStatus: deps.onStatus });
+          if (fb.action) {
+            if (fb.action.action === 'open_app' && fb.action.app in PKG_BY_APP) {
+              return runIntent({ kind: 'openApp', app: fb.action.app as TargetApp }, deps);
+            }
+          }
+          return { text: fb.text, agent: fb.source === 'gemini' ? 'thunder' : 'jarvis' };
+        }
+        throw e;
+      }
       const action = extractStructuredAction(raw);
       if (action) {
         if (action.action === 'open_app' && action.app in PKG_BY_APP) {

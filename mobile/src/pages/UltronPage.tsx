@@ -30,6 +30,8 @@ import { splitWake } from '../lib/voice/fuzzy';
 import { runIntent, type PendingAction } from '../lib/agent/executor';
 import { getTheme, type ThemeId } from '../lib/themes';
 import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
+import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
+import { buildMorningBriefing, shouldAutoRunMorningBriefing } from '../lib/agent/morningBriefing';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
 import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
 import { askAboutImage, captureScreen, readScreen } from '../lib/orchestrator';
@@ -280,10 +282,23 @@ export function UltronPage() {
     setPendingAction(v);
   }, []);
   const [bgRunning, setBgRunning] = useState(false);
+  const [extPrefs, setExtPrefs] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
   useEffect(() => {
     const sync = () => setJp(loadJarvisSettings());
+    const syncExt = () => {
+      const next = loadExtendedPrefs();
+      setExtPrefs(next);
+      if (onPhone()) {
+        void UltronAutomation.setShakeConfig({ enabled: next.shakeEnabled, sensitivity: next.shakeSensitivity }).catch(() => undefined);
+      }
+    };
+    syncExt();
     window.addEventListener(JARVIS_SETTINGS_EVENT, sync);
-    return () => window.removeEventListener(JARVIS_SETTINGS_EVENT, sync);
+    window.addEventListener(EXTENDED_PREFS_EVENT, syncExt);
+    return () => {
+      window.removeEventListener(JARVIS_SETTINGS_EVENT, sync);
+      window.removeEventListener(EXTENDED_PREFS_EVENT, syncExt);
+    };
   }, []);
   const [showSettings, setShowSettings] = useState(false);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
@@ -981,6 +996,11 @@ export function UltronPage() {
           } else if (currentPending === 'sendInstagram') {
             await UltronAutomation.instagramSend();
             await localReply('Instagram par bhej diya.', null, 'spider');
+          } else if (currentPending === 'publishReel') {
+            await UltronAutomation.tap({ text: 'Publish' })
+              .catch(() => UltronAutomation.tap({ text: 'Share' }))
+              .catch(() => UltronAutomation.tap({ text: 'Post' }));
+            await localReply('Publish / Share tap kar diya.', null, 'spider');
           } else {
             await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
             await localReply('Instagram share tap kar diya.', null, 'spider');
@@ -1276,6 +1296,11 @@ export function UltronPage() {
         } else if (action === 'sendInstagram') {
           await UltronAutomation.instagramSend();
           void announce('Instagram par bhej diya.');
+        } else if (action === 'publishReel') {
+          await UltronAutomation.tap({ text: 'Publish' })
+            .catch(() => UltronAutomation.tap({ text: 'Share' }))
+            .catch(() => UltronAutomation.tap({ text: 'Post' }));
+          void announce('Publish / Share tap kar diya.');
         } else {
           await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
           void announce('Instagram share tap kar diya.');
@@ -1556,12 +1581,23 @@ export function UltronPage() {
       const askText = (e as CustomEvent<{ ask?: string }>).detail?.ask;
       if (askText) say({ role: 'system', text: `Camera Vision active: ${askText}` });
     };
+    const onUnlock = () => {
+      if (!shouldAutoRunMorningBriefing()) return;
+      void buildMorningBriefing({ markDone: true })
+        .then((res) => {
+          say({ role: 'ultron', text: res.text });
+          void speakAsAgent(res.text, 'jarvis', jpRef.current.ttsLang);
+        })
+        .catch(() => undefined);
+    };
     window.addEventListener('ultron:routine-run', onWinRoutine);
     window.addEventListener('ultron:camera-ask', onCamAsk);
+    window.addEventListener('ultron:phone-unlock', onUnlock);
     return () => {
       void sub.then((h) => h.remove()).catch(() => undefined);
       window.removeEventListener('ultron:routine-run', onWinRoutine);
       window.removeEventListener('ultron:camera-ask', onCamAsk);
+      window.removeEventListener('ultron:phone-unlock', onUnlock);
     };
   }, [say]);
   // A tap on the floating orb brings the app forward and starts a one-shot listen.
@@ -1932,6 +1968,7 @@ export function UltronPage() {
           onScreenVision={() => void onScreenVision()}
           onQuickApp={(app) => void UltronAutomation.openApp({ app }).catch((e) => say({ role: 'system', text: `${app} open failed: ${String(e)}` }))}
           lang={settings.lang}
+          brainMode={extPrefs.brainMode}
           pendingAction={pendingAction}
           pendingWhatsApp={pendingAction === 'sendWhatsApp'}
           onConfirmSend={(ok) => void confirmSend(ok)}

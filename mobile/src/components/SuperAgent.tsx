@@ -55,6 +55,13 @@ import {
 import { THEMES, getTheme, themeVoiceLine, type ThemeId } from '../lib/themes';
 import { sanitizeAssistantName } from '../lib/voice/fuzzy';
 import { speakAsAgent } from '../lib/elevenlabs';
+import {
+  EXTENDED_PREFS_EVENT,
+  loadExtendedPrefs,
+  saveExtendedPrefs,
+  type ExtendedJarvisPrefs,
+  type ShakeSensitivity,
+} from '../lib/jarvis-prefs';
 import { openJarvis, type JarvisTab } from '../lib/jarvis-nav';
 import { SecureKeys } from '../lib/secure-keys';
 import {
@@ -1193,12 +1200,137 @@ function SettingsTab() {
       >
         <OnboardingChecklist />
       </Section>
+      <DualBrainSection />
       <KeyPoolSection />
       <SearchSection />
       <GithubSection />
       <LanguageSection />
       <SafetySection />
     </div>
+  );
+}
+
+function DualBrainSection() {
+  const [ext, setExt] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
+  const [ownerDraft, setOwnerDraft] = useState(() => loadExtendedPrefs().ownerTitle);
+  const [endpointDraft, setEndpointDraft] = useState(() => loadExtendedPrefs().localEndpoint);
+  const [modelDraft, setModelDraft] = useState(() => loadExtendedPrefs().localModel);
+
+  useEffect(() => {
+    const sync = () => {
+      const next = loadExtendedPrefs();
+      setExt(next);
+      setOwnerDraft(next.ownerTitle);
+      setEndpointDraft(next.localEndpoint);
+      setModelDraft(next.localModel);
+    };
+    window.addEventListener(EXTENDED_PREFS_EVENT, sync);
+    return () => window.removeEventListener(EXTENDED_PREFS_EVENT, sync);
+  }, []);
+
+  const updateShake = (patch: Partial<Pick<ExtendedJarvisPrefs, 'shakeEnabled' | 'shakeSensitivity'>>) => {
+    const next = saveExtendedPrefs(patch);
+    setExt(next);
+    void UltronAutomation.setShakeConfig({
+      enabled: next.shakeEnabled,
+      sensitivity: next.shakeSensitivity,
+    }).catch(() => undefined);
+  };
+
+  return (
+    <Section
+      title="Dual Brain, Owner & Shake-to-Wake"
+      hint="Privacy Mode me sensitive chats phone par local Ollama/Termux endpoint par rehti hain. Cloud Mode me Gemini, OpenRouter, NVIDIA NIM aur Groq automatically failover karte hain."
+    >
+      <div className="sa-card hot">
+        <b>Brain Mode</b>
+        <div className="sa-chips">
+          <button
+            type="button"
+            className={ext.brainMode === 'cloud' ? 'sa-chip on' : 'sa-chip'}
+            onClick={() => setExt(saveExtendedPrefs({ brainMode: 'cloud' }))}
+          >
+            Cloud Failover (Gemini / OR / NVIDIA / Groq)
+          </button>
+          <button
+            type="button"
+            className={ext.brainMode === 'privacy' ? 'sa-chip on' : 'sa-chip'}
+            onClick={() => setExt(saveExtendedPrefs({ brainMode: 'privacy' }))}
+          >
+            Privacy Mode (Local / Offline)
+          </button>
+        </div>
+
+        {ext.brainMode === 'privacy' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              className="sa-in"
+              value={endpointDraft}
+              onChange={(e) => setEndpointDraft(e.target.value)}
+              placeholder="http://127.0.0.1:11434"
+            />
+            <input
+              className="sa-in"
+              value={modelDraft}
+              onChange={(e) => setModelDraft(e.target.value)}
+              placeholder="qwen2.5:3b"
+            />
+            <button
+              type="button"
+              className="sa-btn sm primary"
+              onClick={() => setExt(saveExtendedPrefs({ localEndpoint: endpointDraft, localModel: modelDraft }))}
+            >
+              Save Local LLM
+            </button>
+          </div>
+        )}
+
+        <div className="sa-row" style={{ gap: 8 }}>
+          <input
+            className="sa-in"
+            style={{ flex: 1 }}
+            value={ownerDraft}
+            maxLength={24}
+            onChange={(e) => setOwnerDraft(e.target.value)}
+            placeholder="Boss"
+            aria-label="Owner title"
+          />
+          <button
+            type="button"
+            className="sa-btn sm primary"
+            onClick={() => setExt(saveExtendedPrefs({ ownerTitle: ownerDraft }))}
+          >
+            Save Owner Title
+          </button>
+        </div>
+
+        <Toggle
+          checked={ext.shakeEnabled}
+          onChange={(shakeEnabled) => updateShake({ shakeEnabled })}
+          label="Shake-to-Wake (double-shake)"
+          hint="Phone ko do baar hilate hi Jarvis hands-free sunna start kar dega."
+        />
+        <div className="sa-chips">
+          {(['low', 'medium', 'high'] as ShakeSensitivity[]).map((lvl) => (
+            <button
+              key={lvl}
+              type="button"
+              className={ext.shakeSensitivity === lvl ? 'sa-chip on' : 'sa-chip'}
+              onClick={() => updateShake({ shakeSensitivity: lvl })}
+            >
+              Sensitivity: {lvl.toUpperCase()}
+            </button>
+          ))}
+        </div>
+
+        <Toggle
+          checked={ext.autoGeminiFallback}
+          onChange={(autoGeminiFallback) => setExt(saveExtendedPrefs({ autoGeminiFallback }))}
+          label="Autonomous Gemini & Web Fallback"
+          hint="Samajh na aaye ya error aaye to live Web Search / Google Gemini app se pooch kar solve kare."
+        />
+      </div>
+    </Section>
   );
 }
 

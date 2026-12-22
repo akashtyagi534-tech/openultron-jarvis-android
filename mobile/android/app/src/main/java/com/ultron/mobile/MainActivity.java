@@ -1,6 +1,9 @@
 package com.ultron.mobile;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Bundle;
 import android.webkit.WebView;
 
@@ -15,6 +18,8 @@ import com.ultron.mobile.automation.UltronScreenPlugin;
 
 public class MainActivity extends BridgeActivity {
 
+    private BroadcastReceiver unlockReceiver;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // App-local plugins must be registered before the bridge starts.
@@ -26,6 +31,47 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RoutinePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+
+        // Dynamic ACTION_USER_PRESENT listener (Android 8+ restricts manifest receivers).
+        unlockReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent != null && Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                    emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:phone-unlock'))");
+                }
+            }
+        };
+        try {
+            registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_PRESENT));
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (unlockReceiver != null) {
+            try {
+                unregisterReceiver(unlockReceiver);
+            } catch (Exception ignored) {
+            }
+            unlockReceiver = null;
+        }
+        super.onDestroy();
+    }
+
+    private void emitWebEvent(String js) {
+        try {
+            Bridge b = getBridge();
+            WebView web = b != null ? b.getWebView() : null;
+            if (web == null) return;
+            web.post(() -> {
+                try {
+                    web.evaluateJavascript(js, null);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -40,25 +86,12 @@ public class MainActivity extends BridgeActivity {
         String routineId = intent.getStringExtra("routineId");
         if (!orb && (routineId == null || routineId.isEmpty())) return;
         setIntent(intent);
-        try {
-            Bridge b = getBridge();
-            WebView web = b != null ? b.getWebView() : null;
-            if (web == null) return;
-            web.post(() -> {
-                try {
-                    if (orb) {
-                        web.evaluateJavascript(
-                                "window.dispatchEvent(new CustomEvent('ultron:orb-voice'))", null);
-                    }
-                    if (routineId != null && !routineId.isEmpty()) {
-                        String safe = routineId.replaceAll("[^a-zA-Z0-9._-]", "");
-                        web.evaluateJavascript(
-                                "window.dispatchEvent(new CustomEvent('ultron:routine-run',{detail:'" + safe + "'}))", null);
-                    }
-                } catch (Exception ignored) {
-                }
-            });
-        } catch (Exception ignored) {
+        if (orb) {
+            emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:orb-voice'))");
+        }
+        if (routineId != null && !routineId.isEmpty()) {
+            String safe = routineId.replaceAll("[^a-zA-Z0-9._-]", "");
+            emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:routine-run',{detail:{routineId:'" + safe + "'}}))");
         }
     }
 }

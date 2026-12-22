@@ -13,6 +13,7 @@ import { answer, pcKeys, routes, type Route } from './brain';
 import { askRouted, loadPool } from './ai/router';
 import { assistantIdentityPrompt, stripVendorSelfIntro, userAskedBackendApi } from './identity';
 import { loadJarvisSettings } from './jarvis-settings';
+import { loadExtendedPrefs } from './jarvis-prefs';
 import { loadLink } from './phone';
 import { memoryContext, rememberTurn } from './memory/brain';
 import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
@@ -88,8 +89,62 @@ export const recentNotifications = (pkg = '', limit = 50) =>
   UltronAutomation.notifications({ pkg, limit });
 
 /**
- * The main agent entry point: asks the AI with relevant memories injected,
- * then quietly remembers the exchange for next time.
+ * Privacy Mode local/offline LLM call (Termux Ollama / llama.cpp / OpenAI-compatible).
+ * Never sends data to any cloud endpoint.
+ */
+export async function askLocalLlm(
+  prompt: string,
+  opts: { system?: string; signal?: AbortSignal; endpoint?: string; model?: string } = {},
+): Promise<string> {
+  const prefs = loadExtendedPrefs();
+  const base = (opts.endpoint ?? prefs.localEndpoint).replace(/\/+$/, '');
+  const model = opts.model ?? prefs.localModel;
+  const messages = [
+    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+    { role: 'user', content: prompt },
+  ];
+  const signal = opts.signal ?? AbortSignal.timeout(45_000);
+
+  // Try OpenAI-compatible /v1/chat/completions first (llama.cpp server & Ollama v0.1.24+).
+  try {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages, temperature: 0.6 }),
+      signal,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+    }
+  } catch {
+    // Fall through to native Ollama /api/chat.
+  }
+
+  try {
+    const res = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages, stream: false }),
+      signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { message?: { content?: string } };
+    const text = data.message?.content?.trim();
+    if (!text) throw new Error('Empty local LLM reply');
+    return text;
+  } catch (e) {
+    throw new Error(
+      `Privacy Mode local LLM (${base}) reachable nahi hai. Termux/Ollama start karo ya Settings me Cloud Mode chuno. (${e instanceof Error ? e.message : String(e)})`,
+    );
+  }
+}
+
+/**
+ * The main agent entry point: honours Dual Brain Mode (Privacy local LLM vs
+ * Cloud multi-key failover), injects relevant memories, and strips vendor
+ * self-introductions.
  */
 export async function askWithMemory(
   prompt: string,
@@ -97,22 +152,25 @@ export async function askWithMemory(
 ): Promise<string> {
   const context = await memoryContext(prompt).catch(() => '');
   const system = withIdentity([opts.system, context].filter(Boolean).join('\n\n'));
+  const ext = loadExtendedPrefs();
   let text: string;
-  const pool = await loadPool().catch(() => []);
-  if (pool.length) {
-    // The multi-key pool rotates across providers and fails over on errors.
-    // If every pooled key fails and the older routes exist, those are tried too.
-    try {
-      text = (await askRouted(prompt, { system, image: opts.image ?? null })).text;
-    } catch (poolError) {
-      try {
-        text = await askCloud(prompt, { ...opts, system });
-      } catch {
-        throw poolError;
-      }
-    }
+  if (ext.brainMode === 'privacy') {
+    text = await askLocalLlm(prompt, { system, signal: opts.signal });
   } else {
-    text = await askCloud(prompt, { ...opts, system });
+    const pool = await loadPool().catch(() => []);
+    if (pool.length) {
+      try {
+        text = (await askRouted(prompt, { system, image: opts.image ?? null })).text;
+      } catch (poolError) {
+        try {
+          text = await askCloud(prompt, { ...opts, system });
+        } catch {
+          throw poolError;
+        }
+      }
+    } else {
+      text = await askCloud(prompt, { ...opts, system });
+    }
   }
   text = stripVendorSelfIntro(text, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
   void rememberTurn(prompt, text);

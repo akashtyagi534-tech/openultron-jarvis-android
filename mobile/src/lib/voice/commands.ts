@@ -40,6 +40,28 @@ export type Intent =
   | { kind: 'readNotifications'; app?: TargetApp }
   | { kind: 'openApp'; app: TargetApp }
   | { kind: 'openUnknown'; heard: string; suggestion?: TargetApp; label?: string }
+  | { kind: 'torch'; on: boolean }
+  | {
+      kind: 'deviceControl';
+      action:
+        | 'volume_up'
+        | 'volume_down'
+        | 'mute'
+        | 'unmute'
+        | 'media_play_pause'
+        | 'media_next'
+        | 'media_prev'
+        | 'wifi_settings'
+        | 'bluetooth_settings'
+        | 'display_settings'
+        | 'sound_settings'
+        | 'set_alarm';
+      hour?: number;
+      minute?: number;
+      label?: string;
+    }
+  | { kind: 'morningBriefing' }
+  | { kind: 'reel'; platform: 'instagram' | 'youtube'; topic: string }
   | { kind: 'askApp'; app: 'gemini' | 'chatgpt'; prompt: string }
   | { kind: 'youtube'; query: string }
   | { kind: 'screen'; ask: string }
@@ -97,9 +119,10 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   if (!clean) return { kind: 'chat', text: '' };
 
   // 0. Daily / scheduled voice routines ("Jarvis suno, roz 8:00 baje ...").
-  // Skip note-taking commands like "note likho: kal 10 baje meeting".
+  // Skip note-taking commands like "note likho: kal 10 baje meeting" and plain clock alarms.
   const isNoteWrite = /\bnote\s*(?:likho|likh\s*do|likh|karo|save|[:\-])/i.test(low);
-  const routine = isNoteWrite ? null : parseRoutinePhrase(raw);
+  const isPlainAlarm = /\balarm\b/.test(low) && !/\b(roz|roj|daily|every\s*day|routine|gemini|instagram|insta|whatsapp|reel|short)\b/.test(low);
+  const routine = isNoteWrite || isPlainAlarm ? null : parseRoutinePhrase(raw);
   if (routine) {
     return {
       kind: 'scheduleRoutine',
@@ -110,6 +133,67 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       label: routine.label,
       steps: routine.steps,
     };
+  }
+
+  // 0a. Torch / flashlight ("torch on kar do", "flashlight band karo").
+  if (/\b(torch|flashlight|flash\s*light|light)\b|टॉर्च|फ्लैश/.test(low)) {
+    if (/\b(off|band|close|bujha|bujhao|disable)\b|बंद/.test(low)) return { kind: 'torch', on: false };
+    if (/\b(on|chalu|jala|jalao|open|enable|start)\b|चालू|जला/.test(low)) return { kind: 'torch', on: true };
+  }
+
+  // 0a2. Proactive Morning Briefing ("Good morning", "morning briefing", "subah ka update").
+  if (/(morning\s+briefing|good\s+morning|subah\s+ka\s+update|subah\s+ke\s+message|aaj\s+ka\s+briefing|सुबह\s+का\s+अपडेट)/.test(low)) {
+    return { kind: 'morningBriefing' };
+  }
+
+  // 0a3. Native hardware controls: volume, media, wifi/bluetooth/display/sound, alarm.
+  if (/\b(volume|awaaz|awaz|sound)\b/.test(low)) {
+    if (/\b(mute|band|chup|silent)\b/.test(low)) return { kind: 'deviceControl', action: 'mute' };
+    if (/\b(unmute|chalu)\b/.test(low)) return { kind: 'deviceControl', action: 'unmute' };
+    if (/\b(kam|down|lower|slow|ghata|ghatao)\b/.test(low)) return { kind: 'deviceControl', action: 'volume_down' };
+    if (/\b(badha|badhao|up|high|zyada|jyada|tez|louder|increase)\b/.test(low)) return { kind: 'deviceControl', action: 'volume_up' };
+  }
+  if (/\b(pause|resume|play\/pause)\b/.test(low) && !/(gaana|song|music|youtube)/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_play_pause' };
+  }
+  if (/\b(next\s+(song|track|gaana)|agla\s+gaana)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_next' };
+  }
+  if (/\b(prev(?:ious)?\s+(song|track|gaana)|pichhla\s+gaana)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_prev' };
+  }
+  if (/\b(wi-?fi|hotspot)\b/.test(low) && /(settings?|on|off|kholo|open|band|chalu)/.test(low)) {
+    return { kind: 'deviceControl', action: 'wifi_settings' };
+  }
+  if (/\bbluetooth\b/.test(low) && /(settings?|on|off|kholo|open|band|chalu)/.test(low)) {
+    return { kind: 'deviceControl', action: 'bluetooth_settings' };
+  }
+  if (/\bbrightness\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'display_settings' };
+  }
+  const alarmMatch = low.match(/\b(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*(am|pm|baje)?\s*(?:ka\s+|par\s+)?alarm\b/)
+    ?? low.match(/\balarm\b.*?\b(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*(am|pm|baje)?\b/);
+  if (alarmMatch && !/\b(roz|roj|daily|routine)\b/.test(low)) {
+    let hour = parseInt(alarmMatch[1], 10);
+    const minute = alarmMatch[2] ? parseInt(alarmMatch[2], 10) : 0;
+    const mer = alarmMatch[3] || '';
+    if (mer === 'pm' && hour < 12) hour += 12;
+    else if (mer === 'am' && hour === 12) hour = 0;
+    else if (/\b(shaam|sham|raat|evening|night)\b/.test(low) && hour < 12) hour += 12;
+    if (hour <= 23 && minute <= 59) {
+      return { kind: 'deviceControl', action: 'set_alarm', hour, minute, label: 'Jarvis Alarm' };
+    }
+  }
+
+  // 0a4. Autonomous Reel / YouTube Short creation (immediate, non-scheduled).
+  const isScheduled = /\b(roz|roj|daily|every\s*day|har\s*din|har\s*roz|schedule|routine)\b/.test(low);
+  if (!isScheduled && /\b(reels?|shorts?)\b/.test(low) && /(banao|bana|daal|post|upload|share|create)/.test(low)) {
+    const platform: 'instagram' | 'youtube' = /\b(youtube|yt|shorts?)\b/.test(low) && !/insta/.test(low) ? 'youtube' : 'instagram';
+    const topic = cleanText(
+      clean
+        .replace(/\b(instagram|insta|youtube|yt|mein|me|par|pe|ek|reel|reels|short|shorts|bana|banao|banakar|bana\s*kar|daal|daalo|post|upload|share|create|kar|karo|do|dena)\b/gi, ' '),
+    ) || 'trending tech tips';
+    return { kind: 'reel', platform, topic };
   }
 
   // 0b. Multi-agent pipeline ("Gemini se video banwa kar Instagram par post kar do").

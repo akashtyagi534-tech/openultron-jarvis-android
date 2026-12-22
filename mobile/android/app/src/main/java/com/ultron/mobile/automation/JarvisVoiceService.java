@@ -85,6 +85,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static volatile String lastHeard = "";
     private static volatile String assistantName = "Jarvis";
     private static volatile String listenMode = MODE_ON;
+    private static volatile boolean shakeEnabled = false;
+    private static volatile double shakeThreshold = 12.5;
     private static volatile boolean speaking = false;
     private static volatile JarvisVoiceService instance;
 
@@ -126,6 +128,25 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     public static void setListenMode(String mode) {
         listenMode = normalizeMode(mode);
         notifyUpdate();
+    }
+
+    public static void setShakeConfig(boolean enabled, String sensitivity) {
+        shakeEnabled = enabled;
+        String s = sensitivity == null ? "medium" : sensitivity.trim().toLowerCase(Locale.ROOT);
+        if ("high".equals(s)) shakeThreshold = 9.5;
+        else if ("low".equals(s)) shakeThreshold = 16.0;
+        else shakeThreshold = 12.5;
+        JarvisVoiceService svc = instance;
+        if (svc != null) {
+            svc.handler.post(() -> {
+                if (enabled || MODE_SHAKE.equals(listenMode)) svc.registerSensor();
+                else svc.unregisterSensor();
+            });
+        }
+    }
+
+    public static boolean isShakeEnabled() {
+        return shakeEnabled;
     }
 
     /** Mute/unmute while the web layer speaks TTS so the loop never hears itself. */
@@ -207,6 +228,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             if (intent.hasExtra("wakeWord")) wakeWord = intent.getBooleanExtra("wakeWord", true);
             if (intent.hasExtra("listenMode")) listenMode = normalizeMode(intent.getStringExtra("listenMode"));
             if (intent.hasExtra("assistantName")) assistantName = sanitizeName(intent.getStringExtra("assistantName"));
+            if (intent.hasExtra("shakeEnabled")) {
+                setShakeConfig(intent.getBooleanExtra("shakeEnabled", shakeEnabled),
+                        intent.getStringExtra("shakeSensitivity"));
+            }
         }
         stopped = false;
         running = true;
@@ -260,6 +285,9 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             registerSensor();
             // No microphone waiting: a double shake starts listening.
             return;
+        }
+        if (shakeEnabled) {
+            registerSensor();
         }
         startListening();
     }
@@ -544,11 +572,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (stopped || speaking || !MODE_SHAKE.equals(listenMode)) return;
+        if (stopped || speaking || (!MODE_SHAKE.equals(listenMode) && !shakeEnabled)) return;
         float x = event.values[0], y = event.values[1], z = event.values[2];
         double g = Math.sqrt(x * x + y * y + z * z);
         double linear = Math.abs(g - SensorManager.GRAVITY_EARTH);
-        if (linear < 13.0) return;
+        if (linear < shakeThreshold) return;
         long now = SystemClock.elapsedRealtime();
         if (now - lastShakePeakAt < 180) return; // one peak per strong movement
         lastShakePeakAt = now;
@@ -652,7 +680,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (text.isEmpty()) return;
         lastHeard = text;
         long now = System.currentTimeMillis();
-        boolean inShakeFollow = MODE_SHAKE.equals(listenMode) && now <= followUpUntil;
+        boolean inShakeFollow = (MODE_SHAKE.equals(listenMode) || shakeEnabled) && now <= followUpUntil;
         String command = text;
         boolean requireWake = wakeWord && !inShakeFollow;
         int wakeEnd = wakeEndIndex(text, assistantName);

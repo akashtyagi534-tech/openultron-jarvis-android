@@ -3,20 +3,28 @@ package com.ultron.mobile.automation;
 import android.Manifest;
 import android.accessibilityservice.AccessibilityService;
 import android.app.ActivityManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.AlarmClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.view.KeyEvent;
 
 import androidx.core.content.ContextCompat;
 
@@ -814,6 +822,251 @@ public class UltronAutomationPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Koi music/YouTube app gaana nahi chala paya.");
         }
+    }
+
+    // --------------------------------------------------- hardware & phone controls
+    private boolean torchState = false;
+
+    /** Toggle or explicitly set the device flashlight via CameraManager. */
+    @PluginMethod
+    public void setTorch(PluginCall call) {
+        try {
+            CameraManager cm = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            if (cm == null) {
+                call.reject("Camera service unavailable.");
+                return;
+            }
+            String chosen = null;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                Boolean hasFlash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                Integer lens = cc.get(CameraCharacteristics.LENS_FACING);
+                if (Boolean.TRUE.equals(hasFlash)
+                        && (lens == null || lens == CameraCharacteristics.LENS_FACING_BACK)) {
+                    chosen = id;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                call.reject("Is phone me flash/torch available nahi mila.");
+                return;
+            }
+            boolean target = call.getBoolean("on", !torchState);
+            cm.setTorchMode(chosen, target);
+            torchState = target;
+            JSObject ret = new JSObject();
+            ret.put("on", target);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Torch toggle nahi ho paya: " + (e.getMessage() == null ? "camera busy ya permission off" : e.getMessage()));
+        }
+    }
+
+    /** Configure Shake-to-Wake accelerometer sensitivity live. */
+    @PluginMethod
+    public void setShakeConfig(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", false);
+        String sensitivity = call.getString("sensitivity", "medium");
+        JarvisVoiceService.setShakeConfig(enabled, sensitivity);
+        JSObject ret = new JSObject();
+        ret.put("enabled", enabled);
+        ret.put("sensitivity", sensitivity);
+        call.resolve(ret);
+    }
+
+    /** Direct native device controls: volume, media, brightness, alarms, settings shortcuts. */
+    @PluginMethod
+    public void deviceControl(PluginCall call) {
+        String action = call.getString("action", "");
+        AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        try {
+            switch (action) {
+                case "volume_up":
+                    if (am != null) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                    break;
+                case "volume_down":
+                    if (am != null) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                    break;
+                case "mute":
+                    if (am != null) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
+                    break;
+                case "unmute":
+                    if (am != null) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI);
+                    break;
+                case "volume_set": {
+                    int pct = Math.max(0, Math.min(100, call.getInt("value", 50)));
+                    if (am != null) {
+                        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(max * pct / 100f), AudioManager.FLAG_SHOW_UI);
+                    }
+                    break;
+                }
+                case "media_play_pause":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                    break;
+                case "media_next":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT);
+                    break;
+                case "media_prev":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                    break;
+                case "set_brightness": {
+                    int pct = Math.max(5, Math.min(100, call.getInt("value", 50)));
+                    if (Settings.System.canWrite(getContext())) {
+                        Settings.System.putInt(getContext().getContentResolver(),
+                                Settings.System.SCREEN_BRIGHTNESS, Math.round(pct * 2.55f));
+                    } else {
+                        Intent disp = new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(disp);
+                        JSObject r = new JSObject();
+                        r.put("openedSettings", true);
+                        call.resolve(r);
+                        return;
+                    }
+                    break;
+                }
+                case "wifi_settings":
+                    getContext().startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    break;
+                case "bluetooth_settings":
+                    getContext().startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    break;
+                case "display_settings":
+                    getContext().startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    break;
+                case "sound_settings":
+                    getContext().startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    break;
+                case "set_alarm": {
+                    int hour = Math.max(0, Math.min(23, call.getInt("hour", 7)));
+                    int minute = Math.max(0, Math.min(59, call.getInt("minute", 0)));
+                    String label = call.getString("label", "Jarvis Alarm");
+                    Intent alarm = new Intent(AlarmClock.ACTION_SET_ALARM)
+                            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                            .putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                            .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(alarm);
+                    break;
+                }
+                default:
+                    call.reject("Unknown device control action: " + action);
+                    return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("action", action);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Device action failed: " + e.getMessage());
+        }
+    }
+
+    private static void dispatchMediaKey(AudioManager am, int keyCode) {
+        if (am == null) return;
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+    }
+
+    /** Launch ANY installed app by fuzzy label match (requires QUERY_ALL_PACKAGES). */
+    @PluginMethod
+    public void openAppByName(PluginCall call) {
+        String wanted = call.getString("name", "").trim().toLowerCase();
+        if (wanted.isEmpty()) {
+            call.reject("App ka naam batao.");
+            return;
+        }
+        PackageManager pm = getContext().getPackageManager();
+        Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        String bestPkg = null;
+        String bestLabel = null;
+        int bestScore = 0;
+        for (ResolveInfo ri : pm.queryIntentActivities(query, 0)) {
+            if (ri.activityInfo == null) continue;
+            String label = ri.loadLabel(pm).toString();
+            String low = label.toLowerCase();
+            int score = 0;
+            if (low.equals(wanted)) score = 100;
+            else if (low.startsWith(wanted)) score = 80;
+            else if (low.contains(wanted)) score = 60;
+            if (score > bestScore) {
+                bestScore = score;
+                bestPkg = ri.activityInfo.packageName;
+                bestLabel = label;
+            }
+        }
+        if (bestPkg == null) {
+            call.reject("Installed app nahi mila: " + wanted);
+            return;
+        }
+        Intent launch = pm.getLaunchIntentForPackage(bestPkg);
+        if (launch == null) {
+            call.reject(bestLabel + " launch nahi ho paya.");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(launch);
+        JSObject ret = new JSObject();
+        ret.put("app", bestLabel);
+        ret.put("pkg", bestPkg);
+        call.resolve(ret);
+    }
+
+    /**
+     * Stage a Reel/Short upload on Instagram or YouTube: copies caption + hashtags
+     * to clipboard, opens the app, and attempts to open Create/Reel/Shorts.
+     * NEVER taps the final public Post / Share / Publish button.
+     */
+    @PluginMethod
+    public void prepareReelUpload(PluginCall call) {
+        final String app = call.getString("app", "instagram");
+        final String caption = call.getString("caption", "");
+        final String pkg = "youtube".equals(app) ? "com.google.android.youtube" : "com.instagram.android";
+        if (!caption.isEmpty()) {
+            ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Jarvis Caption", caption));
+        }
+        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null) {
+            call.reject(app + " installed nahi hai.");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(launch);
+        final UltronAccessibilityService svc = UltronAccessibilityService.get();
+        if (svc == null) {
+            JSObject ret = new JSObject();
+            ret.put("staged", true);
+            ret.put("note", "Caption clipboard me copy kar diya hai; Create/Reel manual tap karo (Accessibility off hai).");
+            call.resolve(ret);
+            return;
+        }
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                sleep(1900);
+                if (!svc.tapDescription("create") && !svc.tapText("Create") && !svc.tapDescription("new post")) {
+                    // Leave app open on home screen honestly.
+                } else {
+                    sleep(800);
+                    if ("youtube".equals(app)) {
+                        svc.tapText("Create a Short");
+                    } else {
+                        svc.tapText("Reel");
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("staged", true);
+                ret.put("note", "App open kar diya aur caption clipboard me copy hai. Video choose karke confirm bolo.");
+                call.resolve(ret);
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("staged", true);
+                ret.put("note", "App khol diya aur caption ready hai.");
+                call.resolve(ret);
+            }
+        });
     }
 
     // ------------------------------------------------------------ helpers
