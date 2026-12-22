@@ -1,0 +1,458 @@
+/**
+ * Mobile-only additions to the HUD settings drawer:
+ *  - language for the mobile surfaces (Hinglish by default)
+ *  - the approval-based updater (signed manifest + checksum + audit log)
+ *  - the honest capability list
+ */
+import { useState } from 'react';
+import { useLang, bi, LANGS, setLang } from '../lib/i18n';
+import {
+  audit,
+  checkForUpdate,
+  downloadUpdate,
+  installUpdate,
+  getManifestUrl,
+  setManifestUrl,
+  getUpdatePublicKey,
+  setUpdatePublicKey,
+  latestGitHubRelease,
+  readAudit,
+  clearAudit,
+  type GitHubRelease,
+  type UpdateManifest,
+} from '../lib/updater';
+import { openExternal } from '../lib/platform';
+import { APP_VERSION } from '../lib/version';
+import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabilities';
+
+const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+const androidVersion = (): number | null => {
+  const m = navigator.userAgent.match(/Android\s+(\d+)/i);
+  return m ? Number(m[1]) : null;
+};
+
+const fileSize = (n?: number): string => (n ? `${(n / 1024 / 1024).toFixed(1)} MB` : '—');
+
+const when = (ts: number): string =>
+  new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+export function MobileExtras() {
+  useLang();
+  return (
+    <div className="mx">
+      <style>{CSS}</style>
+      <LanguageField />
+      <UpdatePanel />
+      <CapabilityPanel />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ language
+function LanguageField() {
+  const lang = useLang();
+  return (
+    <label className="mx-lang">
+      {bi('Language', 'Language', 'भाषा')}
+      <select value={lang} onChange={(e) => setLang(e.target.value as (typeof LANGS)[number]['id'])}>
+        {LANGS.map((l) => (
+          <option key={l.id} value={l.id}>
+            {l.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+// ------------------------------------------------------------------- updates
+type Phase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing';
+
+function UpdatePanel() {
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [manifest, setManifest] = useState<UpdateManifest | null>(null);
+  const [got, setGot] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [apkUri, setApkUri] = useState('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [url, setUrl] = useState(getManifestUrl());
+  const [pubkey, setPubkey] = useState(getUpdatePublicKey());
+  const [updateLog, setUpdateLog] = useState(readAudit());
+  const [release, setRelease] = useState<GitHubRelease | null>(null);
+  const [releaseBusy, setReleaseBusy] = useState(false);
+  const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing';
+  const compatible = !manifest?.minAndroid || (androidVersion() ?? 99) >= manifest.minAndroid;
+
+  const refreshAudit = () => setUpdateLog(readAudit());
+
+  const checkRelease = async () => {
+    setReleaseBusy(true);
+    setError('');
+    setNote('');
+    try {
+      setRelease(await latestGitHubRelease());
+    } catch (e) {
+      setError(msg(e));
+    } finally {
+      setReleaseBusy(false);
+    }
+  };
+
+  const check = async () => {
+    setPhase('checking');
+    setError('');
+    setNote('');
+    setManifest(null);
+    setApkUri('');
+    try {
+      const found = await checkForUpdate();
+      refreshAudit();
+      if (!found) {
+        setPhase('idle');
+        setNote(bi('You are up to date.', 'Aap latest version pe ho.', 'आप नवीनतम संस्करण पर हैं।'));
+        return;
+      }
+      setManifest(found.manifest);
+      setPhase('available');
+    } catch (e) {
+      setError(msg(e));
+      setPhase('idle');
+      refreshAudit();
+    }
+  };
+
+  const approve = async () => {
+    if (!manifest) return;
+    audit('approved', `You approved downloading ${manifest.version}.`, manifest.version);
+    setError('');
+    setGot(0);
+    setTotal(manifest.size ?? 0);
+    setPhase('downloading');
+    try {
+      const uri = await downloadUpdate(manifest, (g, t) => {
+        setGot(g);
+        if (t) setTotal(t);
+      });
+      setApkUri(uri);
+      setPhase('ready');
+    } catch (e) {
+      setError(msg(e));
+      setPhase('available');
+    } finally {
+      refreshAudit();
+    }
+  };
+
+  const reject = () => {
+    if (manifest) {
+      audit(
+        apkUri ? 'postponed' : 'rejected',
+        apkUri
+          ? `You did not install ${manifest.version}; the verified file stays in the cache until you do.`
+          : `You rejected ${manifest.version}. Nothing was downloaded.`,
+        manifest.version,
+      );
+    }
+    setManifest(null);
+    setApkUri('');
+    setPhase('idle');
+    setError('');
+    setNote(bi('Update rejected. Nothing was downloaded.', 'Update reject ho gaya. Kuch download nahi hua.'));
+    refreshAudit();
+  };
+
+  const install = async () => {
+    if (!manifest || !apkUri) return;
+    setError('');
+    setPhase('installing');
+    try {
+      await installUpdate(apkUri, manifest.version);
+      setNote(bi('Android’s installer is open. Confirm there to finish.', 'Android ka installer khul gaya. Finish karne ke liye wahan confirm karo.'));
+    } catch (e) {
+      setError(msg(e));
+    } finally {
+      setPhase('ready');
+      refreshAudit();
+    }
+  };
+
+  const saveConfig = () => {
+    const before = getManifestUrl();
+    const beforeKey = getUpdatePublicKey();
+    setManifestUrl(url);
+    setUpdatePublicKey(pubkey);
+    setUrl(getManifestUrl());
+    setPubkey(getUpdatePublicKey());
+    if (before !== getManifestUrl() || beforeKey !== getUpdatePublicKey()) {
+      audit('trust-changed', 'The update source or trusted public key was changed.');
+      refreshAudit();
+    }
+  };
+
+  const pct = total ? Math.min(100, Math.round((got / total) * 100)) : null;
+
+  return (
+    <section className="mx-sec" aria-label={bi('Updates', 'Updates')}>
+      <header className="mx-head">
+        <h3>{bi('Updates', 'Updates', 'अपडेट')}</h3>
+        <span className="mx-ver">v{APP_VERSION}</span>
+      </header>
+
+      <p className="mx-hint">
+        {bi(
+          'Updates are checked against a signed manifest. Nothing downloads or installs unless you approve it.',
+          'Updates signed manifest se check hote hain. Aap approve karo tabhi download ya install hota hai.',
+          'अपडेट हस्ताक्षरित मैनिफेस्ट से जाँचे जाते हैं। आपकी स्वीकृति के बिना कुछ डाउनलोड या इंस्टॉल नहीं होता।',
+        )}
+      </p>
+
+      <div className="mx-actions">
+        <button className="mx-primary" onClick={() => void check()} disabled={busy}>
+          {phase === 'checking'
+            ? bi('Checking…', 'Check ho raha hai…', 'जाँच हो रही है…')
+            : bi('Check signed update', 'Signed update check karo', 'हस्ताक्षरित अपडेट जाँचें')}
+        </button>
+        <button className="mx-secondary" onClick={() => void checkRelease()} disabled={releaseBusy || busy}>
+          {releaseBusy ? bi('Checking…', 'Check ho raha hai…') : bi('Check GitHub releases', 'GitHub releases dekho')}
+        </button>
+      </div>
+
+      {release && (
+        <article className="mx-card">
+          <div className="mx-row">
+            <b>{release.tag || release.name}</b>
+            {release.publishedAt && <span>{release.publishedAt.slice(0, 10)}</span>}
+            {release.hasApk && <span>APK</span>}
+          </div>
+          {release.body && <pre className="mx-release-body">{release.body.slice(0, 4000)}</pre>}
+          <p className="mx-hint">
+            {release.hasManifest
+              ? bi(
+                  'This release has a signed manifest: check it, then approve what you saw.',
+                  'Is release me signed manifest hai: check karo, phir jo dikha usko approve karo.',
+                )
+              : bi(
+                  'No signed manifest in this release, so it cannot be installed from here. Open the release page to read or download it yourself.',
+                  'Is release me signed manifest nahi hai, isliye yahan se install nahi ho sakta. Release page kholo.',
+                )}
+          </p>
+          <div className="mx-actions">
+            <button className="mx-secondary" onClick={() => void openExternal(release.url)}>
+              {bi('Open release page', 'Release page kholo')}
+            </button>
+            {release.hasManifest && (
+              <button className="mx-primary" onClick={() => void check()} disabled={busy}>
+                {bi('Check signed update', 'Signed update check karo')}
+              </button>
+            )}
+          </div>
+        </article>
+      )}
+
+      {manifest && (
+        <article className="mx-card">
+          <div className="mx-row">
+            <b>{manifest.version}</b>
+            {manifest.publishedAt && <span>{manifest.publishedAt}</span>}
+            <span>{fileSize(manifest.size)}</span>
+          </div>
+          {manifest.recommended && (
+            <p className="mx-reco">
+              <b>{bi('Why now: ', 'Ab kyun: ', 'अभी क्यों: ')}</b>
+              {manifest.recommended}
+            </p>
+          )}
+          {manifest.notes && <p className="mx-notes">{manifest.notes}</p>}
+          {!!manifest.securityChanges?.length && (
+            <div className="mx-security">
+              <b>{bi('Security and permission changes', 'Security aur permission changes', 'सुरक्षा और अनुमति बदलाव')}</b>
+              <ul>
+                {manifest.securityChanges.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!compatible && (
+            <p className="mx-error">
+              {bi(
+                `This update needs Android ${manifest.minAndroid} or newer.`,
+                `Ye update Android ${manifest.minAndroid} ya naya chahiye. Ye phone purana hai.`,
+              )}
+            </p>
+          )}
+
+          {phase === 'downloading' && (
+            <div className="mx-progress">
+              <progress max={100} value={pct ?? 0} aria-label={bi('Download progress', 'Download progress')} />
+              <span>
+                {pct !== null ? `${pct}%` : '…'} · {fileSize(got)}
+                {total ? ` / ${fileSize(total)}` : ''}
+              </span>
+            </div>
+          )}
+
+          {phase === 'available' && (
+            <div className="mx-actions">
+              <button className="mx-primary" onClick={() => void approve()} disabled={!compatible}>
+                {bi('Approve update', 'Update approve karo', 'अपडेट स्वीकृत करें')}
+              </button>
+              <button className="mx-secondary" onClick={reject}>
+                {bi('Reject', 'Reject', 'अस्वीकार')}
+              </button>
+            </div>
+          )}
+
+          {phase === 'ready' && (
+            <div className="mx-actions">
+              <button className="mx-primary" onClick={() => void install()}>
+                {bi('Install (Android asks again)', 'Install karo (Android phir poochega)', 'इंस्टॉल करें (Android फिर पूछेगा)')}
+              </button>
+              <button className="mx-secondary" onClick={reject}>
+                {bi('Not now', 'Abhi nahi', 'अभी नहीं')}
+              </button>
+            </div>
+          )}
+        </article>
+      )}
+
+      {note && <p className="mx-note">{note}</p>}
+      {error && <p className="mx-error" role="alert">{error}</p>}
+
+      <details className="mx-details">
+        <summary>{bi('Update source and trusted key', 'Update source aur trusted key', 'अपडेट स्रोत और विश्वसनीय कुंजी')}</summary>
+        <label>
+          {bi('Signed manifest URL', 'Signed manifest URL')}
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/update-manifest.json" inputMode="url" />
+        </label>
+        <label>
+          {bi('Trusted public key (hex)', 'Trusted public key (hex)')}
+          <input value={pubkey} onChange={(e) => setPubkey(e.target.value)} placeholder="32-byte Ed25519 public key" autoComplete="off" spellCheck={false} />
+        </label>
+        <p className="mx-hint">
+          {bi(
+            'Leave the key empty and update checks stay disabled. Generate a key with mobile/scripts/sign-update.mjs.',
+            'Key khali chhodo to update checks band rehte hain. Key mobile/scripts/sign-update.mjs se banao.',
+          )}
+        </p>
+        <button className="mx-secondary" onClick={saveConfig}>
+          {bi('Save', 'Save karo', 'सहेजें')}
+        </button>
+      </details>
+
+      <details className="mx-details" onToggle={(e) => e.currentTarget.open && refreshAudit()}>
+        <summary>{bi('Update history', 'Update history', 'अपडेट इतिहास')}</summary>
+        {updateLog.length ? (
+          <ol className="mx-audit">
+            {updateLog.slice(0, 12).map((a, i) => (
+              <li key={i}>
+                <b>{a.action}</b> {a.version ? `· ${a.version}` : ''}
+                <time>{when(a.ts)}</time>
+                <p>{a.detail}</p>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="mx-hint">{bi('Nothing yet.', 'Abhi kuch nahi.', 'अभी कुछ नहीं।')}</p>
+        )}
+        {!!updateLog.length && (
+          <button className="mx-secondary" onClick={() => (clearAudit(), refreshAudit())}>
+            {bi('Clear history', 'History clear karo', 'इतिहास साफ़ करें')}
+          </button>
+        )}
+      </details>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- capabilities
+function CapabilityPanel() {
+  const lang = useLang();
+  return (
+    <section className="mx-sec" aria-label={bi('Capabilities', 'Capabilities')}>
+      <header className="mx-head">
+        <h3>{bi('What this app can do', 'Ye app kya kar sakta hai', 'यह ऐप क्या कर सकता है')}</h3>
+      </header>
+      <p className="mx-hint">
+        {bi(
+          'Shown honestly: nothing is listed as working until it is implemented and tested.',
+          'Sach-sach: jo implement aur test nahi hua, use working nahi dikhaya jaata.',
+          'सच-सच: जो लागू और परीक्षित नहीं हुआ, उसे कार्यरत नहीं दिखाया जाता।',
+        )}
+      </p>
+      {(['phone', 'pc', 'unsupported'] as const).map((g) => (
+        <div key={g} className="mx-group">
+          <h4>{lang === 'en' ? GROUP_TITLE[g].en : GROUP_TITLE[g].hi}</h4>
+          <ul className="mx-caps">
+            {CAPABILITIES.filter((c) => c.group === g).map((c) => {
+              const a = AVAILABILITY_LABEL[c.availability];
+              return (
+                <li key={c.id}>
+                  <div className="mx-cap-head">
+                    <b>{lang === 'en' ? c.name : c.nameHi}</b>
+                    <span className={`mx-badge mx-${a.tone}`}>{lang === 'en' ? a.en : a.hi}</span>
+                  </div>
+                  <p>{lang === 'en' ? c.detail : c.detailHi}</p>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+const CSS = `
+.mx{display:flex;flex-direction:column;gap:22px;border-top:1px solid var(--edge,rgba(255,255,255,.13));padding-top:18px}
+.mx-lang{display:flex;flex-direction:column;gap:8px}
+.mx-sec{display:flex;flex-direction:column;gap:12px}
+.mx-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.mx-head h3{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc,#ff2a1f)}
+.mx-ver{font-size:13px;color:var(--muted,#cdaea9)}
+.mx-hint{margin:0;font-size:13px;line-height:1.45;color:var(--muted,#cdaea9)}
+.mx-primary,.mx-secondary{min-height:48px;padding:0 18px;border-radius:24px;font:500 15px "Geist Variable",sans-serif;border:1px solid transparent}
+.mx-primary{background:var(--acc,#ff2a1f);color:#fff}
+.mx-primary:disabled{opacity:.45}
+.mx-secondary{background:rgba(255,255,255,.07);color:var(--text,#fff3f0);border-color:var(--edge,rgba(255,255,255,.13))}
+.mx-card{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:20px;background:rgba(255,255,255,.05);border:1px solid var(--edge,rgba(255,255,255,.13))}
+.mx-release-body{margin:0;max-height:260px;overflow:auto;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.35);font:12.5px/1.45 "Cascadia Mono",Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.mx-row{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.mx-row b{font-size:20px}.mx-row span{font-size:13px;color:var(--muted,#cdaea9)}
+.mx-reco,.mx-notes{margin:0;font-size:14px;line-height:1.5}
+.mx-reco b{color:var(--acc,#ff2a1f)}
+.mx-security{padding:12px 14px;border-radius:14px;background:rgba(255,170,0,.12);border:1px solid rgba(255,170,0,.4);font-size:14px;line-height:1.45}
+.mx-security ul{margin:8px 0 0;padding-left:18px}
+.mx-error{margin:0;padding:10px 14px;border-radius:14px;background:rgba(255,42,31,.14);border:1px solid rgba(255,42,31,.45);font-size:14px;line-height:1.45}
+.mx-note{margin:0;font-size:14px;line-height:1.45;color:var(--text,#fff3f0)}
+.mx-actions{display:flex;gap:10px;flex-wrap:wrap}
+.mx-actions>*{flex:1;min-width:130px}
+.mx-progress{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted,#cdaea9)}
+.mx-progress progress{width:100%;height:10px;border:0;border-radius:5px;overflow:hidden;background:rgba(255,255,255,.1)}
+.mx-progress progress::-webkit-progress-bar{background:rgba(255,255,255,.1)}
+.mx-progress progress::-webkit-progress-value{background:var(--acc,#ff2a1f)}
+.mx-details{display:flex;flex-direction:column;gap:12px;padding-top:6px;border-top:1px solid var(--edge,rgba(255,255,255,.13))}
+.mx-details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-size:15px;color:var(--text,#fff3f0)}
+.mx-details summary::after{content:"+";margin-left:auto;font-size:20px;color:var(--muted,#cdaea9)}
+.mx-details[open] summary::after{content:"–"}
+.mx-details label{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted,#cdaea9)}
+.mx-details input{width:100%;height:48px;padding:0 14px;border-radius:14px;border:1px solid var(--edge,rgba(255,255,255,.13));background:rgba(0,0,0,.25);color:var(--text,#fff3f0);font:400 15px "Geist Variable",sans-serif}
+.mx-audit{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+.mx-audit li{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-size:13px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.04)}
+.mx-audit li b{font-size:13px;letter-spacing:.02em}
+.mx-audit li time{color:var(--muted,#cdaea9)}
+.mx-audit li p{grid-column:1/-1;margin:0;line-height:1.4;color:var(--muted,#cdaea9)}
+.mx-group{display:flex;flex-direction:column;gap:8px}
+.mx-group h4{margin:6px 0 0;font-size:14px;letter-spacing:.04em;color:var(--text,#fff3f0)}
+.mx-caps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.mx-caps li{padding:12px 14px;border-radius:16px;background:rgba(255,255,255,.04);border:1px solid var(--edge,rgba(255,255,255,.1))}
+.mx-cap-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.mx-cap-head b{font-size:15px}
+.mx-caps p{margin:6px 0 0;font-size:13px;line-height:1.45;color:var(--muted,#cdaea9)}
+.mx-badge{flex:none;font-size:11px;padding:4px 9px;border-radius:999px;letter-spacing:.02em}
+.mx-ok{background:rgba(75,224,138,.16);color:#4be08a;border:1px solid rgba(75,224,138,.4)}
+.mx-warn{background:rgba(255,170,0,.14);color:#ffc247;border:1px solid rgba(255,170,0,.4)}
+.mx-off{background:rgba(255,255,255,.07);color:var(--muted,#cdaea9);border:1px solid var(--edge,rgba(255,255,255,.13))}
+`;

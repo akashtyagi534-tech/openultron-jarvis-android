@@ -1,0 +1,28 @@
+# dependencies and builds
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Capacitor / Android build output
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/capacitor-cordova-android-plugins/
+mobile/android/app/src/main/assets/public/
+mobile/android/app/src/main/assets/capacitor.config.json
+mobile/android/app/src/main/assets/capacitor.plugins.json
+
+# secrets: update signing key and generated manifest
+mobile/update-key.json
+mobile/update-manifest.json
+
+# local env
+.env
+.env.*
+!.env.example
+
+# OS noise
+.DS_Store
+Thumbs.db
+*.log

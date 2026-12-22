@@ -1,0 +1,243 @@
+package com.ultron.mobile.automation;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Module 2: the app controller and text reader.
+ *
+ * It exposes the screen's AccessibilityNodeInfo hierarchy (all visible text),
+ * taps by text/id/coordinates, scrolls, types into fields and presses global
+ * buttons. Every action is triggered by a user command in the HUD - the
+ * service never acts on its own.
+ *
+ * Only available when the user turns on "Ultron" in Android's accessibility
+ * settings; the app checks that and says so instead of pretending.
+ */
+public class UltronAccessibilityService extends AccessibilityService {
+
+    private static volatile UltronAccessibilityService instance = null;
+
+    public static UltronAccessibilityService get() {
+        return instance;
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+    }
+
+    @Override
+    public void onDestroy() {
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // The HUD reads the hierarchy on demand; events are not stored.
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    // ------------------------------------------------------------- reading
+    private void collect(AccessibilityNodeInfo n, JSONArray out, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            String text = n.getText() == null ? "" : n.getText().toString().trim();
+            String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+            String hint = n.getHintText() == null ? "" : n.getHintText().toString().trim();
+            if (!text.isEmpty() || !desc.isEmpty() || n.isEditable()) {
+                JSONObject o = new JSONObject();
+                o.put("text", text);
+                o.put("desc", desc);
+                o.put("hint", hint);
+                o.put("cls", n.getClassName() == null ? "" : n.getClassName().toString());
+                o.put("id", n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName());
+                o.put("clickable", n.isClickable());
+                o.put("editable", n.isEditable());
+                o.put("scrollable", n.isScrollable());
+                o.put("enabled", n.isEnabled());
+                o.put("x", r.centerX());
+                o.put("y", r.centerY());
+                o.put("left", r.left);
+                o.put("top", r.top);
+                o.put("right", r.right);
+                o.put("bottom", r.bottom);
+                out.put(o);
+            }
+            for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), out, depth + 1);
+        } catch (Exception ignored) {
+            // A node can vanish while we walk the tree.
+        }
+    }
+
+    /** Every text-bearing node on screen, with its bounds. */
+    public JSONArray screenNodes() {
+        JSONArray out = new JSONArray();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null) collect(root, out, 0);
+        return out;
+    }
+
+    /** All visible text, one line per node, for the assistant to read. */
+    public String screenText() {
+        JSONArray nodes = screenNodes();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject o = nodes.optJSONObject(i);
+            if (o == null) continue;
+            String t = o.optString("text");
+            if (t.isEmpty()) t = o.optString("desc");
+            if (t.isEmpty()) continue;
+            if (sb.indexOf(t) >= 0) continue; // de-duplicate repeated labels
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(t);
+        }
+        return sb.toString();
+    }
+
+    public String activePackage() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        return root == null || root.getPackageName() == null ? "" : root.getPackageName().toString();
+    }
+
+    // ------------------------------------------------------------- acting
+    private AccessibilityNodeInfo findNode(String query, String role) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return null;
+        List<AccessibilityNodeInfo> matches = new ArrayList<>();
+        if (!query.isEmpty()) {
+            List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText(query);
+            if (byText != null) matches.addAll(byText);
+            List<AccessibilityNodeInfo> byId = root.findAccessibilityNodeInfosByViewId(query);
+            if (byId != null) matches.addAll(byId);
+        }
+        if (matches.isEmpty() && !query.isEmpty()) return null;
+        for (AccessibilityNodeInfo n : matches) {
+            if (n == null) continue;
+            if ("editable".equals(role) && !n.isEditable()) continue;
+            if ("clickable".equals(role) && !n.isClickable() && !hasClickableParent(n)) continue;
+            return n;
+        }
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    private boolean hasClickableParent(AccessibilityNodeInfo n) {
+        for (AccessibilityNodeInfo p = n.getParent(); p != null; p = p.getParent()) {
+            if (p.isClickable()) return true;
+        }
+        return false;
+    }
+
+    private boolean clickSelfOrParent(AccessibilityNodeInfo n) {
+        for (int i = 0; n != null && i < 8; i++, n = n.getParent()) {
+            if (n.isClickable() && n.isEnabled()) {
+                return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+        }
+        return false;
+    }
+
+    public boolean tapText(String text) {
+        AccessibilityNodeInfo n = findNode(text, "");
+        if (n == null) return false;
+        if (clickSelfOrParent(n)) return true;
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        return tap(r.centerX(), r.centerY());
+    }
+
+    public boolean tap(int x, int y) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 80))
+                .build();
+        return dispatchGesture(g, null, null);
+    }
+
+    public boolean swipe(int x1, int y1, int x2, int y2, int ms) {
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, Math.max(50, ms)))
+                .build();
+        return dispatchGesture(g, null, null);
+    }
+
+    private AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        if (n.isScrollable()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findScrollable(n.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    public boolean scroll(String direction) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo target = findScrollable(root, 0);
+        if (target != null) {
+            int action = "back".equals(direction)
+                    ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+            if (target.performAction(action)) return true;
+        }
+        // Gesture fallback: swipe up is "forward" (content moves down).
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        return "back".equals(direction)
+                ? swipe(w / 2, h / 3, w / 2, (h * 2) / 3, 300)
+                : swipe(w / 2, (h * 2) / 3, w / 2, h / 3, 300);
+    }
+
+    private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        if (n.isEditable() && n.isEnabled()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findEditable(n.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    public boolean typeText(String text) {
+        AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
+        if (edit == null) return false;
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+        // Fallback for fields that refuse ACTION_SET_TEXT: focus, paste.
+        edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null) return false;
+        cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
+        return edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+    }
+
+    public boolean pressAction(int action) {
+        return performGlobalAction(action);
+    }
+}
