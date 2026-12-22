@@ -143,21 +143,9 @@ export function setGithubBase(branch: string): void {
 }
 
 /**
- * Strict identity system prompt injected into every AI call so cloud models
- * (Nemotron/OpenRouter/Gemini/etc.) answer as the user's configured assistant.
+ * Strict identity system prompt, safe vendor filter, and backend question detector
+ * live in `lib/identity.ts` and are re-exported here for backwards compatibility.
  */
-export function assistantIdentityPrompt(name?: string): string {
-  const assistantName = sanitizeAssistantName(name ?? loadJarvisSettings().assistantName);
-  return (
-    `You are ${assistantName}, my personal hands-free Android assistant. ` +
-    'Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ' +
-    'Answer in natural short Hindi/Hinglish.'
-  );
-}
-
-/** True only when the user explicitly asks which backend API or model is running. */
-export function userAskedBackendApi(text: string): boolean {
-  return /\b(backend|api|provider|which model|what model|model name|kaun\s*sa model|kaun\s*si api|kis api|kon\s*sa model|llm)\b/i.test(text);
-}
+export { assistantIdentityPrompt, userAskedBackendApi, stripVendorSelfIntro } from './identity';
 
 export const isRepoSlug = (s: string): boolean => /^[\w.-]+\/[\w.-]+$/.test(s.trim());

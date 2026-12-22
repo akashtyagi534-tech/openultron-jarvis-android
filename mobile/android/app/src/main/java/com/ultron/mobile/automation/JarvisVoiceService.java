@@ -211,7 +211,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         stopped = false;
         running = true;
         applyMode();
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     private Notification buildNotification() {

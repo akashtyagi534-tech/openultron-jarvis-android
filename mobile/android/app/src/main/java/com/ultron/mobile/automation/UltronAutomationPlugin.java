@@ -12,6 +12,7 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -694,6 +695,125 @@ public class UltronAutomationPlugin extends Plugin {
         sleep(1100);
         // Prefer an exact chat row match; fall back to the first matching label.
         return svc.tapText(name);
+    }
+
+    // ---------------------------------------------------------- Instagram
+    /**
+     * Open Instagram, navigate to Direct Messages / search for the contact,
+     * paste the draft message and clear the clipboard. NEVER taps Send.
+     */
+    @PluginMethod
+    public void instagramCompose(PluginCall call) {
+        final String to = call.getString("to", "").trim();
+        final String message = call.getString("message", "");
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage("com.instagram.android");
+        if (launch == null) {
+            call.reject("Instagram is not installed.");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(launch);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                sleep(1900);
+                // Open Direct Messages inbox (top-right paper plane icon / Messages label).
+                if (!svc.tapDescription("message") && !svc.tapDescription("direct")
+                        && !svc.tapText("Messages") && !svc.tapIdSuffix("action_bar_inbox_button")) {
+                    // Already inside DMs or alternate layout — continue to search.
+                }
+                sleep(900);
+                if (!to.isEmpty()) {
+                    if (svc.tapText("Search") || svc.tapDescription("search") || svc.tapIdSuffix("search_edit_text")) {
+                        sleep(700);
+                    }
+                    if (!svc.pasteAndClear(to) && !svc.typeText(to)) {
+                        throw new Exception("Instagram search box nahi mila.");
+                    }
+                    sleep(1200);
+                    if (!svc.tapText(to) && !svc.tapDescription(to)) {
+                        throw new Exception("Instagram par contact nahi mila: " + to);
+                    }
+                    sleep(900);
+                }
+                if (!message.isEmpty()) {
+                    if (!svc.pasteAndClear(message) && !svc.typeText(message)) {
+                        throw new Exception("Instagram message box nahi mila. Pehle chat kholo.");
+                    }
+                }
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Instagram draft prepare nahi hua." : e.getMessage());
+            }
+        });
+    }
+
+    /** Tap Instagram's Send button after explicit user confirmation. */
+    @PluginMethod
+    public void instagramSend(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        worker.execute(() -> {
+            try {
+                sleep(300);
+                if (!svc.clickInstagramSendButton()) throw new Exception("Instagram Send button nahi mila.");
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    // ---------------------------------------------------------- Music
+    /**
+     * Play requested music via YouTube app search or MediaStore music intent
+     * while keeping JarvisVoiceService alive in the background.
+     */
+    @PluginMethod
+    public void playMusic(PluginCall call) {
+        final String query = call.getString("query", "").trim();
+        if (query.isEmpty()) {
+            call.reject("Kaun sa gaana bajana hai?");
+            return;
+        }
+        JSObject ret = new JSObject();
+        try {
+            Intent media = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+            media.putExtra(android.app.SearchManager.QUERY, query);
+            media.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+            media.setPackage("com.google.android.youtube");
+            media.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (media.resolveActivity(getContext().getPackageManager()) != null) {
+                getContext().startActivity(media);
+                ret.put("opened", "youtube-play");
+                call.resolve(ret);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            Intent ytSearch = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query)));
+            ytSearch.setPackage("com.google.android.youtube");
+            ytSearch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(ytSearch);
+            ret.put("opened", "youtube-search");
+            call.resolve(ret);
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            Intent anyMedia = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+            anyMedia.putExtra(android.app.SearchManager.QUERY, query);
+            anyMedia.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(anyMedia);
+            ret.put("opened", "media");
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Koi music/YouTube app gaana nahi chala paya.");
+        }
     }
 
     // ------------------------------------------------------------ helpers

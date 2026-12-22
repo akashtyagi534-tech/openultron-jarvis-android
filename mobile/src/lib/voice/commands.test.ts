@@ -201,4 +201,22 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('file notes.txt ki details')).toEqual({ kind: 'file', action: 'details', name: 'notes.txt' });
     expect(parseCommand('undo delete')).toEqual({ kind: 'file', action: 'undo' });
   });
+
+  it('routes Instagram open, Instagram DM, music, camera vision, pipeline, and routines', () => {
+    expect(parseCommand('Instagram open karo')).toEqual({ kind: 'openApp', app: 'instagram' });
+    expect(parseCommand('Instagram par Akash Tyagi ko hello bhejo')).toEqual({
+      kind: 'instagram',
+      to: 'Akash Tyagi',
+      message: 'hello',
+      send: true,
+    });
+    expect(parseCommand('Gaana bajao Kesariya')).toEqual({ kind: 'music', query: 'Kesariya' });
+    expect(parseCommand('camera mein kya dikh raha hai?').kind).toBe('camera');
+    expect(parseCommand('ye dekh ke batao').kind).toBe('camera');
+    expect(parseCommand('Gemini se video banwa kar Instagram par post kar do').kind).toBe('pipeline');
+    const rt = parseCommand(
+      'Jarvis suno, roz 8:00 baje Google Gemini khol kar mere liye ek achi si video banwana aur mere Instagram Akash Tyagi par post/send kar dena',
+    );
+    expect(rt.kind).toBe('scheduleRoutine');
+  });
 });

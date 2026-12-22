@@ -13,20 +13,26 @@ import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
-import { PhoneHud, useBack, type Sheet } from '../components/PhoneHud';
+import { PhoneHud, useBack, type PhoneLook, type Sheet } from '../components/PhoneHud';
+import { AgentsPipelineTab } from '../components/AgentsPipelineTab';
+import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileExtras } from '../components/MobileExtras';
 import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
 import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
 import { SuperAgent } from '../components/SuperAgent';
 import { onOpenJarvis, onOrbVoice, type JarvisTab } from '../lib/jarvis-nav';
-import { UltronAutomation } from '../plugins/automation';
+import { UltronAutomation, type TargetApp } from '../plugins/automation';
+import { JarvisRoutines } from '../plugins/routines';
 import { voiceLoop } from '../lib/voice/loop';
 import { parseCommand, yesNo } from '../lib/voice/commands';
 import { splitWake } from '../lib/voice/fuzzy';
-import { runIntent } from '../lib/agent/executor';
-import { getTheme } from '../lib/themes';
-import { JARVIS_SETTINGS_EVENT, assistantIdentityPrompt, loadJarvisSettings, saveJarvisSettings, userAskedBackendApi, type JarvisSettings } from '../lib/jarvis-settings';
+import { runIntent, type PendingAction } from '../lib/agent/executor';
+import { getTheme, type ThemeId } from '../lib/themes';
+import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
+import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
+import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
+import { askAboutImage, captureScreen, readScreen } from '../lib/orchestrator';
 import { AI_KEYS_EVENT, loadPool } from '../lib/ai/router';
 import { checkCloudLink } from '../lib/linkStatus';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
@@ -50,7 +56,7 @@ const USDT = '0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584';
 const CUPS = ['coffee', 'chai', 'tea', 'café', 'Kaffee', 'té', 'चाय']; // one cup, every language
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
-type Look = 'orb' | 'humanoid';
+type Look = PhoneLook;
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
@@ -177,9 +183,8 @@ function systemPrompt(s: Settings, brief = false, assistantName = 'Jarvis'): str
     );
   return (
     `${identity} ` +
-    'You cannot actually open apps, send messages or read notifications inside this chat path; never claim you did. Real phone actions run only when the user gives a direct command like "YouTube kholo" or "mera notification padho". ' +
     'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
-    `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
+    `${language} ${length} Never use markdown, lists or emoji unless emitting a structured tool action JSON block. ` +
     (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
     `The current time is ${new Date().toLocaleString()}.`
   );
@@ -187,16 +192,9 @@ function systemPrompt(s: Settings, brief = false, assistantName = 'Jarvis'): str
 
 function cleanForSpeech(text: string, creator = '', name = 'Jarvis', allowBackend = false): string {
   const by = creator ? `created by ${creator}` : 'created by my creator';
-  let out = text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
+  let out = stripVendorSelfIntro(text, name, allowBackend);
   if (!allowBackend) {
     out = out
-      // Guard against cloud models reverting to their default vendor persona.
-      .replace(/\b(a |an )?(large )?language model (called |named )?(Nemotron|Qwen|Gemma|GPT|Llama)[\w.-]*/gi, `${name}, your personal assistant`)
-      .replace(/\bNemotron(?:[\s-]*\d+(?:\.\d+)*)?(?:[\s-]*(?:Nano|Super|Ultra|Lightning|Omni|VL))*\b/gi, name)
-      .replace(/\b(trained|created|made|developed|built|powered) by (the )?(researchers |team )?(from |at )?(NVIDIA|OpenAI|Anthropic|Meta)(?:\s+(?:Corporation|researchers|team|AI))?/gi, by)
-      .replace(/\b(I'm|I am)\s+(?:NVIDIA|OpenAI|a\s+(?:large\s+)?language\s+model|an\s+AI\s+language\s+model)\b/gi, `I am ${name}`)
-      .replace(/\b(main|mai)\s+(?:ek\s+)?(?:large\s+)?language\s+model\s+(?:hoon|hu)\b/gi, `main ${name} hoon`)
-      .replace(/\b(a |an )?(large )?language model\b/gi, 'your personal assistant')
       .replace(/\b(created |made |built )?by (your|my|the user's) creator\b/gi, by)
       .replace(/\bbuilt on Ultron\b/gi, by);
   }
@@ -275,12 +273,13 @@ export function UltronPage() {
   const [jp, setJp] = useState<JarvisSettings>(loadJarvisSettings);
   const jpRef = useRef(jp);
   jpRef.current = jp;
-  const [pendingWa, setPendingWa] = useState(false);
-  const pendingWaRef = useRef(false);
-  const setPendingWaBoth = useCallback((v: boolean) => {
-    pendingWaRef.current = v;
-    setPendingWa(v);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const pendingActionRef = useRef<PendingAction | null>(null);
+  const setPendingBoth = useCallback((v: PendingAction | null) => {
+    pendingActionRef.current = v;
+    setPendingAction(v);
   }, []);
+  const [bgRunning, setBgRunning] = useState(false);
   useEffect(() => {
     const sync = () => setJp(loadJarvisSettings());
     window.addEventListener(JARVIS_SETTINGS_EVENT, sync);
@@ -397,8 +396,12 @@ export function UltronPage() {
     setCloudLinked(online);
   }, []);
   const relink = useCallback(async () => {
+    if (onPhone()) {
+      setLinkState('standalone');
+      await refreshCloudLink();
+      return;
+    }
     const ok = await checkLink();
-    if (onPhone()) setLinkState(ok ? 'synced' : 'standalone');
     await refreshCloudLink();
     // Shared chat: show where you left off (on the PC or the phone), and remember it.
     const past = await fetchHistory();
@@ -411,7 +414,6 @@ export function UltronPage() {
     void relink();
     if (!onPhone()) return;
     const poll = () => {
-      void checkLink().then((ok) => setLinkState(ok ? 'synced' : 'standalone'));
       void refreshCloudLink();
     };
     const id = setInterval(poll, 15000);
@@ -450,8 +452,9 @@ export function UltronPage() {
   type Bounty = { active: string | null; recent?: boolean; in_scope?: string[]; counts?: Record<string, number>; findings?: Finding[] };
   const [bounty, setBounty] = useState<Bounty>({ active: null });
 
-  // Active bug-bounty session + findings, refreshed often (they grow during recon).
+  // Active bug-bounty session + findings (desktop only).
   useEffect(() => {
+    if (onPhone()) return;
     const load = () =>
       fetch(hub() + '/v1/ultron/bugbounty', { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
@@ -475,6 +478,7 @@ export function UltronPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [cpuHist, setCpuHist] = useState<number[]>([]);
   useEffect(() => {
+    if (onPhone()) return;
     const load = () =>
       fetch(hub() + '/v1/ultron/stats', { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
@@ -549,8 +553,12 @@ export function UltronPage() {
 
   // Ultron's look (orb or humanoid) is saved on the server, so a voice command, this panel and the
   // Settings page agree. It is kept apart from the orb settings: switching must not restart the mic loop.
-  const [look, setLookState] = useState<Look>(() => (onPhone() && localStorage.getItem('ultron.look') === 'humanoid' ? 'humanoid' : 'orb'));
-  const lookRef = useRef<Look>('orb');
+  const [look, setLookState] = useState<Look>(() => {
+    if (!onPhone()) return 'orb';
+    const saved = localStorage.getItem('ultron.look');
+    return saved === 'orb' || saved === 'humanoid' ? saved : 'blueprint';
+  });
+  const lookRef = useRef<Look>(look);
   lookRef.current = look;
   const setLook = (v: Look) => {
     setLookState(v);
@@ -891,7 +899,7 @@ export function UltronPage() {
     markSpoke(); // keep filtering echo of the cut-off reply
     abortRef.current?.abort();
     abortRef.current = null;
-    if (onPhone()) stopNative();
+    if (onPhone()) stopAgentSpeech();
     else speechSynthesis.cancel();
     try {
       sourceRef.current?.stop();
@@ -931,7 +939,7 @@ export function UltronPage() {
       }
 
       const allowBackend = userAskedBackendApi(text);
-      const localReply = async (raw: string, keepPending = false) => {
+      const localReply = async (raw: string, keepPending: PendingAction | null = null, agentId?: ThemeId) => {
         const aname = jpRef.current.assistantName;
         const shown = cleanForSpeech(raw, s.creator, aname, allowBackend);
         say({ role: 'ultron', text: shown });
@@ -939,7 +947,7 @@ export function UltronPage() {
         replyRef.current = shown;
         go('speaking');
         if (onPhone()) {
-          await speakNative(shown, /[\u0900-\u097f]/.test(shown) ? 'hi-IN' : s.lang).catch(() => undefined);
+          await speakAsAgent(shown, agentId ?? jpRef.current.theme ?? 'jarvis', /[\u0900-\u097f]/.test(shown) ? 'hi-IN' : s.lang).catch(() => undefined);
         } else {
           await playBrowser(shown, runId);
         }
@@ -948,47 +956,59 @@ export function UltronPage() {
         awakeRef.current = Date.now() + FOLLOW_UP_MS;
         setAwakeUntil(awakeRef.current);
         abortRef.current = null;
-        if (keepPending) setPendingWaBoth(true);
+        if (keepPending) setPendingBoth(keepPending);
         resume();
       };
 
-      // Pending WhatsApp confirmation (voice, typed, or on-screen buttons).
-      if (pendingWaRef.current) {
+      // Pending outbound confirmation (WhatsApp / Instagram DM / Instagram post).
+      if (pendingActionRef.current) {
+        const currentPending = pendingActionRef.current;
         const yn = yesNo(text, jpRef.current.assistantName);
         if (yn === 'unknown') {
-          await localReply('Bhej doon? Haan ya nahi?', true);
+          await localReply('Haan ya nahi?', currentPending, 'emerald');
           return;
         }
-        setPendingWaBoth(false);
+        setPendingBoth(null);
         if (yn === 'no') {
-          await localReply('Theek hai, nahi bheja. Message WhatsApp me draft me khula hai.');
+          const where = currentPending === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
+          await localReply(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`, null, 'emerald');
           return;
         }
         try {
-          await UltronAutomation.whatsappSend();
-          await localReply('Bhej diya.');
+          if (currentPending === 'sendWhatsApp') {
+            await UltronAutomation.whatsappSend();
+            await localReply('Bhej diya.', null, 'spider');
+          } else if (currentPending === 'sendInstagram') {
+            await UltronAutomation.instagramSend();
+            await localReply('Instagram par bhej diya.', null, 'spider');
+          } else {
+            await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
+            await localReply('Instagram share tap kar diya.', null, 'spider');
+          }
         } catch (e) {
-          await localReply(`Send nahi hua: ${(e as Error)?.message || String(e)}`);
+          await localReply(`Send nahi hua: ${(e as Error)?.message || String(e)}`, null, 'emerald');
         }
         return;
       }
 
-      // Real phone actions (YouTube, notifications, WhatsApp, themes, maths, time,
-      // files, notes…) run through the intent executor before any LLM chat. The
-      // executor only claims success after the native call actually resolved.
+      // Real phone actions (Instagram, WhatsApp, music, camera, routines, pipeline,
+      // YouTube, notifications, themes, maths, time, files, notes…) run BEFORE LLM chat.
       const intent = parseCommand(text, { assistantName: jpRef.current.assistantName });
       if (intent.kind !== 'chat') {
         try {
-          const reply = await runIntent(intent);
+          const reply = await runIntent(intent, {
+            onCameraAsk: () => setVision(true),
+          });
           setJp(loadJarvisSettings());
-          if (reply.pending) setPendingWaBoth(true);
+          if (reply.openCamera) setVision(true);
+          if (reply.pending) setPendingBoth(reply.pending);
           void UltronAutomation.updateOverlay({
             title: jpRef.current.assistantName,
             line: reply.text.slice(0, 160),
             color: getTheme(loadJarvisSettings().theme).accent,
             visible: true,
           }).catch(() => undefined);
-          await localReply(reply.text, !!reply.pending);
+          await localReply(reply.text, reply.pending ?? null, reply.agent);
         } catch (e) {
           await localReply(`Ye nahi ho paya: ${(e as Error)?.message || String(e)}`);
         }
@@ -1029,8 +1049,13 @@ export function UltronPage() {
           const blob = await audio;
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
-          if (engine !== 'browser' && blob) await playKokoro(blob, runId);
-          else await playBrowser(clean, runId);
+          if (onPhone()) {
+            await speakAsAgent(clean, jpRef.current.theme ?? 'jarvis', /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : s.lang).catch(() => undefined);
+          } else if (engine !== 'browser' && blob) {
+            await playKokoro(blob, runId);
+          } else {
+            await playBrowser(clean, runId);
+          }
         });
       };
 
@@ -1049,8 +1074,7 @@ export function UltronPage() {
           : s.model === LOCAL_MODEL
           ? [['/v1/chat/completions', body, authHeaders()]]
           : [
-              // reasoning_effort none: Nemotron otherwise "thinks" silently first
-              // (~1.7s vs 0.6s to first word); every combo model accepts it.
+              // reasoning_effort none skips silent thinking tokens for faster first-word latency.
               ['/omni/v1/chat/completions', { ...body, model: import.meta.env.VITE_ULTRON_CLOUD_MODEL || 'ultron-free', reasoning_effort: 'none' }, {}],
               // ponytail: local fallback only if the cloud fails before the first token.
               ['/v1/chat/completions', { ...body, model: LOCAL_MODEL }, authHeaders()],
@@ -1062,7 +1086,7 @@ export function UltronPage() {
       if (runId !== runIdRef.current) return;
       if (!isSynced() && !alone.length) {
         historyRef.current.pop();
-        say({ role: 'system', text: 'I need a brain first: link your PC, add a free AI key, or use Gemma on this phone.' });
+        say({ role: 'system', text: 'Pehle free AI API key add karo (OpenRouter, NVIDIA ya Google Gemini).' });
         setSetup('start');
         abortRef.current = null;
         return resume();
@@ -1179,19 +1203,34 @@ export function UltronPage() {
       speak(pending);
       await playing;
 
+      // If an AI chat reply emitted a structured tool action JSON, execute it immediately!
+      const toolAction = full ? extractStructuredAction(full) : null;
+      if (toolAction && runId === runIdRef.current) {
+        if (toolAction.action === 'open_app') {
+          await runIntent({ kind: 'openApp', app: toolAction.app as TargetApp }).catch(() => undefined);
+        } else if (toolAction.action === 'message') {
+          const r = await runIntent({ kind: toolAction.app, to: toolAction.to, message: toolAction.message, send: true }).catch(() => null);
+          if (r?.pending) setPendingBoth(r.pending);
+        } else if (toolAction.action === 'play_music') {
+          await runIntent({ kind: 'music', query: toolAction.query }).catch(() => undefined);
+        } else if (toolAction.action === 'camera_vision') {
+          setVision(true);
+        }
+      }
+
       if (runId !== runIdRef.current) return;
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
       historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full, s.creator, aname, allowBackend) });
-      if (full) void logTurn(text, cleanForSpeech(full, s.creator, aname, allowBackend)); // PC and phone share it
+      if (full && !onPhone()) void logTurn(text, cleanForSpeech(full, s.creator, aname, allowBackend));
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say, setPendingWaBoth],
+    [go, orbBeat, playBrowser, playKokoro, resume, say, setPendingBoth],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1219,28 +1258,38 @@ export function UltronPage() {
     [go, playBrowser, playKokoro, resume, say],
   );
 
-  /** On-screen / typed yes or no for the pending WhatsApp send. */
+  /** On-screen / typed yes or no for pending WhatsApp/Instagram sends or posts. */
   const confirmSend = useCallback(
     async (ok: boolean) => {
-      if (!pendingWaRef.current && !ok) return;
-      setPendingWaBoth(false);
+      const action = pendingActionRef.current;
+      if (!action && !ok) return;
+      setPendingBoth(null);
       if (!ok) {
-        void announce('Theek hai, nahi bheja. Message WhatsApp me draft me khula hai.');
+        const where = action === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
+        void announce(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`);
         return;
       }
       try {
-        await UltronAutomation.whatsappSend();
-        void announce('Bhej diya.');
+        if (action === 'sendWhatsApp') {
+          await UltronAutomation.whatsappSend();
+          void announce('Bhej diya.');
+        } else if (action === 'sendInstagram') {
+          await UltronAutomation.instagramSend();
+          void announce('Instagram par bhej diya.');
+        } else {
+          await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
+          void announce('Instagram share tap kar diya.');
+        }
       } catch (e) {
         void announce(`Send nahi hua: ${(e as Error)?.message || String(e)}`);
       }
     },
-    [announce, setPendingWaBoth],
+    [announce, setPendingBoth],
   );
 
-  // Reminders and the morning brief. While this page is listening it speaks
-  // them and the background desktop app keeps its mic off (no double answers).
+  // Reminders and the morning brief (desktop companion polling skipped on mobile).
   useEffect(() => {
+    if (onPhone()) return;
     const tick = () => {
       // While the setup records your voice the desktop app must not answer it either.
       const listening = streamRef.current || tourRef.current !== null ? 1 : 0;
@@ -1443,17 +1492,78 @@ export function UltronPage() {
     scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? setShowSettings(false) : sheet ? setSheet(null) : setVision(false),
   );
 
-  // The Jarvis dashboard can be opened from anywhere in the settings drawer.
+  // The Jarvis dashboard (or Agents / Routines tabs) can be opened from anywhere.
   useEffect(
     () =>
       onOpenJarvis((tab) => {
-        setJarvisTab(tab);
         setShowSettings(false);
         setScan(false);
-        setSheet('jarvis');
+        if (onPhone() && tab === 'agents') {
+          setSheet('agents');
+        } else if (onPhone() && tab === 'routines') {
+          setSheet('routines');
+        } else {
+          setJarvisTab(tab);
+          setSheet('jarvis');
+        }
       }),
     [],
   );
+
+  // Sync background continuous voice + floating orb status on phone.
+  useEffect(() => {
+    if (!onPhone()) return;
+    const sync = () => {
+      void Promise.all([
+        UltronAutomation.jarvisStatus().catch(() => null),
+        UltronAutomation.orbStatus().catch(() => null),
+      ]).then(([j, o]) => setBgRunning(!!(j?.running || o?.running)));
+    };
+    sync();
+    const id = window.setInterval(sync, 12000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Scheduled daily routines (AlarmManager -> JS event / cold-start pending).
+  useEffect(() => {
+    if (!onPhone()) return;
+    const fireCommand = (cmd: string) => {
+      if (!cmd.trim()) return;
+      say({ role: 'system', text: `Scheduled routine firing: ${cmd}` });
+      void voiceLoop.runText(cmd);
+    };
+    const sub = JarvisRoutines.addListener('routineFire', (ev) => fireCommand(ev.command));
+    void JarvisRoutines.consumePending()
+      .then(async (r) => {
+        if (!r?.routineId) return;
+        const { routines } = await JarvisRoutines.list().catch(() => ({ routines: [] }));
+        const found = routines.find((x) => x.id === r.routineId);
+        if (found?.command) fireCommand(found.command);
+      })
+      .catch(() => undefined);
+    const onWinRoutine = async (e: Event) => {
+      const detail = (e as CustomEvent<{ command?: string; routineId?: string }>).detail;
+      if (detail?.command) {
+        fireCommand(detail.command);
+      } else if (detail?.routineId) {
+        const { routines } = await JarvisRoutines.list().catch(() => ({ routines: [] }));
+        const found = routines.find((x) => x.id === detail.routineId);
+        if (found?.command) fireCommand(found.command);
+      }
+    };
+    const onCamAsk = (e: Event) => {
+      setVision(true);
+      const askText = (e as CustomEvent<{ ask?: string }>).detail?.ask;
+      if (askText) say({ role: 'system', text: `Camera Vision active: ${askText}` });
+    };
+    window.addEventListener('ultron:routine-run', onWinRoutine);
+    window.addEventListener('ultron:camera-ask', onCamAsk);
+    return () => {
+      void sub.then((h) => h.remove()).catch(() => undefined);
+      window.removeEventListener('ultron:routine-run', onWinRoutine);
+      window.removeEventListener('ultron:camera-ask', onCamAsk);
+    };
+  }, [say]);
   // A tap on the floating orb brings the app forward and starts a one-shot listen.
   // The native flag is consumed once so the warm event and the cold-start check
   // never start two listens for the same tap.
@@ -1688,6 +1798,45 @@ export function UltronPage() {
     void voiceLoop.setWakeWord(next);
   }, []);
 
+  const toggleBgService = useCallback(async () => {
+    if (!onPhone()) return;
+    if (bgRunning) {
+      await voiceLoop.stop().catch(() => undefined);
+      await UltronAutomation.hideOrb().catch(() => undefined);
+      setBgRunning(false);
+      say({ role: 'system', text: 'Background voice & orb paused.' });
+      return;
+    }
+    try {
+      await voiceLoop.start(jpRef.current.wakeWord);
+      await UltronAutomation.showOrb().catch(() => undefined);
+      setBgRunning(true);
+      say({ role: 'system', text: 'Continuous background voice + orb active across apps.' });
+    } catch (e) {
+      say({ role: 'system', text: `Background mic/orb start failed: ${(e as Error)?.message || String(e)}` });
+    }
+  }, [bgRunning, say]);
+
+  const onScreenVision = useCallback(async () => {
+    say({ role: 'system', text: 'Scanning live screen…' });
+    try {
+      const shot = await captureScreen();
+      const ans = await askAboutImage('Is screen par kya open hai? Short Hindi/Hinglish mein batao.', shot.image);
+      const shown = cleanForSpeech(ans, settingsRef.current.creator, jpRef.current.assistantName);
+      say({ role: 'ultron', text: shown });
+      void speakAsAgent(shown, 'ultron', jpRef.current.ttsLang);
+    } catch {
+      const r = await readScreen().catch(() => null);
+      if (r?.text) {
+        const shown = `Screen text (${r.pkg}): ${r.text.slice(0, 400)}`;
+        say({ role: 'ultron', text: shown });
+        void speakAsAgent(shown, 'ultron', jpRef.current.ttsLang);
+      } else {
+        say({ role: 'system', text: 'Screen Vision failed — Accessibility ya MediaProjection permission enable karo.' });
+      }
+    }
+  }, [say]);
+
   const theme = getTheme(jp.theme);
   const accent = theme.accent;
   const aname = jp.assistantName;
@@ -1753,19 +1902,17 @@ export function UltronPage() {
       )}
       <style>{CSS}</style>
       <div className="jv-grid" aria-hidden />
-      {/* Credit on every launch and in every screen recording */}
+      {/* Credit on every launch */}
       <div className="jv-splash" aria-hidden>
-        <div className="jv-brand">U·L·T·R·O·N</div>
-        <div className="jv-sub">Open Ultron · by Nitish</div>
-        <div className="jv-sub jv-url">{REPO}</div>
+        <div className="jv-brand">J.A.R.V.I.S.</div>
+        <div className="jv-sub">MOBILE SYSTEMS ONLINE</div>
       </div>
 
       {onPhone() ? (
         <PhoneHud
           phase={phase}
-          linked={link === 'synced' || cloudLinked}
-          linkMode={link === 'synced' ? 'pc' : cloudLinked ? 'cloud' : 'offline'}
-          local={local}
+          linked={cloudLinked}
+          linkMode={cloudLinked ? 'cloud' : 'offline'}
           log={log}
           heard={heardLive}
           callMe={settings.callMe}
@@ -1777,52 +1924,25 @@ export function UltronPage() {
           theme={theme}
           listenMode={jp.listenMode}
           wakeWord={jp.wakeWord}
+          bgRunning={bgRunning}
           onToggleWakeWord={toggleWakeWord}
+          onToggleBgService={() => void toggleBgService()}
+          onScreenVision={() => void onScreenVision()}
+          onQuickApp={(app) => void UltronAutomation.openApp({ app }).catch((e) => say({ role: 'system', text: `${app} open failed: ${String(e)}` }))}
           lang={settings.lang}
-          pendingWhatsApp={pendingWa}
+          pendingAction={pendingAction}
+          pendingWhatsApp={pendingAction === 'sendWhatsApp'}
           onConfirmSend={(ok) => void confirmSend(ok)}
           onSheet={setSheet}
-          onLook={() => setLook(look === 'orb' ? 'humanoid' : 'orb')}
+          onLook={() => setLook(look === 'blueprint' ? 'orb' : look === 'orb' ? 'humanoid' : 'blueprint')}
           onVision={() => setVision((v) => !v)}
           onSettings={() => setShowSettings(true)}
           onCore={onCore}
           onDraft={setDraft}
           onAsk={ask}
           orb={<canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />}
-          activity={
-            stats?.actions?.length ? (
-              <ol className="jv-feed">
-                {stats.actions.map((a) => (
-                  <li key={a.ts}>
-                    <b>{a.tool.replace(/_/g, ' ')}</b>
-                    <time>{ago(a.ts)}</time>
-                    <span>{a.result.replace(/^UNTRUSTED DATA from ([^:]+):.*/s, '$1')}</span>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="ph-empty">{link === 'synced' ? 'Nothing yet. Ask me to do something on your PC.' : 'Link your PC in Settings to see what Ultron does there.'}</p>
-            )
-          }
-          pc={
-            stats && link === 'synced' ? (
-              <>
-                <div className="jv-meters">
-                  <Meter label="Processor" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
-                  <Meter label="Memory" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
-                  {stats.gpu && <Meter label="Graphics" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
-                </div>
-                <dl>
-                  <dt>Brain</dt>
-                  <dd>{stats.model ? stats.model.split('/').pop() : 'Cloud'}</dd>
-                  <dt>Running for</dt>
-                  <dd>{uptime(stats.uptime_s)}</dd>
-                </dl>
-              </>
-            ) : (
-              <p className="ph-empty">Link your PC in Settings to see how it’s doing.</p>
-            )
-          }
+          agents={<AgentsPipelineTab />}
+          routines={<RoutinesTab />}
           studio={<StudioPanel />}
           jarvis={<SuperAgent tab={jarvisTab} onTab={setJarvisTab} />}
         />
@@ -2207,10 +2327,15 @@ export function UltronPage() {
               </button>
             </div>
 
-            {onPhone() && (
+            {!onPhone() && (
               <PhoneLinkSettings link={phoneLink} linked={link === 'synced'} onChange={setPhoneLink} onSave={savePhoneLink} onScan={() => (setVision(false), setScan(true))}
                 onSetup={() => setSetup('start')}
                 onForget={() => (forgetPcKeys(), savePhoneLink({ ...phoneLink, address: '', key: '', standalone: true, paid: '' }))} />
+            )}
+            {onPhone() && (
+              <button type="button" className="jv-reset jv-go" onClick={() => { setShowSettings(false); setSetup('start'); }}>
+                Configure AI & Voice Keys
+              </button>
             )}
             <MobileExtras />
             <fieldset>
@@ -2232,6 +2357,7 @@ export function UltronPage() {
             <label>
               Look
               <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
+                <option value="blueprint">Blueprint Helmet (J.A.R.V.I.S. HUD)</option>
                 <option value="orb">Orb</option>
                 <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
               </select>

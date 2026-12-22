@@ -12,6 +12,9 @@ vi.mock('../../plugins/automation', () => ({
     openUrl: vi.fn(),
     whatsappCompose: vi.fn(),
     whatsappSend: vi.fn(),
+    instagramCompose: vi.fn(),
+    instagramSend: vi.fn(),
+    playMusic: vi.fn(),
     askApp: vi.fn(),
     setAssistantName: vi.fn(async () => undefined),
     updateOverlay: vi.fn(async () => undefined),
@@ -36,6 +39,7 @@ vi.mock('../memory/brain', () => ({
   })),
   recall: vi.fn(async () => []),
   learnRule: vi.fn(async () => undefined),
+  memoryContext: vi.fn(async () => ''),
 }));
 
 vi.mock('./research', () => ({
@@ -185,5 +189,29 @@ describe('executor — honest real-tool behaviour', () => {
   it('answers chat through the brain but instructs it not to claim phone actions', async () => {
     const reply = await runIntent({ kind: 'chat', text: 'kya haal hai' });
     expect(reply.text).toBe('mocked brain answer');
+  });
+
+  it('composes Instagram DM with confirmation gate and plays music natively', async () => {
+    mocked.instagramCompose.mockResolvedValue(undefined);
+    const ig = await runIntent(parseCommand('Instagram par Akash Tyagi ko hello bhejo'));
+    expect(mocked.instagramCompose).toHaveBeenCalledWith({ to: 'Akash Tyagi', message: 'hello' });
+    expect(mocked.instagramSend).not.toHaveBeenCalled();
+    expect(ig.pending).toBe('sendInstagram');
+
+    mocked.playMusic.mockResolvedValue({ opened: 'youtube-play' });
+    const song = await runIntent(parseCommand('Gaana bajao Kesariya'));
+    expect(mocked.playMusic).toHaveBeenCalledWith({ query: 'Kesariya' });
+    expect(song.text).toContain('Kesariya');
+  });
+
+  it('saves scheduled daily routines and opens camera vision', async () => {
+    const rt = await runIntent(parseCommand('roz 8:00 baje Gemini khol kar video banao'));
+    expect(rt.text).toContain('Routine save ho gaya');
+    expect(rt.text).toContain('8:00 AM');
+
+    const onCam = vi.fn();
+    const cam = await runIntent(parseCommand('camera mein kya dikh raha hai?'), { onCameraAsk: onCam });
+    expect(cam.openCamera).toBe(true);
+    expect(onCam).toHaveBeenCalled();
   });
 });

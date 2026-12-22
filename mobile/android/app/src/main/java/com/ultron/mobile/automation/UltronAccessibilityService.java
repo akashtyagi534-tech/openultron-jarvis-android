@@ -316,6 +316,51 @@ public class UltronAccessibilityService extends AccessibilityService {
         return clickByIdSuffix(root, "send", 0);
     }
 
+    /** Click Instagram's DM Send button by view id, label, or content description. */
+    public boolean clickInstagramSendButton() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        for (String id : new String[]{
+                "com.instagram.android:id/row_thread_composer_button_send",
+                "com.instagram.android:id/direct_thread_composer_send_button",
+                "com.instagram.android:id/send_button"
+        }) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null) {
+                for (AccessibilityNodeInfo n : nodes) {
+                    if (clickSelfOrParent(n)) return true;
+                }
+            }
+        }
+        for (String label : new String[]{"Send", "भेजें", "Bhejo"}) {
+            if (tapText(label)) return true;
+        }
+        return clickByIdSuffix(root, "row_thread_composer_button_send", 0)
+                || clickByIdSuffix(root, "send", 0);
+    }
+
+    /** Click a clickable node matching a contentDescription substring (case-insensitive). */
+    public boolean tapDescription(String query) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || query == null || query.trim().isEmpty()) return false;
+        return clickByDesc(root, query.toLowerCase(), 0);
+    }
+
+    private boolean clickByDesc(AccessibilityNodeInfo n, String lowQuery, int depth) {
+        if (n == null || depth > 40) return false;
+        CharSequence desc = n.getContentDescription();
+        if (desc != null && desc.toString().toLowerCase().contains(lowQuery)) {
+            if (clickSelfOrParent(n)) return true;
+            Rect r = new Rect();
+            n.getBoundsInScreen(r);
+            return tap(r.centerX(), r.centerY());
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            if (clickByDesc(n.getChild(i), lowQuery, depth + 1)) return true;
+        }
+        return false;
+    }
+
     private boolean clickByIdSuffix(AccessibilityNodeInfo n, String suffix, int depth) {
         if (n == null || depth > 40) return false;
         String id = n.getViewIdResourceName();

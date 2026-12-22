@@ -12,9 +12,11 @@
  */
 import type { PluginListenerHandle } from '@capacitor/core';
 import { UltronAutomation } from '../../plugins/automation';
-import { runIntent } from '../agent/executor';
+import { runIntent, type PendingAction } from '../agent/executor';
 import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
-import { getTheme } from '../themes';
+import { stripVendorSelfIntro } from '../identity';
+import { speakAsAgent } from '../elevenlabs';
+import { getTheme, type ThemeId } from '../themes';
 import { parseCommand, yesNo } from './commands';
 
 export type LoopStateName = 'off' | 'listening' | 'thinking' | 'confirming';
@@ -25,7 +27,7 @@ export type LoopState = {
   state: LoopStateName;
   heard?: string;
   reply?: string;
-  pending?: 'sendWhatsApp';
+  pending?: PendingAction;
   turns: Turn[];
 };
 
@@ -45,7 +47,8 @@ export class VoiceLoop {
   private running = false;
   private wake = true;
   private handle?: PluginListenerHandle;
-  private pending?: 'sendWhatsApp';
+  private pending?: PendingAction;
+  private activeAgent: ThemeId = 'jarvis';
   private listeners = new Set<(s: LoopState) => void>();
   private current: LoopState = { state: 'off', turns: [] };
   private nextTurnId = 1;
@@ -186,19 +189,12 @@ export class VoiceLoop {
     }
   }
 
-  private async say(text: string): Promise<void> {
+  private async say(text: string, agentId?: ThemeId): Promise<void> {
     if (!text) return;
-    const { speakNative } = await import('../phone');
     const prefs = loadJarvisSettings();
-    // Mute the native listener while our own TTS talks so it does not hear its
-    // own voice (important in QUIET and SHAKE follow-up mode).
-    const pause = this.running;
-    if (pause) await UltronAutomation.setJarvisSpeaking({ speaking: true }).catch(() => undefined);
-    try {
-      await speakNative(short(text, 600), prefs.ttsLang).catch(() => undefined);
-    } finally {
-      if (pause && this.running) await UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
-    }
+    const safe = stripVendorSelfIntro(short(text, 600), prefs.assistantName);
+    const speaker = agentId ?? this.activeAgent ?? prefs.theme ?? 'jarvis';
+    await speakAsAgent(safe, speaker, prefs.ttsLang).catch(() => undefined);
   }
 
   /** Voice or typed input while the loop is running (native event path). */
@@ -232,36 +228,24 @@ export class VoiceLoop {
         return;
       }
 
-      // Optional speaker verification: only meaningful when a PC is linked
-      // and a voice was learned there. Native hands-free audio has no PCM, so
-      // the server's fail-open path applies (it never blocks on missing audio).
-      if (prefs.speakerVerify) {
-        const { isSynced } = await import('../phone');
-        if (isSynced()) {
-          const { checkNoAudio } = await import('../voiceCheck');
-          const verdict = await checkNoAudio().catch(() => ({ owner: true, short: false }));
-          if (!verdict.owner) {
-            const msg = 'Aawaz aapki nahi lag rahi, isliye command ignore kiya.';
-            this.turn('system', msg);
-            this.overlay(msg);
-            await this.say(msg);
-            this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: msg });
-            return;
-          }
-        }
-      }
-
       const reply = await runIntent(parseCommand(text, { assistantName: prefs.assistantName }), {
         onStatus: (s) => this.set({ state: 'thinking', heard: text, reply: s }),
+        onCameraAsk: (ask) => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('ultron:camera-ask', { detail: { ask } }));
+          }
+        },
       });
+      if (reply.agent) this.activeAgent = reply.agent;
       if (reply.pending) this.pending = reply.pending;
-      this.turn('jarvis', reply.text);
-      this.overlay(reply.text);
-      await this.say(reply.text);
+      const safeText = stripVendorSelfIntro(reply.text, prefs.assistantName);
+      this.turn('jarvis', safeText);
+      this.overlay(safeText);
+      await this.say(safeText, reply.agent ?? prefs.theme);
       this.set({
         state: reply.pending ? 'confirming' : this.running ? 'listening' : 'off',
         heard: text,
-        reply: reply.text,
+        reply: safeText,
         pending: this.pending,
       });
     } catch (e) {
@@ -274,33 +258,43 @@ export class VoiceLoop {
   }
 
   /**
-   * Tap or voice confirmation for the pending WhatsApp send. This is the only
-   * place that calls whatsappSend for the agent flow.
+   * Tap or voice confirmation for pending WhatsApp/Instagram sends or posts.
+   * This is the only place outbound sends run inside the voice loop.
    */
-  async confirmPending(ok: boolean, spoken = false): Promise<void> {
+  async confirmPending(ok: boolean, _spoken = false): Promise<void> {
     if (!this.pending) return;
+    const action = this.pending;
     this.pending = undefined;
     const doneState: LoopStateName = this.running ? 'listening' : 'off';
     if (!ok) {
-      const msg = 'Theek hai, nahi bheja. Message WhatsApp me draft me khula hai.';
+      const where = action === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
+      const msg = `Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`;
       this.turn('jarvis', msg);
       this.overlay(msg);
-      await this.say(msg);
+      await this.say(msg, 'emerald');
       this.set({ state: doneState, pending: undefined, reply: msg });
       return;
     }
     try {
-      await UltronAutomation.whatsappSend();
-      const msg = 'Bhej diya.';
+      let msg = 'Bhej diya.';
+      if (action === 'sendWhatsApp') {
+        await UltronAutomation.whatsappSend();
+      } else if (action === 'sendInstagram') {
+        await UltronAutomation.instagramSend();
+        msg = 'Instagram par bhej diya.';
+      } else {
+        await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
+        msg = 'Instagram share tap kar diya.';
+      }
       this.turn('jarvis', msg);
       this.overlay(msg);
-      await this.say(msg);
+      await this.say(msg, 'spider');
       this.set({ state: doneState, pending: undefined, reply: msg });
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Send nahi hua: ${short(m, 240)}`);
       this.overlay(`Send nahi hua: ${short(m, 120)}`);
-      await this.say(`Send nahi hua: ${short(m, 180)}`);
+      await this.say(`Send nahi hua: ${short(m, 180)}`, 'emerald');
       this.set({ state: doneState, pending: undefined, reply: m });
     }
   }

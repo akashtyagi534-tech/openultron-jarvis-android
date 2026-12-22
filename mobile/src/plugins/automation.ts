@@ -91,6 +91,13 @@ export interface UltronAutomationPlugin {
   whatsappCompose(options: { to?: string; message: string }): Promise<void>;
   whatsappSend(): Promise<void>;
 
+  // Instagram DM (compose never sends; send only after confirmation)
+  instagramCompose(options: { to?: string; message: string }): Promise<void>;
+  instagramSend(): Promise<void>;
+
+  // Music playback intent (keeps background voice service alive)
+  playMusic(options: { query: string }): Promise<{ opened?: 'youtube-play' | 'youtube-search' | 'media' }>;
+
   addListener(event: 'notification', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
 }

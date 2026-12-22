@@ -9,6 +9,7 @@ import androidx.activity.EdgeToEdge;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.ultron.mobile.automation.BrainMemoryPlugin;
+import com.ultron.mobile.automation.RoutinePlugin;
 import com.ultron.mobile.automation.UltronAutomationPlugin;
 import com.ultron.mobile.automation.UltronScreenPlugin;
 
@@ -22,19 +23,22 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UltronAutomationPlugin.class);
         registerPlugin(UltronScreenPlugin.class);
         registerPlugin(BrainMemoryPlugin.class);
+        registerPlugin(RoutinePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }
 
     /**
-     * A tap on the floating orb brings the activity forward with extra orbVoice=true.
-     * Tell the web layer so it can open the Voice Orb tab and start a one-shot listen.
-     * (Cold starts are picked up in JS through UltronAutomation.consumeOrbVoice.)
+     * A tap on the floating orb brings the activity forward with extra orbVoice=true,
+     * and a routine notification brings extra routineId=<id>.
      */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent == null || !intent.getBooleanExtra("orbVoice", false)) return;
+        if (intent == null) return;
+        boolean orb = intent.getBooleanExtra("orbVoice", false);
+        String routineId = intent.getStringExtra("routineId");
+        if (!orb && (routineId == null || routineId.isEmpty())) return;
         setIntent(intent);
         try {
             Bridge b = getBridge();
@@ -42,8 +46,15 @@ public class MainActivity extends BridgeActivity {
             if (web == null) return;
             web.post(() -> {
                 try {
-                    web.evaluateJavascript(
-                            "window.dispatchEvent(new CustomEvent('ultron:orb-voice'))", null);
+                    if (orb) {
+                        web.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('ultron:orb-voice'))", null);
+                    }
+                    if (routineId != null && !routineId.isEmpty()) {
+                        String safe = routineId.replaceAll("[^a-zA-Z0-9._-]", "");
+                        web.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('ultron:routine-run',{detail:'" + safe + "'}))", null);
+                    }
                 } catch (Exception ignored) {
                 }
             });

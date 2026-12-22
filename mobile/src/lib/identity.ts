@@ -1,0 +1,130 @@
+/**
+ * Strict assistant identity prompt, safe post-response vendor filter, and
+ * structured tool-action extraction.
+ *
+ * Guarantees:
+ *  - Contact names (e.g. "Neelam", "Amit", "Akash Tyagi") are NEVER modified.
+ *  - Self-intro sentences claiming to be Nemotron / नेमोट्रॉन / NVIDIA /
+ *    एनवीआईडीआईए / OpenAI / a generic language model are stripped cleanly
+ *    unless the user explicitly asked which backend API is running.
+ */
+import { sanitizeAssistantName } from './voice/fuzzy';
+
+export function assistantIdentityPrompt(name?: string): string {
+  const assistantName = sanitizeAssistantName(name);
+  return (
+    `You are ${assistantName}, a personal hands-free Android phone assistant. ` +
+    `You are NOT Nemotron, NVIDIA, OpenAI, or a generic language model. ` +
+    `Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ` +
+    `Answer naturally in short Hindi/Hinglish. ` +
+    `When the user asks you to open an app, search, play music, schedule a task, or message someone, return a structured tool action JSON block (e.g. {"action":"open_app","app":"instagram"}) instead of refusing.`
+  );
+}
+
+/** True only when the user explicitly asks which backend API or model is running. */
+export function userAskedBackendApi(text: string): boolean {
+  return /\b(backend|api|provider|which model|what model|model name|kaun\s*sa model|kaun\s*si api|kis api|kon\s*sa model|llm)\b/i.test(text);
+}
+
+// Strict word/phrase patterns identifying vendor self-introductions only.
+// Never uses partial/prefix matching that could touch normal human names like "Neelam".
+const VENDOR_SELF_INTRO_SENTENCE =
+  /(?:\bnemotron\b|नेमोट्रॉन|\bnvidia\b|एनवीआईडीआईए|एनविदिया|शोधकर्ताओं\s+द्वारा|प्रशिक्षित\s+(?:एक|किया)|बड़ा\s+भाषा\s+मॉडल|भाषा\s+मॉडल|\bopenai\b|ओपनएआई|\btrained\s+by\b|\bdeveloped\s+by\b|\bcreated\s+by\s+(?:nvidia|openai|anthropic|meta|google)\b|\b(?:i\s+am|i'm|main|mai|mera\s+naam)\s+(?:ek\s+)?(?:a\s+|an\s+)?(?:large\s+)?(?:language\s+model|bhasha\s+model|llm|nemotron|nvidia|openai|gpt|llama|qwen|gemma)\b|\bsuper[- ]?vl\b|\b30b[- ]?a3b\b)/i;
+
+const VENDOR_BARE_TOKEN =
+  /\bNemotron(?:[\s-]*\d+(?:\.\d+)*)?(?:[\s-]*(?:Nano|Super|Ultra|Lightning|Omni|VL))*\b|नेमोट्रॉन|\bNVIDIA(?:\s+(?:Corporation|researchers|team|AI))?\b|एनवीआईडीआईए|एनविदिया/gi;
+
+/**
+ * Strips vendor self-introduction sentences (ASCII & Devanagari) before the
+ * reply is displayed or spoken. Ordinary names such as "Neelam" pass through
+ * byte-for-byte untouched.
+ */
+export function stripVendorSelfIntro(
+  text: string,
+  assistantName = 'Jarvis',
+  allowBackend = false,
+): string {
+  const name = sanitizeAssistantName(assistantName);
+  let out = text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+  if (!out || allowBackend) return out;
+
+  // Split into sentence chunks while preserving delimiters so real multi-sentence
+  // replies keep natural punctuation and contact names stay untouched.
+  const parts = out.match(/[^.!?।\n]+[.!?।\n]*/g) ?? [out];
+  const kept: string[] = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (VENDOR_SELF_INTRO_SENTENCE.test(trimmed)) {
+      continue;
+    }
+    kept.push(trimmed);
+  }
+
+  let cleaned = kept.join(' ').trim();
+  // Clean any leftover stray vendor tokens if embedded inside a harmless clause.
+  cleaned = cleaned.replace(VENDOR_BARE_TOKEN, name).replace(/\s+/g, ' ').trim();
+
+  if (!cleaned) {
+    return `Main ${name} hoon, aapka personal hands-free Android assistant. Boliye, kya madad karoon?`;
+  }
+  return cleaned;
+}
+
+export type StructuredToolAction =
+  | { action: 'open_app'; app: string }
+  | { action: 'message'; app: 'whatsapp' | 'instagram'; to: string; message: string }
+  | { action: 'play_music'; query: string }
+  | { action: 'search'; query: string }
+  | { action: 'schedule'; time: string; recurrence?: 'daily' | 'once'; command: string }
+  | { action: 'screen_vision'; ask?: string }
+  | { action: 'camera_vision'; ask?: string };
+
+/**
+ * Extract an optional structured tool action JSON returned by an AI model.
+ * Accepts raw JSON or a ```json ... ``` fenced block.
+ */
+export function extractStructuredAction(text: string): StructuredToolAction | null {
+  const fenced = text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
+  const raw = fenced?.[1] ?? (text.trim().startsWith('{') && text.trim().endsWith('}') ? text.trim() : '');
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    const action = typeof obj.action === 'string' ? obj.action.toLowerCase().trim() : '';
+    if (action === 'open_app' && typeof obj.app === 'string' && obj.app.trim()) {
+      return { action: 'open_app', app: obj.app.trim().toLowerCase() };
+    }
+    if (action === 'message' && typeof obj.message === 'string') {
+      const app = obj.app === 'instagram' ? 'instagram' : 'whatsapp';
+      return {
+        action: 'message',
+        app,
+        to: typeof obj.to === 'string' ? obj.to.trim() : '',
+        message: obj.message.trim(),
+      };
+    }
+    if ((action === 'play_music' || action === 'music') && typeof obj.query === 'string' && obj.query.trim()) {
+      return { action: 'play_music', query: obj.query.trim() };
+    }
+    if (action === 'search' && typeof obj.query === 'string' && obj.query.trim()) {
+      return { action: 'search', query: obj.query.trim() };
+    }
+    if (action === 'schedule' && typeof obj.time === 'string' && typeof obj.command === 'string') {
+      return {
+        action: 'schedule',
+        time: obj.time.trim(),
+        recurrence: obj.recurrence === 'once' ? 'once' : 'daily',
+        command: obj.command.trim(),
+      };
+    }
+    if (action === 'screen_vision') {
+      return { action: 'screen_vision', ask: typeof obj.ask === 'string' ? obj.ask.trim() : undefined };
+    }
+    if (action === 'camera_vision') {
+      return { action: 'camera_vision', ask: typeof obj.ask === 'string' ? obj.ask.trim() : undefined };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

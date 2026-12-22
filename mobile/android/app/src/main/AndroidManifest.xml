@@ -82,6 +82,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating voice assistant orb" />
         </service>
+
+        <!-- Daily scheduled voice routines: AlarmManager + reboot recovery. -->
+        <receiver
+            android:name=".automation.RoutineAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.ultron.mobile.ACTION_RUN_ROUTINE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Least privilege: network for the AI/PC link, mic for speech, camera for
@@ -98,6 +108,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Broad package visibility is needed to open any installed app by name,
          as requested; the helper only ever launches the apps the user names. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />

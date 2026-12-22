@@ -1,21 +1,21 @@
 /**
- * The Jarvis super-agent dashboard: five tabs in one bottom sheet.
+ * The Jarvis super-agent dashboard: seven mobile-only tabs in one bottom sheet.
  *
- *  - Voice Orb: hands-free loop (wake word), tap to talk, pending WhatsApp send
- *    confirmation, floating orb controls, TTS / speaker settings.
+ *  - Voice Orb: hands-free loop (wake word), tap to talk, pending send/post
+ *    confirmation, floating orb controls, TTS settings.
+ *  - Agents & Pipeline: ElevenLabs multi-voice API key, 8 customizable agents,
+ *    and interconnected handoff pipeline.
+ *  - Routines: Daily / one-shot voice routines backed by SQLite + AlarmManager.
  *  - Notes & Brain: persistent memory vault (native SQLite on Android).
  *  - Apps & Workflows: six business workflow modules (SuperAgentApps.tsx).
  *  - Self-Upgrade: autonomous research -> Hindi report -> approval-gated draft
  *    PR / draft release (nothing merges or installs by itself).
  *  - Settings & Permissions: onboarding checklist, multi-key AI pool, web
  *    search, GitHub token, language, safety gate.
- *
- * Honest limits are written where they matter: the GitHub PR needs a token,
- * workflow backends are optional and self-hosted, and speaker verification is
- * best-effort on a linked PC.
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlarmClock,
   Boxes,
   Brain,
   KeyRound,
@@ -27,6 +27,7 @@ import {
   Square,
   Trash2,
   Volume2,
+  Workflow,
 } from 'lucide-react';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { bi, LANGS, setLang, useLang } from '../lib/i18n';
@@ -53,7 +54,7 @@ import {
 } from '../lib/jarvis-settings';
 import { THEMES, getTheme, themeVoiceLine, type ThemeId } from '../lib/themes';
 import { sanitizeAssistantName } from '../lib/voice/fuzzy';
-import { onPhone, speakNative, stopNative } from '../lib/phone';
+import { speakAsAgent } from '../lib/elevenlabs';
 import { openJarvis, type JarvisTab } from '../lib/jarvis-nav';
 import { SecureKeys } from '../lib/secure-keys';
 import {
@@ -75,10 +76,14 @@ import {
 } from '../lib/agent/research';
 import { latestGitHubRelease, type GitHubRelease } from '../lib/updater';
 import { AppsTab } from './SuperAgentApps';
+import { AgentsPipelineTab } from './AgentsPipelineTab';
+import { RoutinesTab } from './RoutinesTab';
 import { ConfirmButton, CopyBtn, SA_CSS, Section, Toggle, msg, openLink, when } from './superagent/ui';
 
 const TABS: Array<{ id: JarvisTab; en: string; hinglish: string; hi: string; Icon: typeof Mic }> = [
   { id: 'voice', en: 'Voice Orb', hinglish: 'Voice Orb', hi: 'वॉइस ऑर्ब', Icon: Mic },
+  { id: 'agents', en: 'Agents', hinglish: 'Agents', hi: 'एजेंट्स', Icon: Workflow },
+  { id: 'routines', en: 'Routines', hinglish: 'Routines', hi: 'रूटीन', Icon: AlarmClock },
   { id: 'brain', en: 'Notes & Brain', hinglish: 'Notes & Brain', hi: 'नोट्स और दिमाग', Icon: Brain },
   { id: 'apps', en: 'Apps & Workflows', hinglish: 'Apps & Workflows', hi: 'ऐप्स और वर्कफ़्लो', Icon: Boxes },
   { id: 'upgrade', en: 'Self-Upgrade', hinglish: 'Self-Upgrade', hi: 'सेल्फ-अपग्रेड', Icon: Rocket },
@@ -106,6 +111,8 @@ export function SuperAgent({ tab, onTab }: { tab: JarvisTab; onTab: (t: JarvisTa
       </nav>
       <div role="tabpanel" aria-label={bi('Jarvis panel', 'Jarvis panel')}>
         {tab === 'voice' && <VoiceTab />}
+        {tab === 'agents' && <AgentsPipelineTab />}
+        {tab === 'routines' && <RoutinesTab />}
         {tab === 'brain' && <BrainTab />}
         {tab === 'apps' && <AppsTab />}
         {tab === 'upgrade' && <UpgradeTab />}
@@ -182,7 +189,7 @@ export function OnboardingChecklist() {
       id: 'ai',
       done: !!poolCount,
       title: bi('Add an AI key', 'Ek AI key add karo'),
-      hint: bi('Key pool: Gemini, Groq, DeepSeek, OpenRouter (or link your PC)', 'Key pool: Gemini, Groq, DeepSeek, OpenRouter (ya PC link karo)'),
+      hint: bi('Key pool: Gemini, Groq, DeepSeek, OpenRouter, NVIDIA', 'Key pool: Gemini, Groq, DeepSeek, OpenRouter, NVIDIA'),
       label: poolCount ? bi('Manage keys', 'Keys manage karo') : bi('Open key pool', 'Key pool kholo'),
       onPress: () => openJarvis('settings'),
     },
@@ -339,7 +346,6 @@ function VoiceTab() {
   };
 
   const changeTts = (ttsLang: TtsLang) => setPrefs(saveJarvisSettings({ ttsLang }));
-  const changeSpeaker = (speakerVerify: boolean) => setPrefs(saveJarvisSettings({ speakerVerify }));
 
   const saveName = async () => {
     const clean = sanitizeAssistantName(nameDraft);
@@ -374,19 +380,7 @@ function VoiceTab() {
     setErr('');
     setBusy(`voice-${id}`);
     try {
-      if (onPhone()) {
-        try {
-          stopNative();
-        } catch {
-          /* not speaking */
-        }
-        await speakNative(line, prefs.ttsLang);
-      } else if (typeof speechSynthesis !== 'undefined') {
-        speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(line);
-        u.lang = prefs.ttsLang;
-        speechSynthesis.speak(u);
-      }
+      await speakAsAgent(line, id, prefs.ttsLang);
     } catch (e) {
       setErr(msg(e));
     } finally {
@@ -490,18 +484,24 @@ function VoiceTab() {
               `On: sirf "${prefs.assistantName}" wale phrases chalte hain. Off: jo bhi sunai de wo chalta hai, aur jawab bolte waqt mic briefly pause hota hai.`,
             )}
           />
-          {ls.pending === 'sendWhatsApp' && (
+          {ls.pending && (
             <div className="sa-card">
-              <b>{bi('Send this WhatsApp message?', 'Ye WhatsApp message bhej doon?')}</b>
+              <b>
+                {ls.pending === 'sendWhatsApp'
+                  ? bi('Send this WhatsApp message?', 'Ye WhatsApp message bhej doon?')
+                  : ls.pending === 'sendInstagram'
+                    ? bi('Send this Instagram DM?', 'Ye Instagram message bhej doon?')
+                    : bi('Finalize this Instagram post?', 'Ye Instagram post share kar doon?')}
+              </b>
               <p className="sa-hint">
                 {bi(
-                  'Say "haan" / "nahi" or tap below. Nothing is sent until you confirm.',
-                  'Bolo "haan" / "nahi" ya niche tap karo. Confirm ke bina kuch send nahi hota.',
+                  'Say "haan" / "nahi" or tap below. Nothing is sent or posted until you confirm.',
+                  'Bolo "haan" / "nahi" ya niche tap karo. Confirm ke bina kuch send/post nahi hota.',
                 )}
               </p>
               <div className="sa-row">
                 <button type="button" className="sa-btn primary" onClick={() => void voiceLoop.confirmPending(true)}>
-                  {bi('Yes, send', 'Haan, bhejo')}
+                  {bi('Yes, confirm', 'Haan, bhejo')}
                 </button>
                 <button type="button" className="sa-btn danger" onClick={() => void voiceLoop.confirmPending(false)}>
                   {bi('No, cancel', 'Nahi, cancel')}
@@ -708,15 +708,9 @@ function VoiceTab() {
               </button>
             ))}
           </div>
-          <Toggle
-            checked={prefs.speakerVerify}
-            onChange={changeSpeaker}
-            label={bi('Speaker verification (optional)', 'Speaker verification (optional)')}
-            hint={bi(
-              'Uses the existing PC voice check when your PC is linked and a voice is learned there. Native hands-free audio has no raw PCM, so this check stays fail-open (it never blocks you falsely).',
-              'PC linked ho aur wahan aawaz learn ho to PC ka existing voice check chalta hai. Native hands-free me raw PCM nahi milta, isliye ye check fail-open rehta hai (aapko galti se block nahi karta).',
-            )}
-          />
+          <button type="button" className="sa-btn sm primary" onClick={() => openJarvis('agents')}>
+            <Workflow size={14} aria-hidden /> {bi('ElevenLabs Voices & 8 Agents', 'ElevenLabs Voices aur 8 Agents')}
+          </button>
         </div>
       </Section>
     </>
@@ -1193,8 +1187,8 @@ function SettingsTab() {
       <Section
         title={bi('Onboarding checklist', 'Onboarding checklist', 'ऑनबोर्डिंग चेकलिस्ट')}
         hint={bi(
-          'Grant each access from Android settings. Everything is optional except one AI key (or a linked PC).',
-          'Har access Android settings se do. Ek AI key (ya linked PC) ke alawa sab optional hai.',
+          'Grant each access from Android settings. Everything is optional except one AI API key.',
+          'Har access Android settings se do. Ek AI API key ke alawa sab optional hai.',
         )}
       >
         <OnboardingChecklist />

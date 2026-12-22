@@ -11,7 +11,8 @@
  */
 import { answer, pcKeys, routes, type Route } from './brain';
 import { askRouted, loadPool } from './ai/router';
-import { assistantIdentityPrompt, loadJarvisSettings } from './jarvis-settings';
+import { assistantIdentityPrompt, stripVendorSelfIntro, userAskedBackendApi } from './identity';
+import { loadJarvisSettings } from './jarvis-settings';
 import { loadLink } from './phone';
 import { memoryContext, rememberTurn } from './memory/brain';
 import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
@@ -20,7 +21,7 @@ import { UltronScreen, type ScreenShot } from '../plugins/screen';
 type Msg = { role: string; content: string };
 
 const NO_KEY =
-  'Koi AI key nahi hai. Settings me free OpenRouter/NVIDIA/Google key add karo, ya apne PC se link karo.';
+  'Koi AI key nahi hai. Settings me free OpenRouter, NVIDIA ya Google Gemini key add karo.';
 
 function withIdentity(system?: string): string {
   const id = assistantIdentityPrompt(loadJarvisSettings().assistantName);
@@ -38,6 +39,7 @@ async function collect(route: Route, messages: Msg[], image: string | null, sign
 
 /** Ask the phone's configured cloud models, trying each in order. */
 export async function askCloud(prompt: string, opts: { system?: string; image?: string | null; signal?: AbortSignal } = {}): Promise<string> {
+  const assistantName = loadJarvisSettings().assistantName;
   const messages: Msg[] = [
     { role: 'system', content: withIdentity(opts.system) },
     { role: 'user', content: prompt },
@@ -48,7 +50,8 @@ export async function askCloud(prompt: string, opts: { system?: string; image?: 
   let last: unknown = null;
   for (const route of list) {
     try {
-      return await collect(route, messages, opts.image ?? null, signal);
+      const raw = await collect(route, messages, opts.image ?? null, signal);
+      return stripVendorSelfIntro(raw, assistantName, userAskedBackendApi(prompt));
     } catch (e) {
       last = e;
       if (signal.aborted) break;
@@ -111,6 +114,7 @@ export async function askWithMemory(
   } else {
     text = await askCloud(prompt, { ...opts, system });
   }
+  text = stripVendorSelfIntro(text, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
   void rememberTurn(prompt, text);
   return text;
 }

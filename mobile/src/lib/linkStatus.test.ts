@@ -67,7 +67,7 @@ describe('checkCloudLink', () => {
 describe('assistantIdentityPrompt', () => {
   it('injects the configured assistant name and anti-Nemotron/NVIDIA rule', () => {
     const p = assistantIdentityPrompt('Spider Jarvis');
-    expect(p).toContain('You are Spider Jarvis, my personal hands-free Android assistant.');
+    expect(p).toContain('You are Spider Jarvis, a personal hands-free Android phone assistant.');
     expect(p).toContain('Never say you are Nemotron, NVIDIA, OpenAI, or a language model');
     expect(p).toContain('Hindi/Hinglish');
   });

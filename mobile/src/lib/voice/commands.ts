@@ -8,6 +8,7 @@
 import type { TargetApp } from '../../plugins/automation';
 import { matchThemeSpeech, type ThemeId } from '../themes';
 import { parseMathRequest } from '../offline/math';
+import { parseRoutinePhrase, type RoutineStepSpec } from '../routines/scheduler';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -22,6 +23,19 @@ export type Intent =
   | { kind: 'remember'; body: string }
   | { kind: 'recall'; query: string }
   | { kind: 'whatsapp'; to: string; message: string; send: boolean }
+  | { kind: 'instagram'; to: string; message: string; send: boolean }
+  | { kind: 'music'; query: string }
+  | { kind: 'camera'; ask: string }
+  | { kind: 'pipeline'; flow: 'gemini-to-instagram'; prompt: string; target?: string }
+  | {
+      kind: 'scheduleRoutine';
+      hour: number;
+      minute: number;
+      recurrence: 'daily' | 'once';
+      command: string;
+      label: string;
+      steps: RoutineStepSpec[];
+    }
   | { kind: 'readWhatsApp' }
   | { kind: 'readNotifications'; app?: TargetApp }
   | { kind: 'openApp'; app: TargetApp }
@@ -81,6 +95,36 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const clean = stripWake(raw, assistantName);
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
+
+  // 0. Daily / scheduled voice routines ("Jarvis suno, roz 8:00 baje ...").
+  // Skip note-taking commands like "note likho: kal 10 baje meeting".
+  const isNoteWrite = /\bnote\s*(?:likho|likh\s*do|likh|karo|save|[:\-])/i.test(low);
+  const routine = isNoteWrite ? null : parseRoutinePhrase(raw);
+  if (routine) {
+    return {
+      kind: 'scheduleRoutine',
+      hour: routine.hour,
+      minute: routine.minute,
+      recurrence: routine.recurrence,
+      command: routine.command,
+      label: routine.label,
+      steps: routine.steps,
+    };
+  }
+
+  // 0b. Multi-agent pipeline ("Gemini se video banwa kar Instagram par post kar do").
+  if (/(gemini|जेमिनी)/.test(low) && /(insta(?:gram)?|इंस्टा)/.test(low)) {
+    const targetMatch = clean.match(
+      /insta(?:gram)?\s+(?:par\s+|pe\s+|account\s+)?([A-Za-z][A-Za-z\s]{1,28}?)\s+(?:par|pe|ko|post|send)/i,
+    );
+    const target = targetMatch ? cleanText(targetMatch[1].replace(/\b(mere|mera|meri|my)\b/gi, '')) : undefined;
+    return {
+      kind: 'pipeline',
+      flow: 'gemini-to-instagram',
+      prompt: clean,
+      ...(target ? { target } : {}),
+    };
+  }
 
   const waWord = /whats\s?app|व्हाट्स/.test(low);
   const waSendWord = /\b(bhej\w*|send\w*|likh\w*|type\w*)\b/i.test(low);
@@ -146,6 +190,45 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'whatsapp', to, message, send };
   }
 
+  // 2b. Instagram DM compose / send ("Instagram par Amit ko hi bhejo").
+  // Plain "Instagram open karo" / "Instagram kholo" falls through to openApp.
+  const igWord = /\binsta(?:gram)?\b|इंस्टा/.test(low);
+  const igMsgCue = /\b(bhej\w*|send\w*|likh\w*|type\w*|dm|message|msg|sandesh)\b/i.test(low) || /\bko\b/i.test(low);
+  const igNotRead = !/(notifications?|नोटिफिकेशन|padho|sunao)/i.test(low);
+  if (igWord && igMsgCue && igNotRead && !/(kholo|khol do|open karo|launch karo)\s*$/i.test(low)) {
+    const ig = clean.replace(/^.*?insta(?:gram)?(?:\s+(?:par|pe|se|pr|me|mein|on|dm))?\s*/i, '').trim();
+    let to = '';
+    let message = '';
+    const colon = ig.match(/^(.+?)\s*[:：]\s*(.+)$/);
+    if (colon) {
+      to = cleanText(colon[1].replace(/\s+ko$/i, ''));
+      message = cleanText(colon[2].replace(/\s*(?:bhej\s*do|bhejo|send(?:\s+karo|\s+kar\s*do)?)$/i, ''));
+    } else {
+      const toMatch = ig.match(/(.+?)\s+ko\b/i);
+      to = cleanText(
+        (toMatch?.[1] ?? '')
+          .replace(/\b(dm|message|msg|sandesh|text|karo|bhejo|likho|kaho)\b/gi, ' ')
+          .replace(/[:\-]+/g, ' '),
+      );
+      if (toMatch) {
+        const afterTo = ig.slice((toMatch.index ?? 0) + toMatch[0].length).trim();
+        const cleanedMsg = afterTo
+          .replace(/^(?:dm|message|msg|sandesh|text)?\s*(?:bhejo|bhej\s*do|send\s*karo|likho|kaho)?\s*(?:ki|:|-)?\s*/i, '')
+          .replace(/\s*(?:message|msg|sandesh)?\s*(?:bhej\s*do|bhejo|bhej\s*dena|send(?:\s+karo|\s+kar\s*do)?|likho|likh\s*do)$/i, '')
+          .trim();
+        message = cleanText(cleanedMsg);
+      }
+      if (!message) {
+        const msgMatch = ig.match(/(?:dm|message|msg|sandesh|text)?\s*(?:bhejo|bhej do|send karo|likho|kaho)\s*(?:ki|:|-)?\s*(.+)$/i);
+        message = cleanText(msgMatch?.[1] ?? '');
+      }
+    }
+    const send = /\b(bhej\w*|send\w*)\b/i.test(low) && !/mat bhej|na bhej|bhejna nahi/i.test(low);
+    if (to || message) {
+      return { kind: 'instagram', to, message, send };
+    }
+  }
+
   // 2c. App macros: ask Gemini / ChatGPT, or search YouTube (explicit app name wins).
   const aiMacro = clean.match(
     /^(?:hey\s+|ok\s+|okay\s+)?(gemini|जेमिनी|chat\s?gpt|चैटजीपीटी)\s*(?:se|ko|me|par|से|को|में)?\s*(?:poochho|puchho|poocho|pucho|ask\s*(?:karo|kar\s*do)?|batao|bolo|bole|bol|likho|likh\s*do|type\s*karo|bhejo|bhej\s*do|bhejna)\s*[:\-]?\s*(.+)$/i,
@@ -164,6 +247,26 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
         .replace(/\b(par|pe|me|mein|on|search|karo|kar|do|dhundo|dhoondo|khojo|chalao|chala|play|sunao|bajao)\b/gi, ' '),
     );
     if (query) return { kind: 'youtube', query };
+  }
+
+  // 2c2. Music playback ("Gaana bajao Kesariya", "Play song Tum Hi Ho").
+  const musicMatch =
+    clean.match(/^(?:ek\s+)?(?:gaana|gana|song|music|track)\s+(?:bajao|baja\s*do|chalao|chala\s*do|play(?:\s+karo)?|sunao)\s*[:\-]?\s*(.+)$/i) ??
+    clean.match(/^(?:play(?:\s+(?:a\s+)?song|\s+music)?|bajao|gaana\s+bajao)\s*[:\-]?\s*(.+)$/i) ??
+    clean.match(/^(.+?)\s+(?:gaana|gana|song)\s+(?:bajao|baja\s*do|chalao|chala\s*do|play\s*karo|sunao)$/i);
+  if (musicMatch && /(gaana|gana|song|music|bajao|play|track)/i.test(low)) {
+    const query = cleanText(
+      musicMatch[1].replace(/\b(gaana|gana|song|music|bajao|baja\s*do|chalao|chala\s*do|play|karo|sunao)\b/gi, ' '),
+    );
+    if (query) return { kind: 'music', query };
+  }
+
+  // 2c3. Live Camera Vision ("camera mein kya dikh raha hai?", "ye dekh ke batao").
+  if (
+    (/\b(camera|कैमरा|cam)\b/i.test(low) && /(kya|dekho|dikh|batao|padho|check|open|chalao|what|see|look)/i.test(low)) ||
+    /(?:ye|yeh|ise|isko)\s+dekh\s*(?:ke|kar)\s+batao|what(?:'s| is)\s+in\s+front\s+of/i.test(low)
+  ) {
+    return { kind: 'camera', ask: clean };
   }
 
   // 2d. HUD / voice mode by name ("Spider Mode", "activate Doom Mode"…).

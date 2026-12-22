@@ -55,7 +55,7 @@ public class FloatingOrbService extends Service {
     private static volatile String hudTitle = "";
     private static volatile String hudLine = "";
     private static volatile boolean hudVisible = false;
-    private static volatile int accent = Color.rgb(255, 90, 70);
+    private static volatile int accent = Color.rgb(34, 230, 255);
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -96,8 +96,8 @@ public class FloatingOrbService extends Service {
             ch.setDescription("Shown while the Ultron orb floats over your apps.");
             nm.createNotificationChannel(ch);
             Notification n = new Notification.Builder(this, CHANNEL)
-                    .setContentTitle("Ultron orb is showing")
-                    .setContentText("Tap it to talk. Long-press it to remove.")
+                    .setContentTitle("J.A.R.V.I.S. orb active")
+                    .setContentText("Tap to talk across apps. Long-press to remove.")
                     .setSmallIcon(android.R.drawable.ic_menu_view)
                     .setOngoing(true)
                     .build();

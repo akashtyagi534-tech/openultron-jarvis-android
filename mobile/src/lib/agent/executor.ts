@@ -25,16 +25,28 @@ import {
   sanitizeFileName,
   undoDeleteOfflineFile,
 } from '../offline/files';
-import { getTheme, themeVoiceLine } from '../themes';
-import { loadJarvisSettings, saveJarvisSettings, assistantIdentityPrompt } from '../jarvis-settings';
+import { getTheme, themeVoiceLine, type ThemeId } from '../themes';
+import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
+import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../identity';
+import { agentPipeline } from '../agents/pipeline';
+import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { getLang } from '../i18n';
 
-export type AgentReply = { text: string; pending?: 'sendWhatsApp' };
+export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram';
+
+export type AgentReply = {
+  text: string;
+  pending?: PendingAction;
+  agent?: ThemeId;
+  openCamera?: boolean;
+  cameraAsk?: string;
+};
 
 export type AgentDeps = {
   /** Asked only when the caller has a way to ask (the voice loop uses pending instead). */
   confirm?: (question: string) => Promise<boolean>;
   onStatus?: (status: string) => void;
+  onCameraAsk?: (ask: string) => void;
 };
 
 const short = (s: string, n = 160): string => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -63,9 +75,13 @@ const appLabel = (pkg: string): string =>
 
 const truthSystem = (assistantName: string): string =>
   `${assistantIdentityPrompt(assistantName)} ` +
-  'You cannot open apps, send messages, read notifications or touch the phone from this answer path. ' +
-  'Never claim you performed a phone action. If the user asks for one, say honestly that it was not done and give the short command they can say instead ' +
-  '(for example "YouTube kholo", "mera notification padho", "WhatsApp Amit: kal aaunga", "2 plus 2 kitna hai", "Spider Mode").';
+  'Never claim you already performed a phone action without returning its structured tool action JSON. ' +
+  'Available JSON actions: {"action":"open_app","app":"instagram|whatsapp|youtube|gemini|chatgpt|gmail|antigem"}, ' +
+  '{"action":"message","app":"whatsapp|instagram","to":"name","message":"text"}, ' +
+  '{"action":"play_music","query":"song"}, ' +
+  '{"action":"camera_vision","ask":"question"}, ' +
+  '{"action":"screen_vision","ask":"question"}, ' +
+  '{"action":"search","query":"topic"}.';
 
 async function readAlerts(app?: TargetApp): Promise<AgentReply> {
   const st = await UltronAutomation.status().catch(() => null);
@@ -121,27 +137,156 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       };
     }
     case 'whatsapp': {
-      if (!intent.to && !intent.message) return { text: 'Kisko message bhejna hai aur kya likhna hai?' };
+      if (!intent.to && !intent.message) return { text: 'Kisko message bhejna hai aur kya likhna hai?', agent: 'spider' };
       deps.onStatus?.('WhatsApp khol raha hoon…');
       try {
         await UltronAutomation.whatsappCompose({ to: intent.to, message: intent.message });
       } catch (e) {
-        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}` };
+        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: 'spider' };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
-      // Always read the drafted message back and wait for a yes / tap before sending.
-      // (Even a "compose/likho" request asks before sending; "nahi" leaves the draft open.)
       if (deps.confirm) {
         const ok = await deps.confirm(`Bhej doon? ${draft}`);
-        if (!ok) return { text: 'Theek hai, nahi bheja. Message draft me rakha hai.' };
+        if (!ok) return { text: 'Theek hai, nahi bheja. Message draft me rakha hai.', agent: 'emerald' };
         try {
           await UltronAutomation.whatsappSend();
         } catch (e) {
-          return { text: `Send nahi hua: ${short(errMsg(e), 160)}` };
+          return { text: `Send nahi hua: ${short(errMsg(e), 160)}`, agent: 'spider' };
         }
-        return { text: 'Bhej diya.' };
+        return { text: 'Bhej diya.', agent: 'spider' };
       }
-      return { text: `Bhej doon? ${draft}`, pending: 'sendWhatsApp' };
+      return { text: `Bhej doon? ${draft}`, pending: 'sendWhatsApp', agent: 'emerald' };
+    }
+    case 'instagram': {
+      if (!intent.to && !intent.message) return { text: 'Instagram par kisko message bhejna hai aur kya likhna hai?', agent: 'spider' };
+      deps.onStatus?.('Instagram DM khol raha hoon…');
+      try {
+        await UltronAutomation.instagramCompose({ to: intent.to, message: intent.message });
+      } catch (e) {
+        return { text: `Instagram draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: 'spider' };
+      }
+      const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
+      if (deps.confirm) {
+        const ok = await deps.confirm(`Instagram par bhej doon? ${draft}`);
+        if (!ok) return { text: 'Theek hai, nahi bheja. Instagram draft khula rakha hai.', agent: 'emerald' };
+        try {
+          await UltronAutomation.instagramSend();
+        } catch (e) {
+          return { text: `Instagram send nahi hua: ${short(errMsg(e), 160)}`, agent: 'spider' };
+        }
+        return { text: 'Instagram par bhej diya.', agent: 'spider' };
+      }
+      return { text: `Bhej doon? ${draft}`, pending: 'sendInstagram', agent: 'emerald' };
+    }
+    case 'music': {
+      deps.onStatus?.(`Music chala raha hoon: ${short(intent.query, 40)}…`);
+      try {
+        await UltronAutomation.playMusic({ query: intent.query });
+        return { text: `Gaana chala diya: ${short(intent.query, 80)}. Mic background me chalu rahega.`, agent: 'thunder' };
+      } catch {
+        // Fallback to YouTube search URL
+        try {
+          const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(intent.query)}`;
+          await UltronAutomation.openUrl({ url });
+          return { text: `YouTube par "${short(intent.query, 80)}" khol diya.`, agent: 'thunder' };
+        } catch (e) {
+          return { text: `Music nahi chala paya: ${short(errMsg(e), 160)}`, agent: 'thunder' };
+        }
+      }
+    }
+    case 'camera': {
+      deps.onCameraAsk?.(intent.ask);
+      return {
+        text: 'Camera Vision khol raha hoon. Frame capture karke batata hoon.',
+        agent: 'ultron',
+        openCamera: true,
+        cameraAsk: intent.ask,
+      };
+    }
+    case 'scheduleRoutine': {
+      deps.onStatus?.('Daily routine save kar raha hoon…');
+      try {
+        const saved = await saveRoutine({
+          label: intent.label,
+          command: intent.command,
+          hour: intent.hour,
+          minute: intent.minute,
+          recurrence: intent.recurrence,
+          enabled: true,
+          steps: intent.steps,
+        });
+        const when = `${saved.recurrence === 'daily' ? 'Roz' : 'Ek baar'} ${formatRoutineTime(saved.hour, saved.minute)}`;
+        return {
+          text: `Routine save ho gaya! ${when}: ${short(saved.command, 100)}. ${saved.steps.length} agent steps scheduled.`,
+          agent: 'jarvis',
+        };
+      } catch (e) {
+        return { text: `Routine save nahi ho paya: ${short(errMsg(e), 160)}`, agent: 'jarvis' };
+      }
+    }
+    case 'pipeline': {
+      deps.onStatus?.('Multi-agent pipeline start ho raha hai…');
+      const result = await agentPipeline.run(
+        intent.prompt,
+        [
+          {
+            agent: 'jarvis',
+            label: 'Mission plan kar raha hoon',
+            run: async () => 'Gemini → Vision → Instagram chain ready',
+          },
+          {
+            agent: 'thunder',
+            label: 'Gemini video prompt bana raha hoon',
+            run: async (ctx) => {
+              ctx.draft = `Create a crisp engaging short video: ${intent.prompt}`;
+              await UltronAutomation.askApp({ app: 'gemini', prompt: ctx.draft }).catch(() => {
+                void UltronAutomation.openApp({ app: 'gemini' }).catch(() => undefined);
+              });
+              return 'Gemini khol diya aur video step ready';
+            },
+          },
+          {
+            agent: 'ultron',
+            label: 'Screen inspect kar raha hoon',
+            run: async (ctx) => {
+              const r = await readScreen().catch(() => null);
+              ctx.screenText = r?.text?.slice(0, 600) ?? '';
+              return ctx.screenText ? 'Screen padh liya' : 'Screen vision standby';
+            },
+          },
+          {
+            agent: 'spider',
+            label: intent.target ? `Instagram par ${intent.target} khol raha hoon` : 'Instagram post screen ready kar raha hoon',
+            run: async (ctx) => {
+              ctx.targetApp = 'instagram';
+              ctx.targetUser = intent.target;
+              if (intent.target) {
+                await UltronAutomation.instagramCompose({ to: intent.target, message: '' }).catch(() =>
+                  UltronAutomation.openApp({ app: 'instagram' }).catch(() => undefined),
+                );
+              } else {
+                await UltronAutomation.openApp({ app: 'instagram' }).catch(() => undefined);
+              }
+              return 'Instagram ready (final tap se pehle confirmation)';
+            },
+          },
+          {
+            agent: 'emerald',
+            label: 'Final confirmation gate',
+            run: async (ctx) => {
+              ctx.pendingAction = intent.target ? 'sendInstagram' : 'postInstagram';
+              return 'Post/Send se pehle user approval waiting';
+            },
+          },
+        ],
+      );
+      if (result.pending) {
+        const q = intent.target
+          ? `Instagram par ${intent.target} ko bhej doon? "Haan" bolo ya tap karo.`
+          : 'Instagram par post/share finalize kar doon? Screen check karke "Haan" bolo.';
+        return { text: `${q}`, pending: result.pending, agent: 'emerald' };
+      }
+      return { text: result.summary || 'Pipeline complete.', agent: 'jarvis' };
     }
     case 'readWhatsApp': {
       return readAlerts('whatsapp');
@@ -262,30 +407,51 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'screen': {
       const r = await readScreen().catch(() => null);
-      if (r?.text) return { text: r.text.slice(0, 1500) };
+      if (r?.text) return { text: r.text.slice(0, 1500), agent: 'ultron' };
       const shot = await captureScreen();
       const ans = await askWithMemory(intent.ask || 'Is screen par kya hai? Hindi me short batao.', {
         image: shot.image,
         system: truthSystem(loadJarvisSettings().assistantName),
       });
-      return { text: ans };
+      return { text: stripVendorSelfIntro(ans, loadJarvisSettings().assistantName), agent: 'ultron' };
     }
     case 'upgrade': {
       deps.onStatus?.('Internet par research chal raha hai…');
       const rep = await researchUpgrades(intent.topic);
-      return { text: rep.hindi };
+      return { text: rep.hindi, agent: 'doom' };
     }
     case 'search': {
+      const aname = loadJarvisSettings().assistantName;
       const ans = await askWithMemory(
         `Search these for: ${intent.query}. Gar latest info pata ho to batao, warna clearly bolo ki live search nahi hua. Hindi me chhota jawab.`,
-        { system: truthSystem(loadJarvisSettings().assistantName) },
+        { system: truthSystem(aname) },
       );
-      return { text: ans };
+      return { text: stripVendorSelfIntro(ans, aname, userAskedBackendApi(intent.query)), agent: 'jarvis' };
     }
     case 'chat':
     default: {
-      if (!intent.text) return { text: 'Haan, bolo.' };
-      return { text: await askWithMemory(intent.text, { system: truthSystem(loadJarvisSettings().assistantName) }) };
+      if (!intent.text) return { text: 'Haan, bolo.', agent: 'jarvis' };
+      const aname = loadJarvisSettings().assistantName;
+      const raw = await askWithMemory(intent.text, { system: truthSystem(aname) });
+      const action = extractStructuredAction(raw);
+      if (action) {
+        if (action.action === 'open_app' && action.app in PKG_BY_APP) {
+          return runIntent({ kind: 'openApp', app: action.app as TargetApp }, deps);
+        }
+        if (action.action === 'message') {
+          return runIntent({ kind: action.app, to: action.to, message: action.message, send: true }, deps);
+        }
+        if (action.action === 'play_music') {
+          return runIntent({ kind: 'music', query: action.query }, deps);
+        }
+        if (action.action === 'camera_vision') {
+          return runIntent({ kind: 'camera', ask: action.ask || intent.text }, deps);
+        }
+        if (action.action === 'screen_vision') {
+          return runIntent({ kind: 'screen', ask: action.ask || intent.text }, deps);
+        }
+      }
+      return { text: stripVendorSelfIntro(raw, aname, userAskedBackendApi(intent.text)), agent: 'jarvis' };
     }
   }
 }

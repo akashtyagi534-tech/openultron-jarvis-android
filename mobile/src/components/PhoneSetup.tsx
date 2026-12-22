@@ -1,73 +1,60 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, KeyRound, Monitor, Smartphone, X } from 'lucide-react';
-import { cloudNames, FREE, gemmaDelete, gemmaGet, gemmaState, keyOwner, openKeyPage, pasteKey, pcKeys, tryKey, type GemmaState, type Paid, type Provider } from '../lib/brain';
+import { useState } from 'react';
+import { ArrowLeft, Check, KeyRound, Mic, X } from 'lucide-react';
+import { cloudNames, FREE, keyOwner, openKeyPage, pasteKey, tryKey, type Paid, type Provider } from '../lib/brain';
 import type { PhoneLink } from '../lib/phone';
-import { onDeviceModelSupported } from '../lib/platform';
+import { openJarvis } from '../lib/jarvis-nav';
 
-export type SetupStep = 'start' | 'key' | 'gemma';
-const NAMES: Record<Provider, string> = { openrouter: 'OpenRouter', nvidia: 'NVIDIA', google: 'Google', claude: 'Claude', openai: 'OpenAI' };
+export type SetupStep = 'start' | 'key';
+const NAMES: Record<Provider, string> = { openrouter: 'OpenRouter', nvidia: 'NVIDIA', google: 'Google Gemini', claude: 'Claude', openai: 'OpenAI' };
 const BRAINS: (Provider | 'other')[] = ['openrouter', 'nvidia', 'google', 'claude', 'openai', 'other'];
 const SIGN_IN: Record<Provider, string> = {
-  openrouter: 'It’s free, no card needed.',
-  nvidia: 'It’s free; it may ask for your phone number.',
-  google: 'It’s free, no card needed, and good with photos. On the free plan Google may use what you send to improve its products. If you turned on billing there, it costs you.',
-  claude: 'You pay Anthropic for what you use.',
-  openai: 'You pay OpenAI for what you use.',
+  openrouter: 'Free plan, no card needed.',
+  nvidia: 'Free plan; may ask for phone number.',
+  google: 'Free plan, great with Camera & Screen Vision.',
+  claude: 'Paid Anthropic API.',
+  openai: 'Paid OpenAI API.',
 };
 const MAKE: Record<Provider, string> = { openrouter: 'Create Key', nvidia: 'Generate API Key', google: 'Create API key', claude: 'Create Key', openai: 'Create new secret key' };
 
-/** First run on the phone, and "Set up Ultron's brain" in Settings: three ways, none needs the others. */
-export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: SetupStep) => void; onSave: (l: PhoneLink) => void; onScan: () => void; onClose: () => void }) {
+/** Standalone Android-only setup: AI provider keys + ElevenLabs multi-voice setup. */
+export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: SetupStep) => void; onSave: (l: PhoneLink) => void; onScan?: () => void; onClose: () => void }) {
   const { link, step, onStep: setStep } = p;
-  const [gemma, setGemma] = useState<GemmaState | null>(null);
-  useEffect(() => {
-    const look = () => void gemmaState().then(setGemma);
-    look();
-    const id = setInterval(look, 1000);
-    return () => clearInterval(id);
-  }, []);
   const clouds = cloudNames(link);
-  const ready = clouds.length > 0 || gemma?.state === 'ready';
+  const ready = clouds.length > 0;
   return (
-    <div className="pu" role="dialog" aria-modal="true" aria-label="Set up Ultron">
+    <div className="pu" role="dialog" aria-modal="true" aria-label="Set up J.A.R.V.I.S.">
       <header>
         {step === 'start' ? <span /> : <button className="ph-ico" onClick={() => setStep('start')} aria-label="Back"><ArrowLeft size={24} /></button>}
         <button className="ph-ico" onClick={p.onClose} aria-label="Close setup"><X size={24} /></button>
       </header>
       {step === 'start' && (
         <>
-          <h2>How should I think?</h2>
-          <p>Pick one. Each has a free way, and you can add the others later.</p>
-          <button className="pu-way" onClick={p.onScan}>
-            <Monitor size={26} aria-hidden />
-            <span><b>Link my PC</b><small>Already use Ultron there? Scan its code. Your AI keys and OmniRoute come along.</small></span>
-          </button>
+          <h2>J.A.R.V.I.S. Setup</h2>
+          <p>100% standalone Android assistant. Add a free AI key to start, and optionally add your ElevenLabs key for 8 distinct agent voices.</p>
           <button className="pu-way" onClick={() => setStep('key')}>
             {clouds.length ? <Check size={26} aria-hidden /> : <KeyRound size={26} aria-hidden />}
-            <span><b>AI key</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : 'Free from OpenRouter, NVIDIA or Google. Or your own Claude or OpenAI.'}</small></span>
+            <span><b>AI Brain Keys</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : 'Free from OpenRouter, NVIDIA, or Google Gemini (plus Vision).'}</small></span>
           </button>
-          <button className="pu-way" onClick={() => setStep('gemma')}>
-            {gemma?.state === 'ready' ? <Check size={26} aria-hidden /> : <Smartphone size={26} aria-hidden />}
-            <span><b>On this phone</b><small>{gemma?.state === 'ready' ? 'Ready: Google Gemma' : onDeviceModelSupported() ? 'Google Gemma. No key, private, works offline. 2.5 GB.' : 'Google Gemma. Needs the Tauri shell (not in this build).'}</small></span>
+          <button className="pu-way" onClick={() => { p.onClose(); openJarvis('agents'); }}>
+            <Mic size={26} aria-hidden />
+            <span><b>ElevenLabs Voices & 8 Agents</b><small>Optional custom voices per agent. Automatically falls back to Android TTS if offline.</small></span>
           </button>
           <button className={ready ? 'jv-reset jv-go' : 'jv-reset'} onClick={p.onClose}>{ready ? 'Done' : 'Later'}</button>
         </>
       )}
       {step === 'key' && <KeyStep link={link} onSave={p.onSave} />}
-      {step === 'gemma' && <GemmaStep link={link} gemma={gemma} onSave={p.onSave} onDone={() => setStep('start')} />}
       <style>{CSS}</style>
     </div>
   );
 }
 
-/** Every AI service in its own section: its key, and a switch once it has one. A paid one asks before it goes on. */
+/** Every AI service in its own section: its key, and a switch once it has one. */
 function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => void }) {
   const [open, setOpen] = useState<Provider | null>(null);
   const [asking, setAsking] = useState<Paid | null>(null);
   const [key, setKey] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const pc = pcKeys();
   const show = (p: Provider | null) => (setOpen(p), setKey(''), setNote(''));
 
   const add = async (raw: string) => {
@@ -93,12 +80,12 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
   return (
     <>
       <h2>Your AI keys</h2>
-      <p>Free ones take turns when one is busy. A paid one is used only while you switch it on, and it then answers first.</p>
+      <p>Free providers fail over automatically. Keys stay stored locally on this phone and go only to the provider you chose.</p>
       {BRAINS.map((b) => {
         const free = FREE.includes(b as Provider);
         const mine = b === 'other' ? link.cloudKey : link[b];
-        const has = !!(mine || pc[b]);
-        if (b === 'other' && !has) return null; // added under Settings, "Use another AI"
+        const has = !!mine;
+        if (b === 'other' && !has) return null;
         const name = b === 'other' ? 'Another AI' : NAMES[b];
         const on = has && (free ? !link.off.includes(b as Provider) : link.paid === b);
         return (
@@ -106,13 +93,13 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
             <div>
               <button onClick={() => b !== 'other' && show(open === b ? null : b)} aria-expanded={open === b}>
                 <b>{name}</b>
-                <small>{free ? 'Free' : 'Paid'} · {!has ? 'Add a key' : `${mine ? 'Key added' : 'Key from your PC'}, ${on ? 'on' : 'off'}`}</small>
+                <small>{free ? 'Free' : 'Paid'} · {!has ? 'Add a key' : `Key added, ${on ? 'on' : 'off'}`}</small>
               </button>
               {has && <input type="checkbox" role="switch" checked={on} onChange={(e) => flip(b, e.target.checked)} aria-label={`Use ${name}`} />}
             </div>
             {asking === b && (
               <div className="pu-cost" role="alertdialog" aria-label={`Use ${name}?`}>
-                <p><b>This will cost you money.</b> {name} is a paid API: every answer is charged to your account there. Make sure you have enough credits.</p>
+                <p><b>This will cost you money.</b> {name} is a paid API: every answer is charged to your account there.</p>
                 <button className="jv-reset jv-go" onClick={() => (onSave({ ...link, paid: b as Paid }), setAsking(null))}>Yes, use {name}</button>
                 <button className="jv-reset" onClick={() => setAsking(null)}>Keep it off</button>
               </div>
@@ -134,64 +121,13 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
                   <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Or type it here" aria-label="AI key" autoComplete="off" />
                   {key && <button className="jv-reset" disabled={busy}>Add</button>}
                 </form>
-                <p role="status">{note || 'The key stays on this phone and goes only to that service.'}</p>
+                <p role="status">{note || 'Key stays encrypted on this device.'}</p>
                 {mine && <button className="jv-reset" onClick={() => (onSave({ ...link, [b]: '', paid: link.paid === b ? '' : link.paid }), show(null))}>Remove this key</button>}
               </>
             )}
           </section>
         );
       })}
-    </>
-  );
-}
-
-function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; gemma: GemmaState | null; onSave: (l: PhoneLink) => void; onDone: () => void }) {
-  const [note, setNote] = useState('');
-  const s = gemma?.state ?? 'none';
-  const pct = Math.min(100, Math.round((gemma?.done ?? 0) * 100));
-  const get = () => (setNote(''), void gemmaGet().catch((e) => setNote(String(e))));
-  if (!onDeviceModelSupported()) {
-    return (
-      <>
-        <h2>Gemma on this phone</h2>
-        <p>Not included in this build. The on-phone model needs the Tauri Rust shell (the original OpenUltron Android project), and this Capacitor app does not ship it.</p>
-        <p>Use a free AI key or link your PC in the previous step instead. Both are faster on most phones anyway.</p>
-        <button className="jv-reset jv-go" onClick={onDone}>Back to the other ways</button>
-      </>
-    );
-  }
-  return (
-    <>
-      <h2>Gemma on this phone</h2>
-      <p>Google’s free AI runs inside your phone. It answers and sees pictures without internet, and nothing you say leaves the phone. Cloud keys are smarter and easier on the battery.</p>
-      {gemma?.lowMemory && s !== 'ready' && <p className="pu-warn">This phone has less than 6 GB of memory, so Gemma may be very slow or close by itself. A free key works better here.</p>}
-      {(s === 'none' || s === 'failed') && (
-        <>
-          {s === 'failed' && !note && <p role="status">The download didn’t finish. Try again.</p>}
-          <button className="jv-reset jv-go" onClick={get}>Download (2.5 GB, on Wi‑Fi)</button>
-        </>
-      )}
-      {(s === 'loading' || s === 'waiting' || s === 'checking') && (
-        <>
-          <progress max={100} value={s === 'checking' ? 100 : pct} aria-label="Gemma download" />
-          <p role="status">
-            {s === 'checking' ? 'Checking the download…' : s === 'waiting' ? `Waiting for Wi‑Fi (${pct}%)` : `${pct}%. You can leave Ultron, it goes on.`}
-          </p>
-        </>
-      )}
-      {s === 'ready' && (
-        <>
-          <label className="pu-check">
-            <input type="checkbox" checked={link.gemmaFirst} onChange={(e) => onSave({ ...link, gemmaFirst: e.target.checked })} />
-            <span><b>Always use Gemma first</b><small>Off: Gemma steps in when there is no internet or no key.</small></span>
-          </label>
-          <button className="jv-reset jv-go" onClick={onDone}>Done</button>
-        </>
-      )}
-      {s !== 'none' && s !== 'checking' && (
-        <button className="jv-reset" onClick={() => void gemmaDelete()}>{s === 'ready' ? 'Remove it (frees 2.5 GB)' : 'Cancel'}</button>
-      )}
-      <p role="alert">{note}</p>
     </>
   );
 }
