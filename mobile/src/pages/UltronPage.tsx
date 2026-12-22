@@ -1672,7 +1672,9 @@ export function UltronPage() {
 
   // ------------------------------------------------------- VAD + spectrum loop
   useEffect(() => {
-    const canvas = canvasRef.current!;
+    const canvas = canvasRef.current;
+    // In Blueprint Helmet mode the canvas isn't mounted (and Android uses native speech).
+    if (!canvas) return;
     // The v3 neural orb needs WebGL2; without it (or if chosen in Settings) the classic web is drawn.
     const orb = settingsRef.current.orb === 'neural' ? NeuralOrb.create(canvas) : null;
     const g = orb ? null : canvas.getContext('2d');
@@ -1787,7 +1789,7 @@ export function UltronPage() {
       cancelAnimationFrame(raf);
       orb?.dispose();
     };
-  }, [finishUtterance, startRecorder, stopRecorder, settings.orb]);
+  }, [finishUtterance, startRecorder, stopRecorder, settings.orb, look]);
 
   // ------------------------------------------------------------------- view
   const toggleWakeWord = useCallback(() => {
