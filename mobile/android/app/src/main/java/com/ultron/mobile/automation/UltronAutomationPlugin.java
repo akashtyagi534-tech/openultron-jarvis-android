@@ -46,7 +46,7 @@ public class UltronAutomationPlugin extends Plugin {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     @Override
-    protected void load() {
+    public void load() {
         UltronNotificationListener.setHook(() -> notifyListeners("notification", new JSObject()));
     }
 
