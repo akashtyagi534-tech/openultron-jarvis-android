@@ -55,6 +55,7 @@ export type AvailableReleaseUpdate = {
 export type InstalledVersion = {
   version: string;
   versionCode: number;
+  sdkInt?: number;
 };
 
 export const CHECK_UPDATE_EVENT = 'ultron:check-update';
@@ -199,6 +200,39 @@ export function isUpdateNewer(
   return compareVersions(candidate.version, installed.version) > 0;
 }
 
+const ANDROID_RELEASE_TO_API: Record<number, number> = {
+  8: 26,
+  9: 28,
+  10: 29,
+  11: 30,
+  12: 31,
+  13: 33,
+  14: 34,
+  15: 35,
+  16: 36,
+  17: 37,
+};
+
+/**
+ * Checks Android OS compatibility whether minAndroid is specified as a
+ * marketing version (e.g. 8 for Android 8.0) or an API level (e.g. 26).
+ */
+export function isAndroidCompatible(minAndroid?: number, installedSdkInt?: number): boolean {
+  if (!minAndroid || minAndroid <= 0) return true;
+  const requiredApi = minAndroid >= 21 ? minAndroid : (ANDROID_RELEASE_TO_API[minAndroid] ?? 0);
+  if (requiredApi <= 0) return true;
+  if (installedSdkInt && installedSdkInt > 0) return installedSdkInt >= requiredApi;
+  if (typeof navigator !== 'undefined') {
+    const m = navigator.userAgent.match(/Android\s+(\d+)/i);
+    if (m) {
+      const release = Number(m[1]);
+      const approxApi = ANDROID_RELEASE_TO_API[release] ?? (release >= 17 ? 37 : 0);
+      if (approxApi > 0) return approxApi >= requiredApi;
+    }
+  }
+  return true;
+}
+
 export async function getInstalledVersion(): Promise<InstalledVersion> {
   if (Capacitor.getPlatform() === 'android') {
     try {
@@ -207,6 +241,7 @@ export async function getInstalledVersion(): Promise<InstalledVersion> {
         return {
           version: info.versionName,
           versionCode: Number(info.versionCode) || APP_VERSION_CODE,
+          sdkInt: typeof info.sdkInt === 'number' && info.sdkInt > 0 ? info.sdkInt : undefined,
         };
       }
     } catch {

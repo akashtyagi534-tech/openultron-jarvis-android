@@ -5,6 +5,7 @@ import {
   checkGitHubReleaseUpdate,
   compareVersions,
   isAllowedApkUrl,
+  isAndroidCompatible,
   isUpdateNewer,
   parseReleaseVersion,
   readAudit,
@@ -155,6 +156,15 @@ describe('GitHub Releases auto-updater helpers', () => {
     expect(isUpdateNewer({ version: '1.2.9', versionCode: 104 }, { version: '1.2.0', versionCode: 104 })).toBe(false);
     expect(isUpdateNewer({ version: '1.3.0' }, { version: '1.2.9', versionCode: 104 })).toBe(true);
     expect(isUpdateNewer({ version: '1.1.0' }, { version: '1.2.0', versionCode: 104 })).toBe(false);
+  });
+
+  it('compares minAndroid cleanly for both API levels and Android release numbers', () => {
+    expect(isAndroidCompatible(26, 35)).toBe(true); // Android 15 (API 35) vs minSdk 26
+    expect(isAndroidCompatible(8, 35)).toBe(true);  // Android 15 (API 35) vs Android 8
+    expect(isAndroidCompatible(26, 26)).toBe(true); // Android 8.0 exact match
+    expect(isAndroidCompatible(28, 26)).toBe(false);
+    expect(isAndroidCompatible(14, 33)).toBe(false);
+    expect(isAndroidCompatible(undefined, 26)).toBe(true);
   });
 
   it('returns an available GitHub release update using update-info.json metadata', async () => {

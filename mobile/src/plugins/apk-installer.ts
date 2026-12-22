@@ -3,6 +3,7 @@ import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 export interface AppVersionInfo {
   versionName: string;
   versionCode: number;
+  sdkInt?: number;
 }
 
 export interface DownloadProgressEvent {

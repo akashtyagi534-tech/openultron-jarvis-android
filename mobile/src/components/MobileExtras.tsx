@@ -14,6 +14,7 @@ import {
   downloadUpdate,
   getInstalledVersion,
   installUpdate,
+  isAndroidCompatible,
   isNeedsInstallPermissionError,
   getManifestUrl,
   setManifestUrl,
@@ -31,11 +32,6 @@ import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabiliti
 import { OnboardingChecklist } from './SuperAgent';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
-const androidVersion = (): number | null => {
-  const m = navigator.userAgent.match(/Android\s+(\d+)/i);
-  return m ? Number(m[1]) : null;
-};
 
 const fileSize = (n?: number): string => (n ? `${(n / 1024 / 1024).toFixed(1)} MB` : '—');
 
@@ -93,7 +89,7 @@ function UpdatePanel() {
   const [updateLog, setUpdateLog] = useState(readAudit());
   const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing';
   const activeMinAndroid = releaseUpdate?.minAndroid ?? manifest?.minAndroid;
-  const compatible = !activeMinAndroid || (androidVersion() ?? 99) >= activeMinAndroid;
+  const compatible = isAndroidCompatible(activeMinAndroid, installed.sdkInt);
 
   useEffect(() => {
     void getInstalledVersion().then(setInstalled);

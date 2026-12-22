@@ -64,6 +64,7 @@ public class ApkInstallerPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("versionName", info.versionName != null ? info.versionName : "1.0.0");
             ret.put("versionCode", code);
+            ret.put("sdkInt", Build.VERSION.SDK_INT);
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("Could not read app version.", e);

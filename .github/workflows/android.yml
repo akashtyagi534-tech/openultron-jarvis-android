@@ -145,7 +145,7 @@ jobs:
               apkUrl: 'https://github.com/' + process.env.REPO + '/releases/download/' + process.env.TAG_NAME + '/ultron-mobile.apk',
               sha256,
               size: apk.length,
-              minAndroid: 26,
+              minAndroid: 8,
               publishedAt: new Date().toISOString(),
               notes: process.env.COMMIT_NOTES || ''
             };

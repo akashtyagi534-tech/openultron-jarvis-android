@@ -21,6 +21,7 @@ import {
   downloadReleaseApk,
   getInstalledVersion,
   installUpdate,
+  isAndroidCompatible,
   isNeedsInstallPermissionError,
   type AvailableReleaseUpdate,
   type InstalledVersion,
@@ -35,10 +36,6 @@ const CHECK_COOLDOWN_MS = 2 * 60 * 1000;
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const mb = (n?: number): string => (n ? `${(n / 1024 / 1024).toFixed(1)} MB` : '—');
-const androidSdk = (): number | null => {
-  const m = navigator.userAgent.match(/Android\s+(\d+)/i);
-  return m ? Number(m[1]) : null;
-};
 
 export function AutoUpdatePrompt() {
   useLang();
@@ -164,7 +161,7 @@ export function AutoUpdatePrompt() {
 
   if (!update) return null;
 
-  const compatible = !update.minAndroid || (androidSdk() ?? 99) >= update.minAndroid;
+  const compatible = isAndroidCompatible(update.minAndroid, installed.sdkInt);
   const pct = total > 0 ? Math.min(100, Math.round((got / total) * 100)) : null;
 
   const dismiss = () => {
