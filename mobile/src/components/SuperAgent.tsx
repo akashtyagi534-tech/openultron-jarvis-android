@@ -60,6 +60,7 @@ import { sanitizeAssistantName } from '../lib/voice/fuzzy';
 import { speakAsAgent } from '../lib/elevenlabs';
 import { AiModelManagerCard } from './AiModelManagerCard';
 import { MemoryManagerCard } from './MemoryManagerCard';
+import { SelfUpgradeCenterCard } from './SelfUpgradeCenterCard';
 import {
   EXTENDED_PREFS_EVENT,
   loadExtendedPrefs,
@@ -1210,6 +1211,7 @@ function UpgradeTab() {
           </p>
         </div>
       </Section>
+      <SelfUpgradeCenterCard />
     </>
   );
 }

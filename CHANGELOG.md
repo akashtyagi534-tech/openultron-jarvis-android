@@ -1,5 +1,14 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Phase 5 (Controlled Self-Upgrade Engine)
+- **Backup Baseline:** Git tag `backup/pre-ultra-phase5` & branch `backup/v1.2.34-pre-ultra-p5` (commit `092c1e8`).
+- **Permissions Note:** Zero new Android permissions added in Phase 5.
+- **Controlled Self-Upgrade Engine (`mobile/src/lib/upgrade/engine.ts`):**
+  - GitHub module inventory scanner, `package.json` dependency freshness checker, structured `UpgradeProposal` schema with safety validator (blocks Sentinel-weakening, auto-merge, `eval()`, and risky permission escalation).
+  - Non-secret config snapshot backup & 2-step rollback registry (never exports API keys or Keystore secrets).
+  - Approval-gated Draft PR creator under `docs/upgrade-proposals/` (never merges or writes directly to `main`), in-app `CHANGELOG.md` viewer, and post-upgrade self-diagnostic runner.
+- **UI (`SelfUpgradeCenterCard.tsx`):** Mounted inside **Self-Upgrade** tab without altering existing research/PR/release-draft flow.
+
 ## JARVIS ULTRA — Phase 4 (Smart Automation IF/ELSE Rules, Personal Assistant Suite & Social Adapters)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase4` & branch `backup/v1.2.33-pre-ultra-p4` (commit `3fb0268`).
 - **Android Calendar Plugin (`CalendarPlugin.java`, `calendar.ts`):**
