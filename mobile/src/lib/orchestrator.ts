@@ -218,7 +218,7 @@ export async function askWithMemoryWithAction(
  */
 export async function askWithMemory(
   prompt: string,
-  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
+  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId; specialistRole?: SpecialistRoleId } = {},
 ): Promise<string> {
   const { text } = await askWithMemoryWithAction(prompt, opts);
   return text;

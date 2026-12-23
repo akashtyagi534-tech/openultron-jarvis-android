@@ -1,5 +1,17 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Phase 3 (Task Queue DAG, Web Intel & Dev Workbench)
+- **Backup Baseline:** Git tag `backup/pre-ultra-phase3` & branch `backup/v1.2.32-pre-ultra-p3` (commit `3286315`).
+- **Permissions Note:** Zero new Android permissions added in Phase 3 (pure TypeScript + React reusing `SecureKeys`, `fflate`, `SafFiles`).
+- **Autonomous Task Queue (`mobile/src/lib/agents/taskQueue.ts`):**
+  - `P0`–`P2` priority queue, DFS dependency cycle detection, `pause` / `resume` checkpointing, exponential retry backoff, 6 specialist sub-role bindings, and Sentinel approval gate for sensitive tasks.
+- **Browser & Web Intelligence (`mobile/src/lib/web/intel.ts`):**
+  - Optional Keystore-backed Google Custom Search (CSE) & Bing Web Search v7 connectors with fallback to default/DuckDuckGo.
+  - Safe `http(s)` webpage text/price/heading extractor, multi-URL comparator, YouTube public caption XML transcript parser, and Sentinel form-fill preview flagging sensitive fields (`password`, `OTP`, `PIN`, `CVV`, `Aadhaar`, `PAN`).
+- **Coding & Dev Workbench (`mobile/src/lib/dev/workbench.ts`):**
+  - LCS line-by-line code diff viewer (`+N / -M`), project ZIP scaffold exporter (`react-ts-vite`, `node-ts-api`, `python-fastapi`, `capacitor-plugin`), GitHub deep repo inspector (file tree + open PRs + open issues), and deterministic build/error log diagnoser (`TS`, `Java/Gradle`, `Vite`, `Vitest`).
+- **UI (`WorkIntelTab.tsx`):** Added **Tasks & Dev** tab (`Task Queue` | `Web Intel` | `Dev Workbench`).
+
 ## JARVIS ULTRA — Phase 2 (Device Control Center, Calls & SMS Option B, SAF File Manager)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase2` & branch `backup/v1.2.30-pre-ultra-p2` (commit `df3c572`).
 - **Android Manifest Permissions (Approved):**

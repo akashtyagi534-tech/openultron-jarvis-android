@@ -19,6 +19,7 @@ import {
   Boxes,
   Brain,
   KeyRound,
+  ListChecks,
   Mic,
   Play,
   RefreshCw,
@@ -87,6 +88,7 @@ import {
 import { latestGitHubRelease, type GitHubRelease } from '../lib/updater';
 import { AppsTab } from './SuperAgentApps';
 import { DeviceTab } from './DeviceTab';
+import { WorkIntelTab } from './WorkIntelTab';
 import { AgentsPipelineTab } from './AgentsPipelineTab';
 import { RoutinesTab } from './RoutinesTab';
 import { ConfirmButton, CopyBtn, SA_CSS, Section, Toggle, msg, openLink, when } from './superagent/ui';
@@ -98,6 +100,7 @@ const TABS: Array<{ id: JarvisTab; en: string; hinglish: string; hi: string; Ico
   { id: 'brain', en: 'Notes & Brain', hinglish: 'Notes & Brain', hi: 'नोट्स और दिमाग', Icon: Brain },
   { id: 'apps', en: 'Apps & Workflows', hinglish: 'Apps & Workflows', hi: 'ऐप्स और वर्कफ़्लो', Icon: Boxes },
   { id: 'device', en: 'Device & Files', hinglish: 'Device & Files', hi: 'डिवाइस और फ़ाइलें', Icon: Smartphone },
+  { id: 'intel', en: 'Tasks & Dev', hinglish: 'Tasks & Dev', hi: 'टास्क और डेव', Icon: ListChecks },
   { id: 'upgrade', en: 'Self-Upgrade', hinglish: 'Self-Upgrade', hi: 'सेल्फ-अपग्रेड', Icon: Rocket },
   { id: 'settings', en: 'Settings & Permissions', hinglish: 'Settings & Permissions', hi: 'सेटिंग्स और अनुमतियाँ', Icon: Settings2 },
 ];
@@ -128,6 +131,7 @@ export function SuperAgent({ tab, onTab }: { tab: JarvisTab; onTab: (t: JarvisTa
         {tab === 'brain' && <BrainTab />}
         {tab === 'apps' && <AppsTab />}
         {tab === 'device' && <DeviceTab />}
+        {tab === 'intel' && <WorkIntelTab />}
         {tab === 'upgrade' && <UpgradeTab />}
         {tab === 'settings' && <SettingsTab />}
       </div>
