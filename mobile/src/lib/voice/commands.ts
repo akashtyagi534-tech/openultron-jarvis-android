@@ -95,6 +95,14 @@ export type Intent =
   | { kind: 'setName'; name: string }
   | { kind: 'math'; raw: string; expr: string; value: number }
   | { kind: 'time'; what: 'time' | 'date' | 'both' }
+  | { kind: 'call'; target: string }
+  | { kind: 'sms'; to: string; body: string }
+  | { kind: 'readSms'; query?: string }
+  | { kind: 'readCalls' }
+  | { kind: 'dnd'; on: boolean }
+  | { kind: 'timer'; seconds: number; label?: string }
+  | { kind: 'powerDialog' }
+  | { kind: 'openSystemSettings'; what: 'hotspot' | 'dnd' | 'storage' | 'battery' | 'apps' | 'accessibility' | 'location' | 'developer' }
   | { kind: 'file'; action: 'list' | 'open' | 'details' | 'compress' | 'delete' | 'undo'; name?: string }
   | { kind: 'chat'; text: string };
 
@@ -406,6 +414,59 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   if (/\b(torch|flashlight|flash\s*light|light)\b|टॉर्च|फ्लैश/.test(low)) {
     if (/\b(off|band|close|bujha|bujhao|disable)\b|बंद/.test(low)) return { kind: 'torch', on: false };
     if (/\b(on|chalu|jala|jalao|open|enable|start)\b|चालू|जला/.test(low)) return { kind: 'torch', on: true };
+  }
+
+  // 0a-p2. JARVIS ULTRA Phase 2: DND, Timers, Power Menu, Extended System Settings, Calls & SMS.
+  if (/\b(dnd|do\s+not\s+disturb)\b/i.test(low)) {
+    if (/\b(off|band|disable|hatao|hata\s*do)\b/i.test(low)) return { kind: 'dnd', on: false };
+    if (/\b(on|chalu|lagao|enable|start|karo|kar\s*do)\b/i.test(low)) return { kind: 'dnd', on: true };
+  }
+  if (/\b(power\s+menu|power\s+dialog|restart\s+menu|shutdown\s+menu|switch\s+off\s+menu)\b/i.test(low)) {
+    return { kind: 'powerDialog' };
+  }
+  if (/\btimer\b/i.test(low)) {
+    const tm = clean.match(/(\d+)\s*(sec(?:onds?)?|min(?:utes?)?|mints?|hours?|hrs?|ghante|ghanta)/i);
+    if (tm) {
+      const n = Math.max(1, parseInt(tm[1], 10));
+      const unit = tm[2].toLowerCase();
+      const mult = unit.startsWith('h') || unit.startsWith('g') ? 3600 : unit.startsWith('m') ? 60 : 1;
+      return { kind: 'timer', seconds: Math.min(86400, n * mult), label: `${n} ${unit} timer` };
+    }
+  }
+  const sysMap: Array<[RegExp, 'hotspot' | 'dnd' | 'storage' | 'battery' | 'apps' | 'accessibility' | 'location' | 'developer']> = [
+    [/\bhotspot\b/i, 'hotspot'],
+    [/\bstorage\s+(?:settings?|kholo|open|dikhao)\b/i, 'storage'],
+    [/\bbattery\s+(?:usage|settings?|stats)\b/i, 'battery'],
+    [/\bdeveloper\s+options?\b/i, 'developer'],
+    [/\blocation\s+settings?\b/i, 'location'],
+    [/\baccessibility\s+settings?\b/i, 'accessibility'],
+    [/\bapp\s+settings?\b/i, 'apps'],
+  ];
+  for (const [re, what] of sysMap) {
+    if (re.test(low)) return { kind: 'openSystemSettings', what };
+  }
+  if (/\b(missed\s+calls?|call\s+log|call\s+history|kiska\s+call|calls?\s+aaye?)\b/i.test(low)) {
+    return { kind: 'readCalls' };
+  }
+  if (/\bsms\b/i.test(low) && /\b(padho|check|dikhao|batao|read|inbox|spam)\b/i.test(low) && !/\b(bhejo|send|bhej\s*do)\b/i.test(low)) {
+    return { kind: 'readSms' };
+  }
+  if (/\b(?:sms|text\s+message)\b/i.test(low) && /\b(bhejo|bhej\s*do|send|likho)\b/i.test(low)) {
+    const sm1 = clean.match(/^(.+?)\s+ko\s+(?:sms|text\s+message)\s+(?:bhejo|bhej\s*do|send\s+karo|send)\s*(?:ki|:|-)?\s*(.+)$/i);
+    const sm2 = clean.match(/^(?:send\s+)?(?:sms|text\s+message)\s+(?:to\s+)?(.+?)\s*(?:saying|:|-)\s*(.+)$/i);
+    const hit = sm1 ?? sm2;
+    if (hit && hit[1]?.trim() && hit[2]?.trim()) {
+      const to = cleanText(hit[1].replace(/^(?:or|aur|and|fir|phir|ek|mere\s+phone\s+mein)\s+/gi, ''));
+      const body = cleanText(hit[2]);
+      if (to && body) return { kind: 'sms', to, body };
+    }
+  }
+  if (/\b(call|phone\s+lagao)\b/i.test(low) && !/\b(call\s+yourself|recall|missed|log|history|whatsapp\s+call|video\s+call)\b/i.test(low)) {
+    const c1 = clean.match(/^(.+?)\s+(?:ko|pe|par)\s+(?:call|phone)\s*(?:karo|kar\s*do|lagao|laga\s*do|milao)?\s*$/i);
+    const c2 = clean.match(/^(?:please\s+)?(?:call|dial)\s+(.+)$/i);
+    const hit = c1 ?? c2;
+    const target = hit?.[1] ? cleanText(hit[1].replace(/^(?:or|aur|and|fir|phir)\s+/gi, '').replace(/\b(karo|kar\s*do|lagao|number|please)\b/gi, ' ')) : '';
+    if (target && target.length >= 2 && target.length <= 40) return { kind: 'call', target };
   }
 
   // 0a2. Proactive Morning Briefing ("Good morning", "morning briefing", "subah ka update").

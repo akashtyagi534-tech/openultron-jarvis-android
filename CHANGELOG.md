@@ -1,5 +1,23 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Phase 2 (Device Control Center, Calls & SMS Option B, SAF File Manager)
+- **Backup Baseline:** Git tag `backup/pre-ultra-phase2` & branch `backup/v1.2.30-pre-ultra-p2` (commit `df3c572`).
+- **Android Manifest Permissions (Approved):**
+  - Added `ACCESS_NETWORK_STATE`, `ACCESS_NOTIFICATION_POLICY` (DND).
+  - Added Option B personal sideload runtime permissions (`READ_CONTACTS`, `CALL_PHONE`, `READ_CALL_LOG`, `READ_SMS`, `SEND_SMS`) gated behind runtime requests and **Sentinel confirmation** (with permissionless `ACTION_DIAL` / `ACTION_SENDTO` fallbacks).
+- **Device Control Center (`DeviceControlPlugin.java`, `device-control.ts`, `perfReport.ts`):**
+  - Live Battery (`%`, charging, °C, voltage, health), RAM, `StatFs` Storage, CPU cores/arch/best-effort load, Network type & `TrafficStats` throughput, DND toggle, Countdown Timers, Hotspot/Storage/Battery/Location/Developer/Accessibility/App Info settings shortcuts, Power Menu assist (`GLOBAL_ACTION_POWER_DIALOG`), installed apps & dangerous-permission audit inspector, and Markdown Performance Report builder.
+- **Calls & SMS — Option B (`CallsSmsPlugin.java`, `calls-sms.ts`, `spamCheck.ts`, `pendingComms.ts`):**
+  - Contact search, call log / missed-call summary, SMS inbox reader with heuristic spam/phishing/APK scanner & OTP code redaction, dialer/direct-call and draft/direct-SMS flows.
+  - Direct calls and SMS are strictly gated behind Sentinel confirmation (`placeCall` / `sendSms` pending actions in `executor.ts`, `voice/loop.ts`, and `PhoneHud.tsx`).
+- **SAF External File Manager (`SafFilesPlugin.java`, `saf-files.ts`, `docTools.ts`):**
+  - Official Android Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` + `DocumentsContract`, zero `MANAGE_EXTERNAL_STORAGE`).
+  - Recursive search, create folder, rename, copy, move, 2-step confirm delete, streaming SHA-256 duplicate finder (size-first collision check).
+  - Reuses `fflate` for safe ZIP create/extract (zip-slip protection + 40 MB cap), `.docx` / `.xlsx` / `.pptx` readers, `.docx` generator, and multi-page PDF 1.4 generator.
+- **UI & Voice Routing (`DeviceTab.tsx`, `SuperAgent.tsx`, `commands.ts`):**
+  - Added **Device & Files** tab (`Control Center` | `Calls & SMS` | `SAF File Manager`).
+  - Added voice intents for `dnd`, `timer`, `powerDialog`, `openSystemSettings`, `readCalls`, `readSms`, `call`, and `sms`.
+
 ## JARVIS ULTRA — Phase 1 (Core Foundation & AI Model Manager)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase1` & branch `backup/v1.2.29-pre-ultra` (commit `b23cd3c`).
 - **Unified Multi-Provider AI Router (`mobile/src/lib/ai/router.ts`):**

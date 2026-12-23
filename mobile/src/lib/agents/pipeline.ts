@@ -33,7 +33,7 @@ export type PipelineContext = {
   targetApp?: string;
   targetUser?: string;
   message?: string;
-  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation';
+  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation' | 'placeCall' | 'sendSms';
   logs: string[];
 };
 
@@ -49,7 +49,7 @@ export type PipelineRunResult = {
   ok: boolean;
   summary: string;
   ctx: PipelineContext;
-  pending?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation';
+  pending?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation' | 'placeCall' | 'sendSms';
 };
 
 let seq = 1;

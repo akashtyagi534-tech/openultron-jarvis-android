@@ -281,6 +281,16 @@ export class VoiceLoop {
     this.pending = undefined;
     const doneState: LoopStateName = this.running ? 'listening' : 'off';
     if (!ok) {
+      if (action === 'placeCall' || action === 'sendSms') {
+        const { consumePendingComms } = await import('../comms/pendingComms');
+        consumePendingComms();
+        const msg = action === 'placeCall' ? 'Theek hai, call nahi lagaya.' : 'Theek hai, SMS nahi bheja.';
+        this.turn('jarvis', msg);
+        this.overlay(msg);
+        await this.say(msg, getActiveAgentId());
+        this.set({ state: doneState, pending: undefined, reply: msg });
+        return;
+      }
       const where = action === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
       const msg = `Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`;
       this.turn('jarvis', msg);
@@ -304,6 +314,26 @@ export class VoiceLoop {
           .catch(() => UltronAutomation.tap({ text: 'Share' }))
           .catch(() => UltronAutomation.tap({ text: 'Post' }));
         msg = 'Publish / Share tap kar diya.';
+      } else if (action === 'placeCall') {
+        const { consumePendingComms } = await import('../comms/pendingComms');
+        const { CallsSms } = await import('../../plugins/calls-sms');
+        const draft = consumePendingComms();
+        if (!draft || draft.kind !== 'placeCall') {
+          msg = 'Pending call details nahi mile.';
+        } else {
+          const res = await CallsSms.dialOrCall({ number: draft.number, direct: true });
+          msg = res.mode === 'call' ? `${draft.name} ko call laga raha hoon.` : `${draft.name} ka number dialer me khol diya.`;
+        }
+      } else if (action === 'sendSms') {
+        const { consumePendingComms } = await import('../comms/pendingComms');
+        const { CallsSms } = await import('../../plugins/calls-sms');
+        const draft = consumePendingComms();
+        if (!draft || draft.kind !== 'sendSms') {
+          msg = 'Pending SMS details nahi mile.';
+        } else {
+          const res = await CallsSms.sendSms({ number: draft.number, body: draft.body, direct: true });
+          msg = res.mode === 'sent' ? `${draft.name} ko SMS bhej diya.` : `${draft.name} ka SMS draft khol diya.`;
+        }
       } else {
         await UltronAutomation.tap({ text: 'Share' }).catch(() => UltronAutomation.tap({ text: 'Post' }));
         msg = 'Instagram share tap kar diya.';

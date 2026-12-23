@@ -9,6 +9,10 @@
  * resolved. Failures say what failed instead of pretending an app opened.
  */
 import { UltronAutomation, type NotificationRow, type TargetApp } from '../../plugins/automation';
+import { DeviceControl } from '../../plugins/device-control';
+import { CallsSms } from '../../plugins/calls-sms';
+import { setPendingComms } from '../comms/pendingComms';
+import { summarizeMissedCalls, summarizeSmsInbox } from '../comms/spamCheck';
 import { askAboutImage, askWithMemory, askWithMemoryWithAction, captureScreen, readScreen } from '../orchestrator';
 import { learnRule, recall, remember } from '../memory/brain';
 import {
@@ -53,7 +57,7 @@ import { runGeminiWebFallback } from './fallback';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { getLang } from '../i18n';
 
-export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation';
+export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation' | 'placeCall' | 'sendSms';
 
 export type AgentReply = {
   text: string;
@@ -787,6 +791,123 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     case 'time': {
       const lang = getLang() === 'en' ? 'en' : 'hi';
       return { text: timeReply(new Date(), intent.what, lang) };
+    }
+    case 'dnd': {
+      try {
+        const res = await DeviceControl.setDnd({ on: intent.on });
+        if (!res.granted) {
+          return { text: 'DND access off hai — Settings khol diya hai. Allow karke phir bolo.' };
+        }
+        return { text: intent.on ? 'Do Not Disturb ON kar diya Boss.' : 'Do Not Disturb OFF kar diya Boss.' };
+      } catch (e) {
+        return { text: `DND toggle fail: ${short(errMsg(e), 140)}` };
+      }
+    }
+    case 'timer': {
+      try {
+        await DeviceControl.setTimer({ seconds: intent.seconds, label: intent.label });
+        const mins = intent.seconds >= 60 ? `${Math.round(intent.seconds / 60)} min` : `${intent.seconds} sec`;
+        return { text: `${mins} ka timer set kar diya Boss.` };
+      } catch (e) {
+        return { text: `Timer set nahi hua: ${short(errMsg(e), 140)}` };
+      }
+    }
+    case 'powerDialog': {
+      try {
+        await DeviceControl.powerDialog();
+        return { text: 'Power menu khol diya Boss. Restart ya Power off wahan se select karo.' };
+      } catch (e) {
+        return { text: short(errMsg(e), 160) };
+      }
+    }
+    case 'openSystemSettings': {
+      try {
+        await DeviceControl.openSystemSettings({ what: intent.what });
+        return { text: `${intent.what} settings khol diya Boss.` };
+      } catch (e) {
+        return { text: `Settings nahi khuli: ${short(errMsg(e), 140)}` };
+      }
+    }
+    case 'readCalls': {
+      try {
+        const perms = await CallsSms.permissionStatus();
+        if (!perms.callLog) {
+          return { text: 'Call Log permission off hai. Device → Calls & SMS me allow karo.' };
+        }
+        const { calls } = await CallsSms.recentCallLog({ limit: 25 });
+        return { text: summarizeMissedCalls(calls, 24), agent: activeAgent };
+      } catch (e) {
+        return { text: `Call log nahi padh paya: ${short(errMsg(e), 160)}` };
+      }
+    }
+    case 'readSms': {
+      try {
+        const perms = await CallsSms.permissionStatus();
+        if (!perms.readSms) {
+          return { text: 'SMS Read permission off hai. Device → Calls & SMS me allow karo.' };
+        }
+        const { messages } = await CallsSms.readSms({ limit: 20, query: intent.query });
+        return { text: summarizeSmsInbox(messages, 5), agent: activeAgent };
+      } catch (e) {
+        return { text: `SMS nahi padh paya: ${short(errMsg(e), 160)}` };
+      }
+    }
+    case 'call': {
+      const target = intent.target.trim();
+      const digitsOnly = target.replace(/[^0-9+*#]/g, '');
+      let name = target;
+      let number = digitsOnly.replace(/[^0-9]/g, '').length >= 5 ? digitsOnly : '';
+      if (!number) {
+        try {
+          const perms = await CallsSms.permissionStatus();
+          if (!perms.contacts) {
+            return { text: `${target} ko call karne ke liye Contacts permission allow karo (Device → Calls & SMS), ya seedha number bolo.` };
+          }
+          const res = await CallsSms.searchContacts({ query: target, limit: 3 });
+          if (!res.contacts.length) {
+            return { text: `Contacts me "${target}" nahi mila.` };
+          }
+          name = res.contacts[0].name;
+          number = res.contacts[0].number;
+        } catch (e) {
+          return { text: `Contact lookup fail: ${short(errMsg(e), 140)}` };
+        }
+      }
+      setPendingComms({ kind: 'placeCall', name, number });
+      return {
+        text: `${name} (${number}) ko call laga doon? "Haan" ya "Nahi" bolo.`,
+        pending: 'placeCall',
+        agent: 'sentinel',
+      };
+    }
+    case 'sms': {
+      const target = intent.to.trim();
+      const body = intent.body.trim();
+      const digitsOnly = target.replace(/[^0-9+*#]/g, '');
+      let name = target;
+      let number = digitsOnly.replace(/[^0-9]/g, '').length >= 5 ? digitsOnly : '';
+      if (!number) {
+        try {
+          const perms = await CallsSms.permissionStatus();
+          if (!perms.contacts) {
+            return { text: `${target} ko SMS karne ke liye Contacts permission allow karo (Device → Calls & SMS), ya seedha number bolo.` };
+          }
+          const res = await CallsSms.searchContacts({ query: target, limit: 3 });
+          if (!res.contacts.length) {
+            return { text: `Contacts me "${target}" nahi mila.` };
+          }
+          name = res.contacts[0].name;
+          number = res.contacts[0].number;
+        } catch (e) {
+          return { text: `Contact lookup fail: ${short(errMsg(e), 140)}` };
+        }
+      }
+      setPendingComms({ kind: 'sendSms', name, number, body });
+      return {
+        text: `${name} (${number}) ko SMS "${short(body, 80)}" bhej doon? "Haan" ya "Nahi" bolo.`,
+        pending: 'sendSms',
+        agent: 'sentinel',
+      };
     }
     case 'file': {
       try {

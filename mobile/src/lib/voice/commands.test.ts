@@ -410,4 +410,22 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('pause karo')).toEqual({ kind: 'mediaGesture', action: 'togglePlay' });
     expect(parseCommand('play karo')).toEqual({ kind: 'mediaGesture', action: 'togglePlay' });
   });
+
+  it('parses JARVIS ULTRA Phase 2 Device, Call, SMS, DND, Timer & Power Menu commands', () => {
+    expect(parseCommand('DND on karo')).toEqual({ kind: 'dnd', on: true });
+    expect(parseCommand('do not disturb band karo')).toEqual({ kind: 'dnd', on: false });
+    expect(parseCommand('5 minute ka timer lagao')).toEqual({ kind: 'timer', seconds: 300, label: '5 minute timer' });
+    expect(parseCommand('power menu kholo')).toEqual({ kind: 'powerDialog' });
+    expect(parseCommand('hotspot settings kholo')).toEqual({ kind: 'openSystemSettings', what: 'hotspot' });
+    expect(parseCommand('storage settings kholo')).toEqual({ kind: 'openSystemSettings', what: 'storage' });
+    expect(parseCommand('mere missed calls batao')).toEqual({ kind: 'readCalls' });
+    expect(parseCommand('SMS padho')).toEqual({ kind: 'readSms' });
+    expect(parseCommand('Rahul ko call karo')).toEqual({ kind: 'call', target: 'Rahul' });
+    expect(parseCommand('call Mummy')).toEqual({ kind: 'call', target: 'Mummy' });
+    expect(parseCommand('Amit ko SMS bhejo ki main 10 minute me aaunga')).toEqual({
+      kind: 'sms',
+      to: 'Amit',
+      body: 'main 10 minute me aaunga',
+    });
+  });
 });
