@@ -12,6 +12,7 @@ import androidx.activity.EdgeToEdge;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.ultron.mobile.automation.BrainMemoryPlugin;
+import com.ultron.mobile.automation.CalendarPlugin;
 import com.ultron.mobile.automation.CallsSmsPlugin;
 import com.ultron.mobile.automation.DeviceControlPlugin;
 import com.ultron.mobile.automation.RoutinePlugin;
@@ -37,6 +38,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DeviceControlPlugin.class);
         registerPlugin(CallsSmsPlugin.class);
         registerPlugin(SafFilesPlugin.class);
+        registerPlugin(CalendarPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 

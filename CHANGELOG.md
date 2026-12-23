@@ -1,5 +1,18 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Phase 4 (Smart Automation IF/ELSE Rules, Personal Assistant Suite & Social Adapters)
+- **Backup Baseline:** Git tag `backup/pre-ultra-phase4` & branch `backup/v1.2.33-pre-ultra-p4` (commit `3fb0268`).
+- **Android Calendar Plugin (`CalendarPlugin.java`, `calendar.ts`):**
+  - Added `READ_CALENDAR` / `WRITE_CALENDAR` runtime permissions (no location permissions added).
+  - Supports upcoming event listing & event creation with permissionless `ACTION_INSERT` fallback.
+- **Smart Automation Engine (`mobile/src/lib/automation/rulesEngine.ts`):**
+  - IF/ELSE rule evaluator across `battery_below`, `battery_charging`, `network_type`, `notif_keyword`, and wrap-around `hour_window` triggers with optional `AND`/`OR` extra condition, cooldowns, templates, pause/resume toggle, and execution history ring buffer.
+- **Personal Assistant Suite (`mobile/src/lib/personal/assistantStore.ts`):**
+  - To-Do & Shopping lists, Birthdays tracker (with 30-day upcoming calculator), Expense tracker (monthly totals by category), Goals & Habit tracker (streak counter), and Voice Notes recorder (`MediaRecorder` short clips).
+- **Social Calendar & Adapters (`mobile/src/lib/social/adapters.ts`):**
+  - Content Calendar (`instagram`, `youtube`, `facebook`, `telegram`) + optional Keystore-backed Telegram Bot API and Facebook Page Graph v21.0 adapters gated behind 2-step Confirm Sentinel approval.
+- **UI (`PersonalTab.tsx`):** Added **Life & Rules** tab (`Smart Rules` | `Life Suite` | `Social Ops`).
+
 ## JARVIS ULTRA — Phase 3 (Task Queue DAG, Web Intel & Dev Workbench)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase3` & branch `backup/v1.2.32-pre-ultra-p3` (commit `3286315`).
 - **Permissions Note:** Zero new Android permissions added in Phase 3 (pure TypeScript + React reusing `SecureKeys`, `fflate`, `SafFiles`).
