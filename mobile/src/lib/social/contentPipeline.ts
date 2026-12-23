@@ -9,11 +9,17 @@ import { UltronAutomation } from '../../plugins/automation';
 import { askAboutImage, askWithMemory, captureScreen } from '../orchestrator';
 import { remember } from '../memory/brain';
 import { loadExtendedPrefs } from '../jarvis-prefs';
-import { getDriveAccessToken, uploadContentAssetToDrive } from '../sync/driveSync';
+import { getDriveAccessToken, uploadContentAssetToDrive, uploadMp4ToDriveContent } from '../sync/driveSync';
 import { listAgentTasks } from '../agents/workspaceStore';
 import { hasInstagramGraphConfig, publishInstagramReelViaGraph } from './instagramGraph';
 import { humanizeCaption, splitReelIntoScenes, type ReelScenePrompt } from './igSkills';
-import { generateVideoViaApi, getVideoGenConfig, runPhoneVideoFallback } from './videoGenerator';
+import {
+  detectLatestMp4InLinkedFolders,
+  generateVideoViaApi,
+  getVideoGenConfig,
+  persistGeneratedClipToDevice,
+  runPhoneVideoFallback,
+} from './videoGenerator';
 
 export type ContentTopicSource = 'jarvis_build' | 'game_build' | 'ai_story' | 'custom';
 
@@ -260,20 +266,37 @@ export async function runDailyContentPipeline(opts: {
     .join('\n\n');
   const enrichedVideoPrompt = `${videoPrompt}\n\n[HOOK FORMULA: ${split.hookFormulaName}]\n[AUDIO CUE: ${split.audioCue}]\n[SCENES ${split.totalDurationSec}s]\n${sceneBlock}`;
 
-  // Step C: Real Video Creation (Path 1 API if Keystore video key set, else Path 2 Gemini app fallback).
+  // Step C: Real Video Creation (Path 1 API if Keystore video key set, else Path 2 Gemini app fallback + MP4 auto-pickup).
+  const driveToken = await getDriveAccessToken().catch(() => '');
   let videoGenMode: 'api' | 'phone_fallback' | 'manual' = 'manual';
   let resolvedPublicVideoUrl = cfg.publicVideoUrl;
+  let resolvedVideoPath = cfg.videoPath;
   let videoGenNote = '';
+  let driveMp4Uploaded = false;
   if (!opts.skipAppLaunch) {
-    const vcfg = await getVideoGenConfig().catch(() => ({ provider: 'veo' as const, endpoint: '', hasKey: false }));
+    const vcfg = await getVideoGenConfig().catch(() => ({ provider: 'veo' as const, endpoint: '', model: '', hasKey: false }));
     if (vcfg.hasKey) {
       opts.onStatus?.(`Path 1: ${vcfg.provider.toUpperCase()} API se ${split.scenes.length} clips render kar raha hoon…`);
       try {
         const vr = await generateVideoViaApi(split.scenes, { topic, audioCue: split.audioCue, onStatus: opts.onStatus });
         videoGenMode = 'api';
         videoGenNote = vr.note;
-        const firstUrl = vr.clips.find((c) => c.videoUrl)?.videoUrl;
-        if (firstUrl && /^https:\/\/.+/i.test(firstUrl)) resolvedPublicVideoUrl = firstUrl;
+        const firstReady = vr.clips.find((c) => c.videoUrl || c.base64);
+        if (firstReady?.videoUrl && /^https:\/\/.+/i.test(firstReady.videoUrl)) {
+          resolvedPublicVideoUrl = firstReady.videoUrl;
+        }
+        if (firstReady) {
+          const persisted = await persistGeneratedClipToDevice(firstReady, `${draftId}.mp4`).catch(() => null);
+          if (persisted) {
+            resolvedVideoPath = persisted.uri;
+            videoGenNote = `${videoGenNote} Saved MP4 (${persisted.location === 'saf' ? 'Content/SAF' : 'App Data'}).`;
+            if (driveToken && persisted.base64) {
+              await uploadMp4ToDriveContent(persisted.base64, persisted.name, driveToken)
+                .then(() => { driveMp4Uploaded = true; })
+                .catch(() => undefined);
+            }
+          }
+        }
       } catch (e) {
         videoGenNote = `API video render fail (${e instanceof Error ? e.message : String(e)}) — phone fallback ready.`;
       }
@@ -288,6 +311,14 @@ export async function runDailyContentPipeline(opts: {
         videoGenMode = 'phone_fallback';
         videoGenNote = fb.note;
       }
+      if (!resolvedVideoPath) {
+        const detected = await detectLatestMp4InLinkedFolders(1).catch(() => ({ files: [], foldersScanned: 0 }));
+        const latest = detected.files[0];
+        if (latest) {
+          resolvedVideoPath = latest.uri;
+          videoGenNote = `${videoGenNote ? `${videoGenNote} ` : ''}Auto-linked latest MP4: ${latest.name} (${latest.folderName}).`;
+        }
+      }
     }
   }
 
@@ -295,13 +326,12 @@ export async function runDailyContentPipeline(opts: {
   await remember({
     kind: 'idea',
     title: `Content Draft: ${title}`,
-    body: `TOPIC: ${topic}\nNOTEBOOK: ${cfg.notebookTitle}\nVIDEO PROMPT:\n${enrichedVideoPrompt}\n\nCAPTION:\n${fullCaption}${cfg.videoPath ? `\n\nVIDEO FILE: ${cfg.videoPath}` : ''}`,
+    body: `TOPIC: ${topic}\nNOTEBOOK: ${cfg.notebookTitle}\nVIDEO PROMPT:\n${enrichedVideoPrompt}\n\nCAPTION:\n${fullCaption}${resolvedVideoPath ? `\n\nVIDEO FILE: ${resolvedVideoPath}` : ''}`,
     tags: ['content-pipeline', 'instagram', 'reel'],
   }).catch(() => undefined);
 
   // Save package to Google Drive `/Jarvis-Brain/Content/` when Drive token is configured.
-  let driveUploaded = false;
-  const driveToken = await getDriveAccessToken().catch(() => '');
+  let driveUploaded = driveMp4Uploaded;
   if (driveToken) {
     try {
       await uploadContentAssetToDrive(
@@ -312,7 +342,7 @@ export async function runDailyContentPipeline(opts: {
           caption,
           hashtags,
           videoPrompt: enrichedVideoPrompt,
-          videoPath: cfg.videoPath || undefined,
+          videoPath: resolvedVideoPath || undefined,
           publicVideoUrl: resolvedPublicVideoUrl || undefined,
           createdAt,
         },
@@ -320,7 +350,7 @@ export async function runDailyContentPipeline(opts: {
       );
       driveUploaded = true;
     } catch {
-      driveUploaded = false;
+      driveUploaded = driveMp4Uploaded;
     }
   }
 
@@ -335,7 +365,7 @@ export async function runDailyContentPipeline(opts: {
     audioCue: split.audioCue,
     hookFormula: split.hookFormulaName,
     videoGenMode,
-    videoPath: cfg.videoPath,
+    videoPath: resolvedVideoPath,
     publicVideoUrl: resolvedPublicVideoUrl,
     notebookTitle: cfg.notebookTitle,
     notebookFound,
@@ -385,14 +415,14 @@ export async function runDailyContentPipeline(opts: {
     await UltronAutomation.prepareReelUpload({
       app: 'instagram',
       caption: fullCaption,
-      ...(cfg.videoPath ? { videoPath: cfg.videoPath } : {}),
+      ...(resolvedVideoPath ? { videoPath: resolvedVideoPath } : {}),
     }).catch(() => undefined);
   }
   draft.status = 'staged';
   saveDraft(draft);
-  const driveNote = driveUploaded ? ' Drive /Jarvis-Brain/Content/ synced.' : '';
+  const driveNote = driveUploaded ? ` Drive /Jarvis-Brain/Content/ synced${driveMp4Uploaded ? ' (incl. MP4)' : ''}.` : '';
   return {
-    text: `${owner}, "${title}" Reel ready hai (${split.scenes.length} scenes · ${split.totalDurationSec}s, caption clipboard me hai${cfg.videoPath ? ', video linked' : ''}).${driveNote}${videoGenNote ? ` ${videoGenNote}` : ''} Final Share/Post se pehle "Haan post kar do" bolo.`,
+    text: `${owner}, "${title}" Reel ready hai (${split.scenes.length} scenes · ${split.totalDurationSec}s, caption clipboard me hai${resolvedVideoPath ? ', video linked' : ''}).${driveNote}${videoGenNote ? ` ${videoGenNote}` : ''} Final Share/Post se pehle "Haan post kar do" bolo.`,
     draft,
     pending: 'postInstagram',
   };

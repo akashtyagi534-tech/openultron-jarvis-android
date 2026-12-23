@@ -146,6 +146,51 @@ export async function uploadContentAssetToDrive(
   return uploadJsonToFolder(token, contentId, `${slug}-${asset.id.slice(-6)}.json`, asset);
 }
 
+/** Upload a binary `.mp4` clip to `/Jarvis-Brain/Content/` using `multipart/related` (`drive.file` scope). */
+export async function uploadMp4ToDriveContent(
+  data: string | Uint8Array,
+  fileName: string,
+  tokenOverride?: string,
+): Promise<{ fileId: string; name: string }> {
+  const token = (tokenOverride ?? (await getDriveAccessToken())).trim();
+  if (!token) throw new Error('Google Drive Access Token missing.');
+  const bytes =
+    data instanceof Uint8Array
+      ? data
+      : (() => {
+          const clean = (data.startsWith('data:') && data.includes(',') ? data.slice(data.indexOf(',') + 1) : data).replace(/\s+/g, '');
+          const bin = atob(clean);
+          const out = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+          return out;
+        })();
+  const rootId = await findOrCreateFolder(token, FOLDER_NAME);
+  const contentId = await findOrCreateFolder(token, CONTENT_FOLDER_NAME, rootId);
+  const safeName = fileName.toLowerCase().endsWith('.mp4') ? fileName : `${fileName}.mp4`;
+  const boundary = '-------jarvis_mp4_boundary';
+  const metadata = { name: safeName, parents: [contentId], mimeType: 'video/mp4' };
+  const body = new Blob(
+    [
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`,
+      `--${boundary}\r\nContent-Type: video/mp4\r\n\r\n`,
+      bytes as Uint8Array<ArrayBuffer>,
+      `\r\n--${boundary}--`,
+    ],
+    { type: `multipart/related; boundary=${boundary}` },
+  );
+  const uploadRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body,
+  });
+  if (!uploadRes.ok) throw new Error(`Drive MP4 upload HTTP ${uploadRes.status}`);
+  const uploaded = (await uploadRes.json()) as { id: string; name: string };
+  return { fileId: uploaded.id, name: uploaded.name };
+}
+
 export async function buildBackupSnapshot(): Promise<DriveBackupSnapshot> {
   const [memories, permanentMemories, agentBoard, agentTasks, knowledgeChunks] = await Promise.all([
     recall('', 200).catch(() => [] as Memory[]),

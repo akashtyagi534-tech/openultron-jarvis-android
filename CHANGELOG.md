@@ -1,5 +1,12 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Instagram Growth Pack Polish — Meta Muse / OpenAI-Compat Video, MP4 Persistence & Auto-Pickup (`v1.2.39`)
+- **Backup Baseline:** Git tag `backup/pre-ig-pipeline-polish` (commit `4b5d99c`).
+- **Permissions Note:** Zero new Android permissions added (reuses existing `SafFiles`, `@capacitor/filesystem`, and Drive `drive.file` scope).
+- **Meta Muse Video & OpenAI-Compatible Endpoints (`videoGenerator.ts`):** Added `'muse'` and `'openai_compat'` (`/v1/videos/generations` with `{ model, prompt, size: "1080x1920", seconds }`) plus optional Keystore model override (`VIDEO_GEN_MODEL_KEY`), parsing both URL (`data[0].url` / `video_url` / `videoUrl`) and base64 (`b64_json`).
+- **Automatic MP4 Persistence & Drive Upload (`videoGenerator.ts`, `driveSync.ts`, `contentPipeline.ts`):** Saves generated MP4 clips locally to a linked SAF folder or `Directory.Data/Jarvis-Brain/Content/` and uploads binary MP4 bytes to Drive `/Jarvis-Brain/Content/` via `multipart/related`.
+- **Path 2 MP4 Auto-Detector (`videoGenerator.ts`, `InstagramGrowthStudioCard.tsx`):** Scans linked Downloads / Movies / Gallery / Content SAF folders newest-first for `.mp4` files with 1-tap linking into Step D while keeping Sentinel confirmation ON for posting & DMs.
+
 ## Instagram Growth Pack (13 Skills + 26 Hooks) & End-to-End Video Pipeline
 - **Backup Baseline:** Git tag `backup/pre-ig-skills-pipeline` & branch `backup/v1.2.37-pre-ig-pipeline` (commit `9ed3cf8`).
 - **Permissions Note:** Zero new Android permissions added.

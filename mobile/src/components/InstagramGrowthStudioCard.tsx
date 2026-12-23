@@ -4,7 +4,7 @@
  * Mounted inside `PersonalTab.tsx` -> `Social Ops`. Zero new Android permissions.
  */
 import { useEffect, useState } from 'react';
-import { Clapperboard, Film, Sparkles, Wand2 } from 'lucide-react';
+import { Clapperboard, Film, FolderSearch, ShieldCheck, Sparkles, Wand2 } from 'lucide-react';
 import { bi, useLang } from '../lib/i18n';
 import { HOOK_FORMULAS, scoreHook, type HookScore } from '../lib/social/igHooks';
 import {
@@ -18,14 +18,16 @@ import {
   type SplitReelPackage,
 } from '../lib/social/igSkills';
 import {
+  detectLatestMp4InLinkedFolders,
   generateVideoViaApi,
   getVideoGenConfig,
   runPhoneVideoFallback,
   saveVideoGenConfig,
+  type DetectedMp4,
   type VideoGenConfig,
   type VideoGenProvider,
 } from '../lib/social/videoGenerator';
-import { runDailyContentPipeline } from '../lib/social/contentPipeline';
+import { runDailyContentPipeline, saveContentPipelineConfig } from '../lib/social/contentPipeline';
 import { ConfirmButton, CopyBtn, Section, msg } from './superagent/ui';
 
 export function InstagramGrowthStudioCard() {
@@ -41,10 +43,13 @@ export function InstagramGrowthStudioCard() {
   const [scenesPkg, setScenesPkg] = useState<SplitReelPackage | null>(null);
 
   // Step C Video Gen config (Keystore)
-  const [vCfg, setVCfg] = useState<VideoGenConfig>({ provider: 'veo', endpoint: '', hasKey: false });
+  const [vCfg, setVCfg] = useState<VideoGenConfig>({ provider: 'veo', endpoint: '', model: '', hasKey: false });
   const [vKeyDraft, setVKeyDraft] = useState('');
   const [vEpDraft, setVEpDraft] = useState('');
+  const [vModelDraft, setVModelDraft] = useState('');
   const [vProvDraft, setVProvDraft] = useState<VideoGenProvider>('veo');
+  const [detectedMp4s, setDetectedMp4s] = useState<DetectedMp4[]>([]);
+  const [scannedFolders, setScannedFolders] = useState<number | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -55,6 +60,7 @@ export function InstagramGrowthStudioCard() {
       setVCfg(c);
       setVProvDraft(c.provider);
       setVEpDraft(c.endpoint);
+      setVModelDraft(c.model);
     });
   }, []);
 
@@ -87,6 +93,7 @@ export function InstagramGrowthStudioCard() {
       await saveVideoGenConfig({
         provider: vProvDraft,
         endpoint: vEpDraft,
+        model: vModelDraft,
         ...(vKeyDraft.trim() ? { apiKey: vKeyDraft.trim() } : {}),
       });
       setVKeyDraft('');
@@ -96,6 +103,32 @@ export function InstagramGrowthStudioCard() {
     } catch (e) {
       setErr(msg(e));
     }
+  };
+
+  const scanDownloadsForMp4 = async () => {
+    setErr('');
+    setBusy(true);
+    try {
+      const res = await detectLatestMp4InLinkedFolders(8);
+      setDetectedMp4s(res.files);
+      setScannedFolders(res.foldersScanned);
+      if (res.foldersScanned === 0) {
+        setNote('Koi linked folder nahi mila. Device/Files tab me Downloads, Movies ya Content folder link karo.');
+      } else if (res.files.length === 0) {
+        setNote(`Scanned ${res.foldersScanned} linked folder(s) — koi .mp4 clip nahi mila.`);
+      } else {
+        setNote(`Found ${res.files.length} .mp4 clip(s) across ${res.foldersScanned} folder(s). Tap Link to attach for Step D.`);
+      }
+    } catch (e) {
+      setErr(msg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const linkDetectedMp4 = (f: DetectedMp4) => {
+    saveContentPipelineConfig({ videoPath: f.uri });
+    setNote(`Linked "${f.name}" (${f.folderName}) into Daily Content Pipeline for Step D.`);
   };
 
   const runVideoCreation = async () => {
@@ -224,15 +257,23 @@ export function InstagramGrowthStudioCard() {
             <option value="veo">Google Veo (Gemini API — Paid)</option>
             <option value="kling">Kling (Custom REST Proxy)</option>
             <option value="runway">Runway (Custom REST Proxy)</option>
+            <option value="muse">Meta Muse Video (REST Proxy — Paid)</option>
+            <option value="openai_compat">OpenAI-Compat (/v1/videos/generations)</option>
             <option value="custom">Custom MP4 Endpoint</option>
           </select>
           <input className="sa-in" type="password" placeholder={vCfg.hasKey ? 'Video API Key saved (replace)' : 'Video Gen API Key (opt)'} value={vKeyDraft} onChange={(e) => setVKeyDraft(e.target.value)} />
         </div>
-        <input className="sa-in" placeholder="Custom REST endpoint (required for Kling/Runway/Custom)" value={vEpDraft} onChange={(e) => setVEpDraft(e.target.value)} />
+        <div className="sa-grid2">
+          <input className="sa-in" placeholder="REST endpoint (Kling/Runway/Muse/OpenAI-Compat/Custom)" value={vEpDraft} onChange={(e) => setVEpDraft(e.target.value)} />
+          <input className="sa-in" placeholder="Model (opt, e.g. sora-2 / muse-video / veo-2.0)" value={vModelDraft} onChange={(e) => setVModelDraft(e.target.value)} />
+        </div>
         <div className="sa-row">
           <button type="button" className="sa-btn sm" onClick={() => void saveVideoSettings()}>Save Video Key</button>
           <button type="button" className="sa-btn sm primary" disabled={busy} onClick={() => void runVideoCreation()}>
             {vCfg.hasKey ? `Render via ${vCfg.provider.toUpperCase()} API` : 'Fallback: Send Scenes to Gemini App'}
+          </button>
+          <button type="button" className="sa-btn sm" disabled={busy} onClick={() => void scanDownloadsForMp4()}>
+            <FolderSearch size={12} aria-hidden /> Scan Latest MP4
           </button>
           <ConfirmButton
             className="sa-btn sm primary"
@@ -246,6 +287,23 @@ export function InstagramGrowthStudioCard() {
             }
           />
         </div>
+        <p className="sa-hint" style={{ fontSize: 10 }}>
+          <ShieldCheck size={11} aria-hidden /> Sentinel confirmation ON before final Reel posting or sending DMs. API saves MP4 locally &amp; Drive <code>/Jarvis-Brain/Content/</code>.
+        </p>
+
+        {scannedFolders !== null && detectedMp4s.length > 0 && (
+          <div className="sa-card" style={{ padding: 8, fontSize: 11 }}>
+            <b>Detected MP4 Clips ({detectedMp4s.length} newest)</b>
+            {detectedMp4s.map((f) => (
+              <div key={f.uri} className="sa-item-head" style={{ marginTop: 4 }}>
+                <span>
+                  <b>{f.name}</b> <small style={{ opacity: 0.7 }}>({f.folderName} · {(f.size / 1024 / 1024).toFixed(1)} MB)</small>
+                </span>
+                <button type="button" className="sa-btn sm" onClick={() => linkDetectedMp4(f)}>Link</button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {scenesPkg && (
           <div className="sa-card" style={{ padding: 8, fontSize: 11 }}>

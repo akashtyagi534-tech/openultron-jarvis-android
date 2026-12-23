@@ -45,6 +45,7 @@ vi.mock('../memory/brain', () => ({
 vi.mock('../sync/driveSync', () => ({
   getDriveAccessToken: vi.fn(async () => 'drv-tok'),
   uploadContentAssetToDrive: vi.fn(async () => ({ fileId: 'f1', name: 'reel.json' })),
+  uploadMp4ToDriveContent: vi.fn(async () => ({ fileId: 'mp4-1', name: 'reel.mp4' })),
 }));
 
 vi.mock('../agents/workspaceStore', () => ({
