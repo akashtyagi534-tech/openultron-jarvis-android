@@ -201,6 +201,12 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setVoiceState(PluginCall call) {
+        FloatingOrbService.setVoiceState(call.getString("state", "IDLE"));
+        call.resolve();
+    }
+
+    @PluginMethod
     public void jarvisStatus(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("running", JarvisVoiceService.isRunning());
@@ -846,15 +852,31 @@ public class UltronAutomationPlugin extends Plugin {
     public void whatsappSend(PluginCall call) {
         final UltronAccessibilityService svc = needAccessibility(call);
         if (svc == null) return;
+        call.setKeepAlive(true);
         worker.execute(() -> {
             try {
+                String before = svc.getComposerText();
                 boolean sent = false;
                 for (int attempt = 0; attempt < 3 && !sent; attempt++) {
                     sleep(attempt == 0 ? 250 : 400);
                     sent = svc.clickSendButton();
                 }
                 if (!sent) throw new Exception("Send button nahi mila.");
-                call.resolve();
+                sleep(380);
+                String after = svc.getComposerText();
+                if (!before.isEmpty() && after.equals(before)) {
+                    // Retry click once if composer still holds the exact unsent text.
+                    svc.clickSendButton();
+                    sleep(320);
+                    after = svc.getComposerText();
+                    if (after.equals(before)) {
+                        throw new Exception("Send button tap hua, par message box clear nahi hua.");
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("sent", true);
+                ret.put("cleared", before.isEmpty() || !after.equals(before));
+                call.resolve(ret);
             } catch (Exception e) {
                 call.reject(e.getMessage());
             }
@@ -1405,21 +1427,71 @@ public class UltronAutomationPlugin extends Plugin {
     public void scrollDown(PluginCall call) {
         UltronAccessibilityService svc = needAccessibility(call);
         if (svc == null) return;
-        resolveOk(call, svc.scroll("forward"), "Could not scroll down.");
+        String pkg = svc.activePackage();
+        boolean isReelApp = pkg != null && (pkg.contains("instagram") || pkg.contains("youtube") || pkg.contains("tiktok") || pkg.contains("josh") || pkg.contains("moj"));
+        boolean ok = isReelApp ? svc.reelSwipe("down") : (svc.reelSwipe("down") || svc.scroll("forward"));
+        resolveOk(call, ok, "Could not scroll down.");
     }
 
     @PluginMethod
     public void scrollUp(PluginCall call) {
         UltronAccessibilityService svc = needAccessibility(call);
         if (svc == null) return;
-        resolveOk(call, svc.scroll("back"), "Could not scroll up.");
+        String pkg = svc.activePackage();
+        boolean isReelApp = pkg != null && (pkg.contains("instagram") || pkg.contains("youtube") || pkg.contains("tiktok") || pkg.contains("josh") || pkg.contains("moj"));
+        boolean ok = isReelApp ? svc.reelSwipe("up") : (svc.reelSwipe("up") || svc.scroll("back"));
+        resolveOk(call, ok, "Could not scroll up.");
+    }
+
+    @PluginMethod
+    public void tapCenter(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        resolveOk(call, svc.tapCenter(), "Center tap failed.");
+    }
+
+    @PluginMethod
+    public void doubleTapCenter(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        resolveOk(call, svc.doubleTapCenter(), "Double tap failed.");
     }
 
     @PluginMethod
     public void pressSend(PluginCall call) {
-        UltronAccessibilityService svc = needAccessibility(call);
+        final UltronAccessibilityService svc = needAccessibility(call);
         if (svc == null) return;
-        resolveOk(call, svc.clickSendButton() || svc.clickInstagramSendButton() || tapSend(svc), "Send button nahi mila.");
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                String before = svc.getComposerText();
+                boolean clicked = svc.clickSendButton() || svc.clickInstagramSendButton() || tapSend(svc);
+                if (!clicked) {
+                    call.reject("Send button nahi mila.");
+                    return;
+                }
+                sleep(380);
+                String after = svc.getComposerText();
+                boolean cleared = before.isEmpty() || after.isEmpty() || !after.equals(before);
+                if (!cleared) {
+                    // One safe retry if composer still holds the unsent message.
+                    clicked = svc.clickSendButton() || svc.clickInstagramSendButton();
+                    sleep(320);
+                    after = svc.getComposerText();
+                    cleared = after.isEmpty() || !after.equals(before);
+                }
+                JSObject ret = new JSObject();
+                ret.put("sent", clicked);
+                ret.put("cleared", cleared);
+                if (!cleared) {
+                    call.reject("Send tap hua, par message box clear nahi hua — ek baar chat screen check karo.");
+                    return;
+                }
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Send button nahi mila." : e.getMessage());
+            }
+        });
     }
 
     // ------------------------------------------------------------ helpers

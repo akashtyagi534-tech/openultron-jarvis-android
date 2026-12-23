@@ -20,6 +20,7 @@ import {
 } from '../lib/agents/agentMemory';
 import {
   ELEVENLABS_CHANGED_EVENT,
+  ELEVENLABS_ERROR_EVENT,
   fetchAndAssignElevenLabsVoices,
   getElevenLabsKey,
   loadVoiceConfigs,
@@ -71,6 +72,7 @@ export function AgentsPipelineTab({
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [speakingId, setSpeakingId] = useState<AgentId | null>(null);
+  const [voiceErrors, setVoiceErrors] = useState<Partial<Record<AgentId, string>>>({});
   const [testingAll, setTestingAll] = useState(false);
   const cancelTestRef = useRef(false);
   const [demoRunning, setDemoRunning] = useState(false);
@@ -121,14 +123,23 @@ export function AgentsPipelineTab({
   useEffect(() => {
     void refresh();
     const onSync = () => void refresh();
+    const onVoiceErr = (e: Event) => {
+      const detail = (e as CustomEvent<{ agentId?: AgentId; error?: string }>).detail;
+      if (detail?.agentId && detail?.error) {
+        setVoiceErrors((prev) => ({ ...prev, [detail.agentId!]: detail.error! }));
+        setErr(`${detail.agentId.toUpperCase()}: ${detail.error}`);
+      }
+    };
     window.addEventListener(AGENTS_CHANGED_EVENT, onSync);
     window.addEventListener(ACTIVE_AGENT_EVENT, onSync);
     window.addEventListener(ELEVENLABS_CHANGED_EVENT, onSync);
+    window.addEventListener(ELEVENLABS_ERROR_EVENT, onVoiceErr);
     const unsub = subscribePipeline((_ev, hist) => setEvents(hist.slice(-8)));
     return () => {
       window.removeEventListener(AGENTS_CHANGED_EVENT, onSync);
       window.removeEventListener(ACTIVE_AGENT_EVENT, onSync);
       window.removeEventListener(ELEVENLABS_CHANGED_EVENT, onSync);
+      window.removeEventListener(ELEVENLABS_ERROR_EVENT, onVoiceErr);
       unsub();
     };
   }, [refresh]);
@@ -197,6 +208,7 @@ export function AgentsPipelineTab({
   const testVoice = async (agent: AgentDef) => {
     setErr('');
     setNote('');
+    setVoiceErrors((prev) => ({ ...prev, [agent.id]: '' }));
     setSpeakingId(agent.id);
     try {
       const lang = loadJarvisSettings().ttsLang;
@@ -204,12 +216,15 @@ export function AgentsPipelineTab({
       if (res.engine === 'elevenlabs') {
         setNote(`${agent.name} played via ElevenLabs.`);
       } else if (res.fallbackReason) {
-        setNote(`${agent.name} fallback (${res.fallbackReason}) → ${res.engine} TTS used.`);
+        setVoiceErrors((prev) => ({ ...prev, [agent.id]: res.fallbackReason! }));
+        setErr(`${agent.name}: ${res.fallbackReason} (fallback: ${res.engine} TTS)`);
       } else {
         setNote(`${agent.name} played via ${res.engine} TTS (add ElevenLabs key for custom AI voice).`);
       }
     } catch (ex) {
-      setErr(msg(ex));
+      const m = msg(ex);
+      setVoiceErrors((prev) => ({ ...prev, [agent.id]: m }));
+      setErr(m);
     } finally {
       setSpeakingId(null);
     }
@@ -472,6 +487,11 @@ export function AgentsPipelineTab({
                   )}
                 </div>
                 <small style={{ opacity: 0.82, fontSize: 12, lineHeight: 1.35 }}>{a.roleHi}</small>
+                {voiceErrors[a.id] && (
+                  <p className="sa-err" style={{ margin: '4px 0 0', fontSize: 11.5 }}>
+                    {voiceErrors[a.id]}
+                  </p>
+                )}
 
                 {open && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>

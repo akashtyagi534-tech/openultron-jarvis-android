@@ -594,9 +594,30 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       try {
         if (intent.direction === 'down') await UltronAutomation.scrollDown();
         else await UltronAutomation.scrollUp();
-        return { text: intent.direction === 'down' ? 'Neeche scroll kar diya.' : 'Upar scroll kar diya.', agent: activeAgent };
+        return { text: intent.direction === 'down' ? 'Scroll kar diya Boss.' : 'Upar scroll kar diya Boss.', agent: activeAgent };
       } catch (e) {
         return { text: `Scroll nahi hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'pressSend': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      try {
+        await UltronAutomation.pressSend();
+        return { text: `Message send kar diya ${owner}.`, agent: activeAgent };
+      } catch (e) {
+        return { text: `Send nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+      }
+    }
+    case 'mediaGesture': {
+      try {
+        if (intent.action === 'like') {
+          await UltronAutomation.doubleTapCenter?.();
+          return { text: 'Like kar diya Boss.', agent: activeAgent };
+        }
+        await UltronAutomation.tapCenter?.();
+        return { text: 'Tap kar diya Boss.', agent: activeAgent };
+      } catch (e) {
+        return { text: `Gesture fail hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
       }
     }
     case 'screenVisionReel': {

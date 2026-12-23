@@ -392,5 +392,22 @@ describe('upgraded phone intents', () => {
       instruction: 'create a cyber HUD',
     });
     expect(parseCommand('check karo kaam kitna hua')).toMatchObject({ kind: 'checkProjectStatus' });
+
+    // Zero-LLM WhatsApp Send Button & Instagram Reel gesture shortcuts
+    expect(parseCommand('send button dabao')).toEqual({ kind: 'pressSend' });
+    expect(parseCommand('send daba do')).toEqual({ kind: 'pressSend' });
+    expect(parseCommand('send karo')).toEqual({ kind: 'pressSend' });
+    expect(parseCommand('message bhej do')).toEqual({ kind: 'pressSend' });
+    expect(parseCommand('bhej do')).toEqual({ kind: 'pressSend' });
+    expect(parseCommand('reel scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });
+    expect(parseCommand('next reel')).toEqual({ kind: 'scroll', direction: 'down' });
+    expect(parseCommand('agla reel')).toEqual({ kind: 'scroll', direction: 'down' });
+    expect(parseCommand('swipe up')).toEqual({ kind: 'scroll', direction: 'down' });
+    expect(parseCommand('niche karo')).toEqual({ kind: 'scroll', direction: 'down' });
+    expect(parseCommand('upar karo')).toEqual({ kind: 'scroll', direction: 'up' });
+    expect(parseCommand('swipe down')).toEqual({ kind: 'scroll', direction: 'up' });
+    expect(parseCommand('like karo')).toEqual({ kind: 'mediaGesture', action: 'like' });
+    expect(parseCommand('pause karo')).toEqual({ kind: 'mediaGesture', action: 'togglePlay' });
+    expect(parseCommand('play karo')).toEqual({ kind: 'mediaGesture', action: 'togglePlay' });
   });
 });

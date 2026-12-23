@@ -225,6 +225,7 @@ export class VoiceLoop {
     this.turn('you', text);
     this.overlay(`You: ${text}`);
     this.set({ state: 'thinking', heard: text, reply: '' });
+    void UltronAutomation.setVoiceState?.({ state: 'THINKING' })?.catch(() => undefined);
     try {
       const prefs = loadJarvisSettings();
       if (this.pending) {
@@ -253,12 +254,14 @@ export class VoiceLoop {
       this.turn('jarvis', safeText);
       this.overlay(safeText);
       await this.say(safeText, reply.agent ?? getActiveAgentId());
+      const nextState: LoopStateName = reply.pending ? 'confirming' : this.running ? 'listening' : 'off';
       this.set({
-        state: reply.pending ? 'confirming' : this.running ? 'listening' : 'off',
+        state: nextState,
         heard: text,
         reply: safeText,
         pending: this.pending,
       });
+      void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Nahi ho paya: ${short(m, 240)}`);

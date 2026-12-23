@@ -28,6 +28,7 @@ vi.mock('../plugins/automation', () => ({
 
 import {
   DEFAULT_AGENT_VOICES,
+  DILRUBA_DEFAULT_VOICE_ID,
   fetchAndAssignElevenLabsVoices,
   loadVoiceConfigs,
   saveAgentVoice,
@@ -57,12 +58,15 @@ afterEach(() => {
 });
 
 describe('elevenlabs 9-agent multi-voice TTS', () => {
-  it('enforces strictly 1 female (Dilruba) + 8 distinct male default voices and persists edits', () => {
+  it('enforces strictly 1 female (Dilruba = 06llJPvI62CjqSWOX9Gp) + 8 distinct male default voices and unique fallback pitch/rate', () => {
     const all = loadVoiceConfigs();
     const ids = new Set(Object.values(all).map((v) => v.voiceId));
+    const fallbackPairs = new Set(Object.values(all).map((v) => `${v.fallbackPitch}:${v.fallbackRate}`));
     expect(Object.keys(all)).toHaveLength(9);
     expect(ids.size).toBe(9);
-    expect(all.dilruba.voiceId).toBe(DEFAULT_AGENT_VOICES.dilruba.voiceId);
+    expect(fallbackPairs.size).toBe(9);
+    expect(all.dilruba.voiceId).toBe('06llJPvI62CjqSWOX9Gp');
+    expect(all.dilruba.voiceId).toBe(DILRUBA_DEFAULT_VOICE_ID);
     expect(all.dilruba.voiceName).toContain('(F)');
     expect(all.dilruba.stability).toBe(0.38);
     expect(all.dilruba.style).toBe(0.55);
@@ -70,10 +74,22 @@ describe('elevenlabs 9-agent multi-voice TTS', () => {
       expect(all[id].voiceName).toContain('(M)');
     }
 
+    // Saving a voice ID must preserve its unique fallback pitch & rate offline.
     saveAgentVoice('spider', { voiceId: 'custom-spidey', speed: 1.15, stability: 0.35 });
     expect(loadVoiceConfigs().spidey.voiceId).toBe('custom-spidey');
     expect(loadVoiceConfigs().spidey.speed).toBe(1.15);
+    expect(loadVoiceConfigs().spidey.fallbackPitch).toBe(DEFAULT_AGENT_VOICES.spidey.fallbackPitch);
+    expect(loadVoiceConfigs().spidey.fallbackRate).toBe(DEFAULT_AGENT_VOICES.spidey.fallbackRate);
     expect(loadVoiceConfigs().jarvis.voiceId).toBe(DEFAULT_AGENT_VOICES.jarvis.voiceId);
+  });
+
+  it('migrates legacy Dilruba placeholder voice ID cleanly to 06llJPvI62CjqSWOX9Gp', () => {
+    localStorage.setItem(
+      'jarvis.elevenlabs.voices.v4',
+      JSON.stringify({ dilruba: { voiceId: 'XrExE9yKIg1WjnnlVkGX', voiceName: 'Matilda (F)', stability: 0.38, speed: 0.94, enabled: true } }),
+    );
+    const all = loadVoiceConfigs();
+    expect(all.dilruba.voiceId).toBe('06llJPvI62CjqSWOX9Gp');
   });
 
   it('fetches GET /v1/voices and assigns 1 female (Dilruba) + 8 unique male voices', async () => {
@@ -123,15 +139,23 @@ describe('elevenlabs 9-agent multi-voice TTS', () => {
     );
   });
 
-  it('falls back to native TTS when ElevenLabs returns quota/HTTP error', async () => {
+  it('surfaces exact ElevenLabs HTTP 401/402/404 status and detail message on fallback', async () => {
     mockGet.mockResolvedValueOnce({ value: 'xi-test-key' });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response('quota exceeded', { status: 429 })),
+      vi.fn(async () =>
+        new Response(JSON.stringify({ detail: { message: 'Library voices require paid plan' } }), { status: 402 }),
+      ),
     );
-    const res = await speakAsAgent('Test line', 'thunder', 'hi-IN');
+    const res = await speakAsAgent('Test line', 'dilruba', 'hi-IN');
     expect(res.engine).toBe('native');
-    expect(res.fallbackReason).toContain('429');
-    expect(mockSpeakNative).toHaveBeenCalled();
+    expect(res.fallbackReason).toContain('402');
+    expect(res.fallbackReason).toContain('Paid Plan Required');
+    expect(res.fallbackReason).toContain('Library voices require paid plan');
+    expect(mockSpeakNative).toHaveBeenCalledWith(
+      'Test line',
+      'hi-IN',
+      expect.objectContaining({ preferFemale: true, pitch: 1.18, rate: 0.95 }),
+    );
   });
 });

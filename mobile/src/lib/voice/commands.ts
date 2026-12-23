@@ -88,6 +88,8 @@ export type Intent =
   | { kind: 'visualPlay'; app?: string; goal: string }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
+  | { kind: 'pressSend' }
+  | { kind: 'mediaGesture'; action: 'like' | 'togglePlay' }
   | { kind: 'autonomousGoal'; goal: string }
   | { kind: 'theme'; theme: ThemeId }
   | { kind: 'setName'; name: string }
@@ -166,7 +168,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const visualGameMatch = clean.match(
     /^(?:(.*?)\s+)?(?:open\s+karo|kholo|khol\s*kar|kholkar|launch\s+karo)?\s*(?:aur|and|or|fir|phir)?\s*(?:play\s+karo|khelo|khelna\s+hai|game\s+play\s+karo)\s*$/i,
   );
-  if (visualGameMatch && /\b(game|play|khelo|khelna)\b/i.test(low) && !/\b(music|gaana|song|youtube|video)\b/i.test(low)) {
+  if (
+    visualGameMatch &&
+    /\b(game|play|khelo|khelna)\b/i.test(low) &&
+    !/\b(music|gaana|song|youtube|video)\b/i.test(low) &&
+    !/^(?:(?:reel|video|short)\s+)?(?:play|pause)(?:\s+karo|\s+kar\s*do)?$/i.test(clean)
+  ) {
     const rawTarget = cleanText(
       (visualGameMatch[1] ?? '')
         .replace(/^(?:ye|yeh|is|this|mere|phone|mein|me|or|aur|and|fir|phir)\s+/gi, '')
@@ -293,12 +300,34 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'screenVisionReel', ask: clean, multiFrame };
   }
 
-  // 0a0e. Direct cross-app scroll gestures.
-  if (/^(?:scroll\s+down|neeche\s+scroll(?:\s+karo|\s+kar\s*do)?|niche\s+scroll(?:\s+karo)?)$/i.test(clean)) {
+  // 0a0e. Direct cross-app scroll, Instagram Reel swipe, like/pause/play, and Send-button shortcuts
+  // — routed BEFORE general AI chat so zero LLM latency or "kaun sa button?" confusion!
+  if (
+    /^(?:send\s+(?:button\s+)?(?:dabao|daba\s*do|press\s+karo|tap\s+karo|karo|kar\s*do|it)|message\s+(?:bhej\s*do|bhejo|send\s+karo)|bhej\s*do|bhejo|tap\s+send)$/i.test(
+      clean,
+    )
+  ) {
+    return { kind: 'pressSend' };
+  }
+  if (
+    /^(?:reel\s+scroll(?:\s+karo|\s+kar\s*do)?|scroll(?:\s+karo|\s+kar\s*do|\s+down)?|next\s+(?:reel|short|video)|agla\s+(?:reel|short|video)|agli\s+reel|niche(?:\s+scroll)?(?:\s+karo|\s+kar\s*do)?|neeche(?:\s+scroll)?(?:\s+karo|\s+kar\s*do)?|swipe\s+up)$/i.test(
+      clean,
+    )
+  ) {
     return { kind: 'scroll', direction: 'down' };
   }
-  if (/^(?:scroll\s+up|upar\s+scroll(?:\s+karo|\s+kar\s*do)?)$/i.test(clean)) {
+  if (
+    /^(?:scroll\s+up|previous\s+(?:reel|short|video)|prev\s+(?:reel|short)|pichla\s+(?:reel|short|video)|pichli\s+reel|upar(?:\s+scroll)?(?:\s+karo|\s+kar\s*do)?|swipe\s+down)$/i.test(
+      clean,
+    )
+  ) {
     return { kind: 'scroll', direction: 'up' };
+  }
+  if (/^(?:(?:reel|video|short|post)\s+)?like(?:\s+karo|\s+kar\s*do)?$|^double\s+tap(?:\s+karo)?$/i.test(clean)) {
+    return { kind: 'mediaGesture', action: 'like' };
+  }
+  if (/^(?:(?:reel|video|short)\s+)?(?:pause|play)(?:\s+karo|\s+kar\s*do)?$/i.test(clean)) {
+    return { kind: 'mediaGesture', action: 'togglePlay' };
   }
 
   // Creative co-creation: "Dilruba aur Thunder milkar ek romantic gaana/kavita banao"

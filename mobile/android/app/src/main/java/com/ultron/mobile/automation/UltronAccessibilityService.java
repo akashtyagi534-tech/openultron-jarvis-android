@@ -254,6 +254,62 @@ public class UltronAccessibilityService extends AccessibilityService {
                 : swipe(w / 2, (h * 2) / 3, w / 2, h / 3, 300);
     }
 
+    /**
+     * Smooth vertical GestureDescription swipe for Instagram Reels / YouTube Shorts / TikTok:
+     *  - "down" / "next": finger swipes UP (y = 78% -> 22% at x = 50%, 280ms)
+     *  - "up" / "prev":   finger swipes DOWN (y = 22% -> 78% at x = 50%, 280ms)
+     */
+    public boolean reelSwipe(String direction) {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int x = w / 2;
+        if ("up".equalsIgnoreCase(direction) || "prev".equalsIgnoreCase(direction) || "back".equalsIgnoreCase(direction)) {
+            return swipe(x, Math.round(h * 0.22f), x, Math.round(h * 0.78f), 280);
+        }
+        return swipe(x, Math.round(h * 0.78f), x, Math.round(h * 0.22f), 280);
+    }
+
+    /** Single center tap (play/pause toggle on Reels/Shorts). */
+    public boolean tapCenter() {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        return tap(w / 2, h / 2);
+    }
+
+    /** Double tap center (like gesture on Reels/Shorts). */
+    public boolean doubleTapCenter() {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int x = w / 2;
+        int y = h / 2;
+        Path p1 = new Path();
+        p1.moveTo(x, y);
+        Path p2 = new Path();
+        p2.moveTo(x, y);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p1, 0, 50))
+                .addStroke(new GestureDescription.StrokeDescription(p2, 110, 50))
+                .build();
+        return dispatchGesture(g, null, null);
+    }
+
+    /** Current text inside the lowest editable chat composer (empty if cleared or missing). */
+    public String getComposerText() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return "";
+        for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null && !nodes.isEmpty()) {
+                CharSequence t = nodes.get(0).getText();
+                return t == null ? "" : t.toString().trim();
+            }
+        }
+        AccessibilityNodeInfo lowest = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
+        if (lowest == null) return "";
+        CharSequence t = lowest.getText();
+        return t == null ? "" : t.toString().trim();
+    }
+
     private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo n, int depth) {
         if (n == null || depth > 40) return null;
         if (n.isEditable() && n.isEnabled()) return n;
@@ -571,10 +627,39 @@ public class UltronAccessibilityService extends AccessibilityService {
         return ok;
     }
 
-    /** Click the chat's send button by view id, contentDescription, label, then id suffix. */
+    private void findComposerRightButton(
+            AccessibilityNodeInfo n, Rect editBounds, int screenW,
+            AccessibilityNodeInfo[] best, int[] bestX, Rect[] bestBounds, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            String cls = n.getClassName() == null ? "" : n.getClassName().toString();
+            boolean isBtnLike = cls.contains("ImageButton") || cls.contains("ImageView") || cls.contains("Button") || n.isClickable();
+            if (isBtnLike && n.isEnabled() && !n.isEditable()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                int cy = r.centerY();
+                int editCy = editBounds.centerY();
+                boolean rightOfComposer = r.left >= editBounds.right - 30 && r.right <= screenW + 10;
+                boolean sameRow = Math.abs(cy - editCy) <= Math.max(90, editBounds.height() + 40);
+                boolean saneSize = r.width() >= 36 && r.height() >= 36 && r.width() <= screenW / 3;
+                if (rightOfComposer && sameRow && saneSize && r.centerX() > bestX[0]) {
+                    bestX[0] = r.centerX();
+                    best[0] = n;
+                    bestBounds[0] = r;
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                findComposerRightButton(n.getChild(i), editBounds, screenW, best, bestX, bestBounds, depth + 1);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Click the chat's send button by view id, contentDescription, label, bottom-right ImageButton/ImageView fallback, then id suffix. */
     public boolean clickSendButton() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
+        // 1. Exact View IDs
         for (String id : new String[]{
                 "com.whatsapp:id/send",
                 "com.whatsapp.w4b:id/send",
@@ -585,14 +670,36 @@ public class UltronAccessibilityService extends AccessibilityService {
             if (nodes != null) {
                 for (AccessibilityNodeInfo n : nodes) {
                     if (clickSelfOrParent(n)) return true;
+                    Rect r = new Rect();
+                    n.getBoundsInScreen(r);
+                    if (r.width() > 0 && r.height() > 0 && tap(r.centerX(), r.centerY())) return true;
                 }
             }
         }
+        // 2. ContentDescription & text labels
         for (String desc : new String[]{"Send", "भेजें", "Send message", "Bhejo"}) {
             if (tapDescription(desc)) return true;
         }
         for (String label : new String[]{"Send", "भेजें", "Bhejo"}) {
             if (tapText(label)) return true;
+        }
+        // 3. Bottom-right clickable ImageButton / ImageView next to the active EditText (coordinate tap fallback)
+        AccessibilityNodeInfo edit = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
+        if (edit != null) {
+            Rect er = new Rect();
+            edit.getBoundsInScreen(er);
+            int w = getResources().getDisplayMetrics().widthPixels;
+            AccessibilityNodeInfo[] best = new AccessibilityNodeInfo[1];
+            Rect[] bestBounds = new Rect[1];
+            findComposerRightButton(root, er, w, best, new int[]{-1}, bestBounds, 0);
+            if (best[0] != null) {
+                if (clickSelfOrParent(best[0])) return true;
+                if (bestBounds[0] != null && tap(bestBounds[0].centerX(), bestBounds[0].centerY())) return true;
+            }
+            // Final coordinate fallback directly to the right of the active composer box
+            int tapX = Math.min(w - 48, er.right + Math.max(48, (w - er.right) / 2));
+            int tapY = er.centerY();
+            if (tapX > er.right && tap(tapX, tapY)) return true;
         }
         return clickByIdSuffix(root, "send", 0) || clickByIdSuffix(root, "send_btn", 0);
     }

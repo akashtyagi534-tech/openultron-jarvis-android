@@ -113,12 +113,41 @@ async function listen(args: Args): Promise<SpeechResult> {
   }
 }
 
+let cachedTtsVoices: Array<{ name: string; lang: string }> | null = null;
+
+async function pickAndroidVoiceIndex(lang: string, preferFemale?: boolean): Promise<number | undefined> {
+  try {
+    if (!cachedTtsVoices) {
+      const res = await TextToSpeech.getSupportedVoices();
+      cachedTtsVoices = Array.isArray(res?.voices)
+        ? res.voices.map((v) => ({ name: `${v.name || ''} ${v.voiceURI || ''}`.toLowerCase(), lang: (v.lang || '').toLowerCase() }))
+        : [];
+    }
+    if (!cachedTtsVoices.length) return undefined;
+    const baseLang = lang.toLowerCase().split('-')[0];
+    const femaleRe = /\b(female|woman|girl|sara|aditi|kalpana|heera|lekha|priya|kavya)\b|hi-in-x-hia|hi-in-x-hie|hin-ind-f|en-in-x-ena|en-in-x-enc/;
+    const maleRe = /\b(male|man|boy|rishi|amit|deepak|rohan)\b|hi-in-x-hid|hi-in-x-hif|hin-ind-m|en-in-x-end|en-in-x-ene/;
+    const wantRe = preferFemale ? femaleRe : maleRe;
+    const sameLangMatch = cachedTtsVoices.findIndex((v) => v.lang.startsWith(baseLang) && wantRe.test(v.name));
+    if (sameLangMatch >= 0) return sameLangMatch;
+    if (preferFemale) {
+      const anyFemale = cachedTtsVoices.findIndex((v) => femaleRe.test(v.name));
+      if (anyFemale >= 0) return anyFemale;
+    }
+    const langOnly = cachedTtsVoices.findIndex((v) => v.lang.startsWith(baseLang));
+    return langOnly >= 0 ? langOnly : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function speak(args: Args): Promise<void> {
   const text = String(args.text ?? '');
   if (!text) return;
   const lang = typeof args.lang === 'string' ? args.lang : 'en-IN';
   const rate = typeof args.rate === 'number' && Number.isFinite(args.rate) ? Math.min(1.3, Math.max(0.7, args.rate)) : 0.98;
   const pitch = typeof args.pitch === 'number' && Number.isFinite(args.pitch) ? Math.min(1.35, Math.max(0.65, args.pitch)) : 1.0;
+  const preferFemale = args.preferFemale === true;
   if (!isAndroid()) {
     if ('speechSynthesis' in window) {
       const u = new SpeechSynthesisUtterance(text);
@@ -129,7 +158,15 @@ async function speak(args: Args): Promise<void> {
     }
     return;
   }
-  await TextToSpeech.speak({ text, lang, rate, pitch, volume: 1.0 });
+  const voiceIdx = await pickAndroidVoiceIndex(lang, preferFemale);
+  await TextToSpeech.speak({
+    text,
+    lang,
+    rate,
+    pitch,
+    volume: 1.0,
+    ...(voiceIdx !== undefined ? { voice: voiceIdx } : {}),
+  });
 }
 
 async function stopVoice(): Promise<void> {

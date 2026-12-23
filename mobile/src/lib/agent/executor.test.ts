@@ -14,6 +14,11 @@ vi.mock('../../plugins/automation', () => ({
     whatsappSend: vi.fn(),
     instagramCompose: vi.fn(),
     instagramSend: vi.fn(),
+    pressSend: vi.fn(async () => ({ sent: true, cleared: true })),
+    tapCenter: vi.fn(async () => undefined),
+    doubleTapCenter: vi.fn(async () => undefined),
+    scrollDown: vi.fn(async () => undefined),
+    scrollUp: vi.fn(async () => undefined),
     playMusic: vi.fn(),
     askApp: vi.fn(),
     setAssistantName: vi.fn(async () => undefined),
@@ -281,5 +286,24 @@ describe('executor — honest real-tool behaviour', () => {
     expect(saved.text).toContain('permanent save kar liya');
     const rec = await runIntent(parseCommand('maine kya save karwaya tha?'));
     expect(rec.text).toContain('GST Friday ko file karni hai');
+  });
+
+  it('executes pressSend honestly and handles Reel swipe/like/pause gestures without LLM', async () => {
+    const sent = await runIntent(parseCommand('send button dabao'));
+    expect(mocked.pressSend).toHaveBeenCalledTimes(1);
+    expect(sent.text).toContain('Message send kar diya');
+
+    mocked.pressSend.mockRejectedValueOnce(new Error('Send button nahi mila.'));
+    const fail = await runIntent(parseCommand('bhej do'));
+    expect(fail.text).toContain('Send nahi hua');
+
+    await runIntent(parseCommand('reel scroll karo'));
+    expect(mocked.scrollDown).toHaveBeenCalledTimes(1);
+    await runIntent(parseCommand('swipe down'));
+    expect(mocked.scrollUp).toHaveBeenCalledTimes(1);
+    await runIntent(parseCommand('like karo'));
+    expect(mocked.doubleTapCenter).toHaveBeenCalledTimes(1);
+    await runIntent(parseCommand('pause karo'));
+    expect(mocked.tapCenter).toHaveBeenCalledTimes(1);
   });
 });

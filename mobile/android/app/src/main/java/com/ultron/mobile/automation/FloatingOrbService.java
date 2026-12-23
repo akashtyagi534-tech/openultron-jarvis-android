@@ -61,9 +61,17 @@ public class FloatingOrbService extends Service {
     private static volatile String hudLine = "";
     private static volatile boolean hudVisible = false;
     private static volatile int accent = Color.rgb(34, 230, 255);
+    private static volatile String voiceState = "IDLE";
     private static volatile boolean visualLoopActive = false;
     private static volatile String visualLoopLabel = "STOP";
     private static volatile Runnable stopLoopListener = null;
+
+    /** Update the orb's live turn-taking state: LISTENING (glowing), THINKING (pulsing), SPEAKING (locked mic). */
+    public static void setVoiceState(String state) {
+        voiceState = (state == null || state.trim().isEmpty()) ? "IDLE" : state.trim().toUpperCase();
+        FloatingOrbService svc = instance;
+        if (svc != null) svc.main.post(svc::refreshHud);
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -349,19 +357,56 @@ public class FloatingOrbService extends Service {
         @Override
         protected void onDraw(Canvas canvas) {
             float r = size / 2f;
+            String st = FloatingOrbService.voiceState;
+            long t = android.os.SystemClock.uptimeMillis();
+            float pulse = (float) (0.5 + 0.5 * Math.sin(t / 180.0));
             int base = FloatingOrbService.accent;
-            int br = Math.min(255, Color.red(base) + 30);
-            int bg = Math.min(255, Color.green(base) + 30);
-            int bb = Math.min(255, Color.blue(base) + 30);
+            if ("SPEAKING".equals(st)) {
+                // Locked-mic indicator: warm rose/crimson ring so Boss sees mic is locked during TTS.
+                base = Color.rgb(255, 72, 118);
+            } else if ("THINKING".equals(st)) {
+                // Pulsing amber/gold double-ring while AI thinks.
+                base = Color.rgb(255, 197, 49);
+            }
+            int br = Math.min(255, Color.red(base) + 35);
+            int bg = Math.min(255, Color.green(base) + 35);
+            int bb = Math.min(255, Color.blue(base) + 35);
             int bright = Color.rgb(br, bg, bb);
             int dim = Color.argb(40, Color.red(base) / 3, Color.green(base) / 3, Color.blue(base) / 3);
-            core.setShader(new RadialGradient(r, r, r * 0.9f,
+            float coreRadius = "LISTENING".equals(st)
+                    ? r * (0.76f + 0.08f * pulse)
+                    : "THINKING".equals(st)
+                            ? r * (0.68f + 0.12f * pulse)
+                            : r * 0.78f;
+            core.setShader(new RadialGradient(r, r, r * 0.92f,
                     new int[]{bright, Color.argb(235, Color.red(base), Color.green(base), Color.blue(base)), dim},
                     new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
-            ring.setColor(Color.argb(210, Color.red(base), Color.green(base), Color.blue(base)));
-            canvas.drawCircle(r, r, r * 0.82f, core);
-            canvas.drawCircle(r, r, r * 0.9f, ring);
-            postInvalidateDelayed(60);
+            canvas.drawCircle(r, r, coreRadius, core);
+            if ("THINKING".equals(st)) {
+                ring.setStrokeWidth(2.4f * getResources().getDisplayMetrics().density);
+                ring.setColor(Color.argb((int) (110 + 130 * pulse), Color.red(base), Color.green(base), Color.blue(base)));
+                canvas.drawCircle(r, r, r * (0.72f + 0.22f * pulse), ring);
+            } else if ("SPEAKING".equals(st)) {
+                // Solid locked outer ring + tiny white lock bar in center.
+                float d = getResources().getDisplayMetrics().density;
+                ring.setStrokeWidth(3.2f * d);
+                ring.setColor(Color.argb(245, 255, 110, 145));
+                canvas.drawCircle(r, r, r * 0.89f, ring);
+                Paint lockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                lockPaint.setColor(Color.WHITE);
+                lockPaint.setStyle(Paint.Style.FILL);
+                canvas.drawRoundRect(new RectF(r - 6f * d, r - 2f * d, r + 6f * d, r + 7f * d), 2f * d, 2f * d, lockPaint);
+                Paint shackle = new Paint(Paint.ANTI_ALIAS_FLAG);
+                shackle.setColor(Color.WHITE);
+                shackle.setStyle(Paint.Style.STROKE);
+                shackle.setStrokeWidth(2f * d);
+                canvas.drawArc(new RectF(r - 4f * d, r - 8f * d, r + 4f * d, r + 1f * d), 180, 180, false, shackle);
+            } else {
+                ring.setStrokeWidth((("LISTENING".equals(st) ? 2.6f : 2f)) * getResources().getDisplayMetrics().density);
+                ring.setColor(Color.argb("LISTENING".equals(st) ? 240 : 200, Color.red(base), Color.green(base), Color.blue(base)));
+                canvas.drawCircle(r, r, r * ("LISTENING".equals(st) ? 0.90f + 0.04f * pulse : 0.9f), ring);
+            }
+            postInvalidateDelayed(50);
         }
     }
 

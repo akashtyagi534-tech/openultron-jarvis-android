@@ -74,7 +74,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static final String MODE_QUIET = "QUIET";
     private static final String MODE_SHAKE = "SHAKE";
     private static final long SHAKE_FOLLOW_UP_MS = 15_000L;
-    private static final long TTS_TAIL_BUFFER_MS = 300L;
+    // Paired with JS 100ms tail => ~550ms strict half-duplex cooldown after TTS finishes.
+    private static final long TTS_TAIL_BUFFER_MS = 450L;
 
     public static final String STATE_IDLE = "IDLE";
     public static final String STATE_LISTENING = "LISTENING";
@@ -163,10 +164,15 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         return shakeEnabled;
     }
 
+    private static void setVoiceStateInternal(String state) {
+        voiceState = state;
+        FloatingOrbService.setVoiceState(state);
+    }
+
     /** Mute/unmute while the web layer speaks TTS so the loop never hears itself. */
     public static void setSpeaking(boolean on) {
         speaking = on;
-        voiceState = on ? STATE_SPEAKING : STATE_IDLE;
+        setVoiceStateInternal(on ? STATE_SPEAKING : STATE_IDLE);
         JarvisVoiceService svc = instance;
         if (svc != null) svc.handler.post(() -> svc.onSpeakingChanged(on));
     }
@@ -235,10 +241,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private PowerManager.WakeLock cmdWakeLock;
 
     // Temporary mute of Android recognizer chime ("tok-tok") during startListening().
+    // CRITICAL: NEVER mute STREAM_MUSIC here — muting STREAM_MUSIC causes cut-cut TTS audio!
     private static final int[] BEEP_STREAMS = {
             AudioManager.STREAM_SYSTEM,
-            AudioManager.STREAM_NOTIFICATION,
-            AudioManager.STREAM_MUSIC
+            AudioManager.STREAM_NOTIFICATION
     };
     private boolean beepMuted;
     private final boolean[] streamMutedByUs = new boolean[BEEP_STREAMS.length];
@@ -469,15 +475,17 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private void onSpeakingChanged(boolean on) {
         if (stopped) return;
         if (on) {
-            voiceState = STATE_SPEAKING;
+            setVoiceStateInternal(STATE_SPEAKING);
             handler.removeCallbacks(restartRunnable);
             stopQuietGate();
-            // Strict half-duplex echo guard: destroy recognizer the instant TTS starts.
+            // Strict half-duplex echo guard: destroy recognizer AND release audio focus so
+            // TTS plays cleanly at full volume with zero stuttering or self-echo.
             releaseRecognizer();
+            abandonFocus();
             return;
         }
         if (!running || pausedForOneShot) return;
-        // Wait ~300ms tail buffer after TTS completes before reopening mic so echo never self-triggers.
+        // Strict 450ms native cooldown (+ 100ms JS tail = ~550ms) before reopening mic.
         if (MODE_SHAKE.equals(listenMode)) {
             if (System.currentTimeMillis() <= followUpUntil) restartLater(TTS_TAIL_BUFFER_MS);
             return;
@@ -548,7 +556,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             muteBeepStreamsBriefly();
             lastStartAt = SystemClock.elapsedRealtime();
             recognizing = true;
-            voiceState = STATE_LISTENING;
+            setVoiceStateInternal(STATE_LISTENING);
             recognizer.startListening(i);
         } catch (Exception e) {
             recognizing = false;
@@ -912,7 +920,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             if (command.isEmpty()) {
                 // Bare wake word ("Hey Jarvis" / "Hello Jarvis" / "हे जार्विस")
                 // triggers a short "Haan bolo, Boss" ack + 15s active window.
-                voiceState = STATE_THINKING;
+                setVoiceStateInternal(STATE_THINKING);
                 acquireCmdWakeLock();
                 Consumer c = hook;
                 if (c != null) c.onCommand("__WAKE__");
@@ -930,7 +938,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (command.equals(lastDispatched) && now - lastDispatchedAt < 4000) return; // echo guard
         lastDispatched = command;
         lastDispatchedAt = now;
-        voiceState = STATE_THINKING;
+        setVoiceStateInternal(STATE_THINKING);
         acquireCmdWakeLock();
         Consumer c = hook;
         if (c != null) c.onCommand(command);
@@ -1004,8 +1012,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (speaking) return;
         restartAttempts = 0;
         ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        String prevState = voiceState;
         if (got != null && !got.isEmpty()) dispatch(got.get(0));
-        onCycleEnd(800L);
+        // If dispatch entered THINKING (sent a command to JS/AI), pause restart briefly so
+        // the recognizer does NOT re-open right as TTS begins speaking!
+        long delay = (STATE_THINKING.equals(voiceState) && !STATE_THINKING.equals(prevState)) ? 2600L : 850L;
+        onCycleEnd(delay);
     }
 
     @Override
@@ -1024,7 +1036,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         abandonFocus();
         unregisterSensor();
         releaseCmdWakeLock();
-        voiceState = STATE_IDLE;
+        setVoiceStateInternal(STATE_IDLE);
         super.onDestroy();
     }
 
