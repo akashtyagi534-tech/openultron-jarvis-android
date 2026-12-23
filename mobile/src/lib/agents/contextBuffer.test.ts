@@ -9,7 +9,13 @@ vi.mock('../../plugins/automation', () => ({
   UltronAutomation: { screenText: vi.fn(async () => ({ pkg: 'com.whatsapp', text: '' })) },
 }));
 
-import { clearContextTurns, formatContextWindow, getRecentContextTurns, pushContextTurn } from './contextBuffer';
+import {
+  CONTEXT_WINDOW_TURNS,
+  clearContextTurns,
+  formatContextWindow,
+  getRecentContextTurns,
+  pushContextTurn,
+} from './contextBuffer';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -33,18 +39,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('short-term rolling 10-turn context buffer', () => {
-  it('caps history to last 10 turns and formats recent references cleanly', async () => {
-    for (let i = 1; i <= 14; i++) {
+describe('short-term rolling 13-turn context buffer', () => {
+  it('caps history to last 13 turns and formats recent references cleanly', async () => {
+    expect(CONTEXT_WINDOW_TURNS).toBe(13);
+    for (let i = 1; i <= 16; i++) {
       pushContextTurn('user', `turn ${i}`);
     }
     const turns = getRecentContextTurns();
-    expect(turns).toHaveLength(10);
-    expect(turns[0].text).toBe('turn 5');
-    expect(turns[9].text).toBe('turn 14');
+    expect(turns).toHaveLength(13);
+    expect(turns[0].text).toBe('turn 4');
+    expect(turns[12].text).toBe('turn 16');
 
-    const formatted = await formatContextWindow(800);
-    expect(formatted).toContain('turn 14');
-    expect(formatted).not.toContain('turn 4');
+    const formatted = await formatContextWindow(1400);
+    expect(formatted).toContain('turn 16');
+    expect(formatted).toContain('turn 4');
+    expect(formatted).not.toContain('turn 3\n');
+    expect(formatted).not.toContain('- Boss: turn 3');
   });
 });

@@ -20,7 +20,7 @@ import java.util.UUID;
 public class MemoryDb extends SQLiteOpenHelper {
 
     private static final String NAME = "ultron-memory.db";
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
 
     public MemoryDb(Context c) {
         super(c, NAME, null, VERSION);
@@ -41,6 +41,7 @@ public class MemoryDb extends SQLiteOpenHelper {
         createAgentTable(db);
         createWorkspaceTables(db);
         createKnowledgeTable(db);
+        createV6Tables(db);
     }
 
     private static void createAgentTable(SQLiteDatabase db) {
@@ -107,6 +108,36 @@ public class MemoryDb extends SQLiteOpenHelper {
         if (oldVersion < 5) {
             migrateMemoryAgentToHacker(db);
         }
+        if (oldVersion < 6) {
+            createV6Tables(db);
+        }
+    }
+
+    private static void createV6Tables(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS permanent_memory (" +
+                "id TEXT PRIMARY KEY," +
+                "content TEXT NOT NULL," +
+                "category TEXT NOT NULL DEFAULT 'fact'," +
+                "agent_id TEXT NOT NULL DEFAULT 'all'," +
+                "source_turn TEXT NOT NULL DEFAULT ''," +
+                "is_pinned INTEGER NOT NULL DEFAULT 1," +
+                "tags TEXT NOT NULL DEFAULT ''," +
+                "created INTEGER NOT NULL," +
+                "updated INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS permanent_memory_updated ON permanent_memory(is_pinned DESC, updated DESC)");
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS project_status_logs (" +
+                "id TEXT PRIMARY KEY," +
+                "project TEXT NOT NULL," +
+                "target_app TEXT NOT NULL," +
+                "instruction TEXT NOT NULL DEFAULT ''," +
+                "status_summary TEXT NOT NULL," +
+                "done_items TEXT NOT NULL DEFAULT ''," +
+                "pending_items TEXT NOT NULL DEFAULT ''," +
+                "notebook_synced INTEGER NOT NULL DEFAULT 0," +
+                "created INTEGER NOT NULL," +
+                "updated INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS project_status_updated ON project_status_logs(updated DESC)");
     }
 
     /**
@@ -474,5 +505,131 @@ public class MemoryDb extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         if (source == null || source.isEmpty()) db.delete("knowledge_chunks", null, null);
         else db.delete("knowledge_chunks", "source = ?", new String[]{source});
+    }
+
+    // ------------------------------------------------------ Explicit Permanent Memory (`permanent_memory`)
+    private static JSONObject permanentRow(Cursor c) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", c.getString(0));
+        o.put("content", c.getString(1));
+        o.put("category", c.getString(2));
+        o.put("agentId", c.getString(3));
+        o.put("sourceTurn", c.getString(4));
+        o.put("isPinned", c.getInt(5) != 0);
+        o.put("tags", c.getString(6));
+        o.put("created", c.getLong(7));
+        o.put("updated", c.getLong(8));
+        return o;
+    }
+
+    public JSONObject putPermanentMemory(
+            String id, String content, String category, String agentId,
+            String sourceTurn, boolean isPinned, String tags) throws Exception {
+        long now = System.currentTimeMillis();
+        String realId = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
+        ContentValues v = new ContentValues();
+        v.put("content", content == null ? "" : content);
+        v.put("category", category == null || category.isEmpty() ? "fact" : category);
+        v.put("agent_id", agentId == null || agentId.isEmpty() ? "all" : agentId);
+        v.put("source_turn", sourceTurn == null ? "" : sourceTurn);
+        v.put("is_pinned", isPinned ? 1 : 0);
+        v.put("tags", tags == null ? "" : tags);
+        v.put("updated", now);
+        SQLiteDatabase db = getWritableDatabase();
+        int updated = db.update("permanent_memory", v, "id = ?", new String[]{realId});
+        if (updated == 0) {
+            v.put("id", realId);
+            v.put("created", now);
+            db.insert("permanent_memory", null, v);
+        }
+        try (Cursor c = db.query("permanent_memory", null, "id = ?", new String[]{realId}, null, null, null)) {
+            return c.moveToFirst() ? permanentRow(c) : null;
+        }
+    }
+
+    public JSONArray listPermanentMemory(int limit) throws Exception {
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "permanent_memory", null, null, null, null, null,
+                "is_pinned DESC, updated DESC", String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(permanentRow(c));
+        }
+        return out;
+    }
+
+    public JSONArray searchPermanentMemory(String query, int limit) throws Exception {
+        String like = "%" + (query == null ? "" : query.trim()) + "%";
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "permanent_memory", null,
+                "content LIKE ? OR category LIKE ? OR tags LIKE ? OR source_turn LIKE ?",
+                new String[]{like, like, like, like}, null, null,
+                "is_pinned DESC, updated DESC", String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(permanentRow(c));
+        }
+        return out;
+    }
+
+    public int deletePermanentMemory(String id) {
+        return getWritableDatabase().delete("permanent_memory", "id = ?", new String[]{id});
+    }
+
+    // ------------------------------------------------------ Project Status Logs (`project_status_logs`)
+    private static JSONObject projectStatusRow(Cursor c) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("id", c.getString(0));
+        o.put("project", c.getString(1));
+        o.put("targetApp", c.getString(2));
+        o.put("instruction", c.getString(3));
+        o.put("statusSummary", c.getString(4));
+        o.put("doneItems", c.getString(5));
+        o.put("pendingItems", c.getString(6));
+        o.put("notebookSynced", c.getInt(7) != 0);
+        o.put("created", c.getLong(8));
+        o.put("updated", c.getLong(9));
+        return o;
+    }
+
+    public JSONObject putProjectStatusLog(
+            String id, String project, String targetApp, String instruction,
+            String statusSummary, String doneItems, String pendingItems, boolean notebookSynced) throws Exception {
+        long now = System.currentTimeMillis();
+        String realId = id == null || id.isEmpty() ? UUID.randomUUID().toString() : id;
+        ContentValues v = new ContentValues();
+        v.put("project", project == null || project.isEmpty() ? "default" : project);
+        v.put("target_app", targetApp == null || targetApp.isEmpty() ? "antigem" : targetApp);
+        v.put("instruction", instruction == null ? "" : instruction);
+        v.put("status_summary", statusSummary == null ? "" : statusSummary);
+        v.put("done_items", doneItems == null ? "" : doneItems);
+        v.put("pending_items", pendingItems == null ? "" : pendingItems);
+        v.put("notebook_synced", notebookSynced ? 1 : 0);
+        v.put("updated", now);
+        SQLiteDatabase db = getWritableDatabase();
+        int updated = db.update("project_status_logs", v, "id = ?", new String[]{realId});
+        if (updated == 0) {
+            v.put("id", realId);
+            v.put("created", now);
+            db.insert("project_status_logs", null, v);
+        }
+        try (Cursor c = db.query("project_status_logs", null, "id = ?", new String[]{realId}, null, null, null)) {
+            return c.moveToFirst() ? projectStatusRow(c) : null;
+        }
+    }
+
+    public JSONArray listProjectStatusLogs(String project, int limit) throws Exception {
+        boolean filter = project != null && !project.trim().isEmpty();
+        String where = filter ? "project LIKE ?" : null;
+        String[] args = filter ? new String[]{"%" + project.trim() + "%"} : null;
+        JSONArray out = new JSONArray();
+        try (Cursor c = getReadableDatabase().query(
+                "project_status_logs", null, where, args, null, null,
+                "updated DESC", String.valueOf(Math.max(1, limit)))) {
+            while (c.moveToNext()) out.put(projectStatusRow(c));
+        }
+        return out;
+    }
+
+    public int deleteProjectStatusLog(String id) {
+        return getWritableDatabase().delete("project_status_logs", "id = ?", new String[]{id});
     }
 }

@@ -94,7 +94,7 @@ export function PhoneHud(p: {
   onToggleAutonomous?: () => void;
   lang: string;
   brainMode?: 'cloud' | 'privacy';
-  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | null;
+  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation' | null;
   pendingWhatsApp?: boolean;
   onConfirmSend?: (ok: boolean) => void;
   onSheet: (s: Sheet | null) => void;
@@ -390,7 +390,9 @@ export function PhoneHud(p: {
                 ? 'Instagram DM bhej doon?'
                 : pendingKind === 'publishReel'
                   ? 'Reel / Short post kar doon?'
-                  : 'Instagram post share kar doon?'}
+                  : pendingKind === 'sendDelegation'
+                    ? 'Instruction send kar doon?'
+                    : 'Instagram post share kar doon?'}
           </b>
           <div>
             <button type="button" className="ph-confirm-yes" onClick={() => p.onConfirmSend?.(true)}>Haan</button>

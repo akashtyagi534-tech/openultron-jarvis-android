@@ -11,7 +11,16 @@
 import { UltronAutomation, type NotificationRow, type TargetApp } from '../../plugins/automation';
 import { askAboutImage, askWithMemory, askWithMemoryWithAction, captureScreen, readScreen } from '../orchestrator';
 import { learnRule, recall, remember } from '../memory/brain';
+import {
+  listPermanentMemories,
+  resolveLastReferencedContent,
+  savePermanentMemory,
+} from '../memory/permanentMemory';
+import { getDriveAccessToken, syncPermanentMemoryFile } from '../sync/driveSync';
+import { stopAgentSpeech } from '../elevenlabs';
 import { researchUpgrades } from './research';
+import { runDailyContentPipeline, loadContentPipelineConfig } from '../social/contentPipeline';
+import { checkProjectProgress, delegateToProjectApp } from './projectDelegator';
 import { APP_LABELS, type Intent } from '../voice/commands';
 import { sanitizeAssistantName } from '../voice/fuzzy';
 import { formatMathResult } from '../offline/math';
@@ -29,7 +38,7 @@ import { getTheme, themeVoiceLine } from '../themes';
 import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../identity';
 import { agentPipeline } from '../agents/pipeline';
-import { getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../agents/registry';
+import { cycleNextAgent, getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../agents/registry';
 import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom';
 import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
@@ -44,7 +53,7 @@ import { runGeminiWebFallback } from './fallback';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { getLang } from '../i18n';
 
-export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel';
+export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation';
 
 export type AgentReply = {
   text: string;
@@ -134,6 +143,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
   const activeAgent = getActiveAgentId();
   switch (intent.kind) {
     case 'switchAgent': {
+      stopAgentSpeech();
       const switched = setActiveAgentId(intent.agent);
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       saveJarvisSettings({ theme: switched.themeId, assistantName: switched.name });
@@ -146,6 +156,102 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         visible: true,
       }).catch(() => undefined);
       return { text: greeting, agent: switched.id };
+    }
+    case 'cycleAgent': {
+      stopAgentSpeech();
+      const next = cycleNextAgent(activeAgent);
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      saveJarvisSettings({ theme: next.themeId, assistantName: next.name });
+      await UltronAutomation.setAssistantName({ name: next.name }).catch(() => undefined);
+      const greeting = next.switchGreeting.replace(/Boss/g, owner);
+      void UltronAutomation.updateOverlay({
+        title: next.name,
+        line: greeting,
+        color: next.accent,
+        visible: true,
+      }).catch(() => undefined);
+      return { text: greeting, agent: next.id };
+    }
+    case 'permanentSave': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      const resolved = resolveLastReferencedContent(intent.body);
+      if (!resolved.content) {
+        return { text: `${owner}, kaun si baat permanent save karni hai? Bol kar batao.`, agent: activeAgent };
+      }
+      try {
+        const saved = await savePermanentMemory({
+          content: resolved.content,
+          sourceTurn: resolved.sourceTurn,
+          agentId: activeAgent,
+        });
+        await learnRule(saved.content).catch(() => undefined);
+        let driveNote = '';
+        const driveTok = await getDriveAccessToken().catch(() => '');
+        if (driveTok) {
+          const synced = await syncPermanentMemoryFile(driveTok).then(() => true).catch(() => false);
+          if (synced) driveNote = ' (Google Drive synced)';
+        }
+        return {
+          text: `${owner}, permanent save kar liya (pinned): "${short(saved.content, 120)}"${driveNote}.`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Permanent save nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+      }
+    }
+    case 'permanentRecall': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      const rows = await listPermanentMemories(10);
+      if (!rows.length) {
+        return { text: `${owner}, abhi koi permanent pinned memory saved nahi hai.`, agent: activeAgent };
+      }
+      return {
+        text: `Permanent saved memories (${rows.length}):\n${rows.map((r, i) => `${i + 1}. ${short(r.content, 140)}`).join('\n')}`,
+        agent: activeAgent,
+      };
+    }
+    case 'contentPipeline': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      if (intent.notebookOnly) {
+        const title = loadContentPipelineConfig().notebookTitle || 'J.A.R.V.I.S';
+        deps.onStatus?.(`Gemini → Notebooks → ${title} khol raha hoon…`);
+        try {
+          const res = await UltronAutomation.openGeminiNotebook({ notebookTitle: title });
+          return {
+            text: res.notebookFound
+              ? `${owner}, Gemini ka ${title} notebook khol diya.`
+              : `${owner}, Gemini khol diya — left menu me Notebooks → ${title} check karo (Accessibility fallback ready).`,
+            agent: activeAgent,
+          };
+        } catch (e) {
+          return { text: `Gemini notebook nahi khul paya: ${short(errMsg(e), 160)}`, agent: activeAgent };
+        }
+      }
+      deps.onStatus?.('Daily Content-to-Instagram pipeline start ho raha hai…');
+      const out = await runDailyContentPipeline({ topic: intent.topic, onStatus: deps.onStatus });
+      return { text: out.text, pending: out.pending, agent: out.pending ? 'sentinel' : 'thunder' };
+    }
+    case 'delegateProject': {
+      deps.onStatus?.(`${intent.targetApp === 'antigem' ? 'AntiGravity' : 'AI Studio'} ko kaam bhej raha hoon…`);
+      try {
+        const res = await delegateToProjectApp({
+          targetApp: intent.targetApp,
+          project: intent.project,
+          instruction: intent.instruction,
+          onStatus: deps.onStatus,
+        });
+        return { text: res.text, pending: res.pending, agent: res.pending ? 'sentinel' : 'ultron' };
+      } catch (e) {
+        return { text: `Delegation fail hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+      }
+    }
+    case 'checkProjectStatus': {
+      const res = await checkProjectProgress({
+        project: intent.project,
+        syncNotebook: intent.syncNotebook,
+        onStatus: deps.onStatus,
+      });
+      return { text: res.text, agent: 'ultron' };
     }
     case 'agentHandoff': {
       deps.onStatus?.('Multi-agent handoff start ho raha hai…');
@@ -222,6 +328,7 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'remember': {
       await learnRule(intent.body);
+      await savePermanentMemory({ content: intent.body, category: 'rule', agentId: activeAgent }).catch(() => undefined);
       return { text: 'Yaad rakh liya. Aage isko dhyan me rakhunga.' };
     }
     case 'recall': {

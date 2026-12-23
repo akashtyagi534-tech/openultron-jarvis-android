@@ -42,6 +42,8 @@ vi.mock('../memory/brain', () => ({
   recall: vi.fn(async () => []),
   learnRule: vi.fn(async () => undefined),
   memoryContext: vi.fn(async () => ''),
+  looksLikeSecret: vi.fn(() => false),
+  scoreMemory: vi.fn(() => 1),
 }));
 
 vi.mock('./research', () => ({
@@ -267,5 +269,17 @@ describe('executor — honest real-tool behaviour', () => {
     expect(updater.checkGitHubReleaseUpdate).toHaveBeenCalled();
     expect(updater.triggerUpdateCheck).toHaveBeenCalled();
     expect(reply.text).toContain('1.3.0');
+  });
+
+  it('cycles agents on generic Hinglish switch phrases and handles permanentSave/permanentRecall', async () => {
+    await runIntent(parseCommand('Switch to Jarvis'));
+    const cyc = await runIntent(parseCommand('change kar'));
+    expect(cyc.agent).toBe('ultron');
+    expect(cyc.text).toContain('Ultron online');
+
+    const saved = await runIntent(parseCommand('ye yaad rakhna: GST Friday ko file karni hai'));
+    expect(saved.text).toContain('permanent save kar liya');
+    const rec = await runIntent(parseCommand('maine kya save karwaya tha?'));
+    expect(rec.text).toContain('GST Friday ko file karni hai');
   });
 });

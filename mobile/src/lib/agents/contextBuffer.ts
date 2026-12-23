@@ -1,7 +1,8 @@
 /**
- * Short-Term Rolling Context Buffer (last 10 conversation turns) + current
- * foreground app package/title, injected into every AI call so half-sentences
- * like "isko hi bhejo" or "haan wohi" are understood naturally.
+ * Short-Term Rolling Context Buffer (last 13 conversation turns) + current
+ * foreground app package/title, injected into every AI call (Gemini / Groq /
+ * DeepSeek / OpenRouter) so follow-ups like "uska naam", "pichle wale mein",
+ * "wahi wala", or "baaki ka kaam" are understood naturally across all 9 agents.
  */
 import { Capacitor } from '@capacitor/core';
 import { UltronAutomation } from '../../plugins/automation';
@@ -13,7 +14,8 @@ export type ContextTurn = {
   at: number;
 };
 
-const MAX_TURNS = 10;
+export const CONTEXT_WINDOW_TURNS = 13;
+const MAX_TURNS = CONTEXT_WINDOW_TURNS;
 const KEY = 'jarvis.short_context_turns';
 let memTurns: ContextTurn[] = [];
 
@@ -68,13 +70,13 @@ export async function getForegroundAppHint(): Promise<string> {
   }
 }
 
-export async function formatContextWindow(maxChars = 900): Promise<string> {
+export async function formatContextWindow(maxChars = 1400): Promise<string> {
   const turns = getRecentContextTurns(MAX_TURNS);
   const fg = await getForegroundAppHint();
   const lines: string[] = [];
   if (fg) lines.push(fg);
   if (turns.length) {
-    lines.push('Recent conversation (resolve references like "isko", "wohi", "ye"):');
+    lines.push('Recent conversation (last 10-13 turns; resolve references like "uska naam", "pichle wale mein", "wahi wala", "baaki ka kaam"):');
     for (const t of turns) {
       const who = t.role === 'user' ? 'Boss' : (t.agentId ? t.agentId.toUpperCase() : 'Jarvis');
       const line = `- ${who}: ${t.text}`;

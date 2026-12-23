@@ -54,6 +54,31 @@ export type NativeKnowledgeChunk = {
   created: number;
 };
 
+export type NativePermanentMemory = {
+  id: string;
+  content: string;
+  category: string;
+  agentId: string;
+  sourceTurn: string;
+  isPinned: boolean;
+  tags: string;
+  created: number;
+  updated: number;
+};
+
+export type NativeProjectStatusLog = {
+  id: string;
+  project: string;
+  targetApp: string;
+  instruction: string;
+  statusSummary: string;
+  doneItems: string;
+  pendingItems: string;
+  notebookSynced: boolean;
+  created: number;
+  updated: number;
+};
+
 /** Native SQLite-backed memory brain (BrainMemoryPlugin.java). */
 export interface BrainMemoryPlugin {
   put(options: { id?: string; kind?: string; title: string; body?: string; tags?: string[] }): Promise<{ memory: NativeMemory }>;
@@ -103,6 +128,34 @@ export interface BrainMemoryPlugin {
   searchKnowledgeChunks(options: { query: string; agentId?: string; limit?: number }): Promise<{ chunks: NativeKnowledgeChunk[] }>;
   deleteKnowledgeChunk(options: { id: string }): Promise<{ deleted: number }>;
   clearKnowledgeChunks(options?: { source?: string }): Promise<void>;
+
+  // Explicit Permanent Save Memory (`permanent_memory` table, is_pinned = 1)
+  putPermanentMemory(options: {
+    id?: string;
+    content: string;
+    category?: string;
+    agentId?: string;
+    sourceTurn?: string;
+    isPinned?: boolean;
+    tags?: string;
+  }): Promise<{ entry: NativePermanentMemory }>;
+  listPermanentMemory(options?: { limit?: number }): Promise<{ entries: NativePermanentMemory[] }>;
+  searchPermanentMemory(options: { query: string; limit?: number }): Promise<{ entries: NativePermanentMemory[] }>;
+  deletePermanentMemory(options: { id: string }): Promise<{ deleted: number }>;
+
+  // Cross-App Project Manager status logs (`project_status_logs` table)
+  putProjectStatusLog(options: {
+    id?: string;
+    project: string;
+    targetApp: string;
+    instruction?: string;
+    statusSummary: string;
+    doneItems?: string;
+    pendingItems?: string;
+    notebookSynced?: boolean;
+  }): Promise<{ log: NativeProjectStatusLog }>;
+  listProjectStatusLogs(options?: { project?: string; limit?: number }): Promise<{ logs: NativeProjectStatusLog[] }>;
+  deleteProjectStatusLog(options: { id: string }): Promise<{ deleted: number }>;
 }
 
 export const BrainMemory = registerPlugin<BrainMemoryPlugin>('BrainMemory');

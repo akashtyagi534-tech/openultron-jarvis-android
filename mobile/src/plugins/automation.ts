@@ -66,6 +66,12 @@ export interface UltronAutomationPlugin {
   openUrl(options: { url: string }): Promise<{ opened?: 'url' | 'youtube-search' | 'youtube-home' }>;
   shareText(options: { app: TargetApp; text: string }): Promise<void>;
   askApp(options: { app: TargetApp; prompt: string }): Promise<{ text: string; screen: string }>;
+  openGeminiNotebook(options?: { notebookTitle?: string; prompt?: string }): Promise<{
+    opened: boolean;
+    notebookFound: boolean;
+    text: string;
+    screen: string;
+  }>;
 
   // hands-free listener
   startJarvis(options?: { wakeWord?: boolean; listenMode?: NativeListenMode; assistantName?: string }): Promise<{ running: boolean }>;
@@ -141,7 +147,7 @@ export interface UltronAutomationPlugin {
     label?: string;
   }): Promise<{ ok?: boolean; action?: string; openedSettings?: boolean }>;
   openAppByName(options: { name: string }): Promise<{ app: string; pkg: string }>;
-  prepareReelUpload(options: { app: 'instagram' | 'youtube'; caption: string }): Promise<{ staged: boolean; note?: string }>;
+  prepareReelUpload(options: { app: 'instagram' | 'youtube'; caption: string; videoPath?: string }): Promise<{ staged: boolean; note?: string }>;
 
   addListener(event: 'notification', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;

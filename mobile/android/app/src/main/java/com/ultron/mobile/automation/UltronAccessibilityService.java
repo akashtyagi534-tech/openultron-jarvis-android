@@ -170,6 +170,44 @@ public class UltronAccessibilityService extends AccessibilityService {
         return tap(r.centerX(), r.centerY());
     }
 
+    /** Tap a node whose visible text or contentDescription matches exactly (case-insensitive, trimmed). */
+    public boolean tapTextExact(String text) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || text == null || text.trim().isEmpty()) return false;
+        String wanted = text.trim().toLowerCase();
+        return clickExactNode(root, wanted, 0);
+    }
+
+    private boolean clickExactNode(AccessibilityNodeInfo n, String wanted, int depth) {
+        if (n == null || depth > 40) return false;
+        try {
+            String txt = n.getText() == null ? "" : n.getText().toString().trim().toLowerCase();
+            String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim().toLowerCase();
+            if (txt.equals(wanted) || desc.equals(wanted)) {
+                if (clickSelfOrParent(n)) return true;
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0) return tap(r.centerX(), r.centerY());
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                if (clickExactNode(n.getChild(i), wanted, depth + 1)) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /** Try opening an app's left navigation drawer / hamburger menu. */
+    public boolean openNavigationDrawer() {
+        for (String desc : new String[]{"open navigation", "navigation drawer", "drawer", "menu", "sidebar", "main menu", "मेन्यू"}) {
+            if (tapDescription(desc)) return true;
+        }
+        for (String suffix : new String[]{"drawer_button", "navigation_button", "menu_button", "hamburger", "open_drawer"}) {
+            if (tapIdSuffix(suffix)) return true;
+        }
+        return false;
+    }
+
     public boolean tap(int x, int y) {
         Path path = new Path();
         path.moveTo(x, y);

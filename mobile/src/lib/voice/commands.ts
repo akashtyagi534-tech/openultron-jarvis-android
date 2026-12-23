@@ -9,7 +9,12 @@ import type { TargetApp } from '../../plugins/automation';
 import { matchThemeSpeech, type ThemeId } from '../themes';
 import { parseMathRequest } from '../offline/math';
 import { parseRoutinePhrase, type RoutineStepSpec } from '../routines/scheduler';
-import { loadAgents, matchAgentSwitchSpeech, type AgentId } from '../agents/registry';
+import {
+  isGenericAgentCycleSpeech,
+  loadAgents,
+  matchAgentSwitchSpeech,
+  type AgentId,
+} from '../agents/registry';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -69,6 +74,12 @@ export type Intent =
   | { kind: 'upgrade'; topic: string }
   | { kind: 'search'; query: string }
   | { kind: 'switchAgent'; agent: AgentId }
+  | { kind: 'cycleAgent' }
+  | { kind: 'permanentSave'; body: string }
+  | { kind: 'permanentRecall'; query: string }
+  | { kind: 'contentPipeline'; topic?: string; notebookOnly?: boolean }
+  | { kind: 'delegateProject'; targetApp: 'antigem' | 'aistudio'; project: string; instruction: string }
+  | { kind: 'checkProjectStatus'; project?: string; syncNotebook?: boolean }
   | { kind: 'agentHandoff'; tasks: Array<{ agent: AgentId; task: string }> }
   | { kind: 'warRoom'; action: 'start' | 'schedule'; hour?: number; minute?: number }
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
@@ -167,6 +178,93 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       ...(app ? { app } : {}),
       goal: clean,
     };
+  }
+
+  // 0a0a3. Natural Hinglish Agent Switching & Generic Mode Cycle — routed BEFORE
+  // WhatsApp / app-open / general chat matchers!
+  if (isGenericAgentCycleSpeech(clean)) {
+    return { kind: 'cycleAgent' };
+  }
+  const hasAppMsgCtx = /(?:whats\s?app|insta(?:gram)?|you\s?tube|gmail)\b/i.test(low);
+  const explicitHudThemeEarly = /\b(mode|theme|arc reactor|makkad|jaala|neon blue)\b/i.test(raw);
+  const looksMultiAgentHandoff = (() => {
+    if (!/\b(?:aur|then|phir|and|milkar|mil\s*kar|together)\b/i.test(low)) return false;
+    const hitCount = loadAgents().filter((a) => new RegExp(`\\b${a.name.toLowerCase()}\\b`, 'i').test(low)).length;
+    return hitCount >= 2;
+  })();
+  const looksAskAgentWithTask =
+    /^(?:please\s+)?[a-z\u0900-\u097f]+\s+se\s+(?:poo?cho|pucho|poochho|batao)\s*[:\-]?\s*\S+/i.test(clean);
+  if (!hasAppMsgCtx && !explicitHudThemeEarly && !looksMultiAgentHandoff && !looksAskAgentWithTask) {
+    const earlyHinglishSwitch = clean.match(
+      /^(?:please\s+)?([a-z\u0900-\u097f]+)\s+(?:ko\s+(?:bulao|bula|bhej\s*de|bhej|lao|activate(?:\s+karo)?)|par\s+switch(?:\s+karo|\s+kar)?|pe\s+switch(?:\s+karo|\s+kar)?|se\s+baat\s+karni\s+hai|se\s+baat\s+karwao|se\s+baat\s+karo|aao)\s*$/i,
+    );
+    if (earlyHinglishSwitch) {
+      const hit = matchAgentSwitchSpeech(clean);
+      if (hit) return { kind: 'switchAgent', agent: hit.id };
+    }
+    if (/\bswitch\s+to\s+[a-z\u0900-\u097f]+/i.test(low)) {
+      const hit = matchAgentSwitchSpeech(clean);
+      if (hit) return { kind: 'switchAgent', agent: hit.id };
+    }
+  }
+
+  // 0a0a4. Cross-App Project Manager & Coding Delegation (AntiGravity / AI Studio / Progress Check).
+  const antiGravityMatch = clean.match(
+    /^(?:anti\s*gravity|anti\s*gem)\s+(?:ko|mein|me|par|pe)\s+(?:(.+?)\s+(?:mein|me)\s+)?(?:ye\s+kaam\s+|ye\s+prompt\s+)?(?:bolo|bol\s*do|bhejo|bhej\s*do|karwao|karne\s+bolo)\s*[:\-]?\s*(.+)$/i,
+  );
+  if (antiGravityMatch && antiGravityMatch[2]?.trim()) {
+    return {
+      kind: 'delegateProject',
+      targetApp: 'antigem',
+      project: cleanText(antiGravityMatch[1] ?? ''),
+      instruction: cleanText(antiGravityMatch[2]),
+    };
+  }
+  const aiStudioMatch = clean.match(
+    /^(?:google\s+)?ai\s*studio\s+(?:ko|mein|me|par|pe)\s+(?:ye\s+prompt\s+|ye\s+kaam\s+)?(?:bhejo|bhej\s*do|bolo|bol\s*do|likho)\s*[:\-]?\s*(.+)$/i,
+  );
+  if (aiStudioMatch && aiStudioMatch[1]?.trim()) {
+    return {
+      kind: 'delegateProject',
+      targetApp: 'aistudio',
+      project: '',
+      instruction: cleanText(aiStudioMatch[1]),
+    };
+  }
+  if (/(?:check\s+karo\s+kaam\s+kitna\s+hua|kaam\s+kitna\s+hua|project\s+status(?:\s+check(?:\s+karo)?)?|kitna\s+kaam\s+ho\s+gaya)/i.test(low)) {
+    const projMatch = clean.match(/^(.+?)\s+ka\s+status/i);
+    const syncNotebook = /notebook|gemini/i.test(low);
+    return {
+      kind: 'checkProjectStatus',
+      ...(projMatch?.[1] ? { project: cleanText(projMatch[1]) } : {}),
+      syncNotebook,
+    };
+  }
+
+  // 0a0a5. Daily Content Pipeline & Exact `J.A.R.V.I.S` Gemini Notebook launcher.
+  if (/(?:j\.?a\.?r\.?v\.?i\.?s\.?\s+notebook|gemini\s+notebook)\s*(?:kholo|open(?:\s+karo)?|dikhao)?/i.test(low)) {
+    return { kind: 'contentPipeline', notebookOnly: true };
+  }
+  if (/(?:daily\s+content\s+pipeline|content\s+pipeline)\s*(?:chalao|run(?:\s+karo)?|start(?:\s+karo)?|chalu\s+karo)?/i.test(low)) {
+    const topic = cleanText(
+      clean.replace(/\b(daily|content|pipeline|chalao|run|start|chalu|karo|kar|do|par|pe)\b/gi, ' '),
+    );
+    return { kind: 'contentPipeline', ...(topic ? { topic } : {}) };
+  }
+
+  // 0a0a6. Explicit "Permanent Save" & Recall Memory.
+  if (
+    /(?:maine\s+kya\s+(?:permanent\s+)?save\s+karwaya\s+tha|wo\s+baat\s+yaad\s+hai|permanent\s+memory\s+(?:dikhao|batao|check\s+karo)|kya\s+permanent\s+save\s+hai)/i.test(
+      low,
+    )
+  ) {
+    return { kind: 'permanentRecall', query: '' };
+  }
+  const permSaveMatch = clean.match(
+    /^(?:(?:isko|ise|is\s+baat\s+ko)\s+)?(?:permanent(?:ly)?\s+save\s+(?:karo|kar\s*lo|kar\s*do)|hamesha\s+ke\s+liye\s+(?:save\s+kar\s*lo|save\s+karo|yaad\s+rakhna|yaad\s+rakho)|ye\s+yaad\s+rakhna|baad\s+mein\s+batana)\s*[:\-]?\s*(.*)$/i,
+  );
+  if (permSaveMatch) {
+    return { kind: 'permanentSave', body: cleanText(permSaveMatch[1] ?? '') };
   }
 
   // 0a0b. Autonomous Gemini Self-Upgrade Research Agent.

@@ -28,7 +28,9 @@ import android.speech.SpeechRecognizer;
 import android.view.KeyEvent;
 
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
+import java.io.File;
 import java.util.ArrayList;
 
 import com.getcapacitor.JSArray;
@@ -663,6 +665,112 @@ public class UltronAutomationPlugin extends Plugin {
         });
     }
 
+    /**
+     * Exact Gemini Notebook navigation:
+     *  1. Launch Google Gemini (`com.google.android.apps.bard`)
+     *  2. Open left navigation drawer / menu
+     *  3. Scroll to "Notebooks" and tap it
+     *  4. Tap the exact notebook titled `notebookTitle` (default: "J.A.R.V.I.S")
+     *  5. Optionally type/send a prompt or workspace update and read back reply
+     *
+     * Never crashes if Gemini tweaks its UI layout: returns `notebookFound: false`
+     * + live screen text so the web layer triggers MediaProjection vision fallback.
+     */
+    @PluginMethod
+    public void openGeminiNotebook(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final String notebookTitle = call.getString("notebookTitle", "J.A.R.V.I.S").trim();
+        final String prompt = call.getString("prompt", "").trim();
+        final String pkg = PACKAGES.get("gemini");
+        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null) {
+            call.reject("Google Gemini app installed nahi hai.");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(launch);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                // Wait up to 3.5s for Gemini to come to foreground.
+                long fgDeadline = System.currentTimeMillis() + 3500L;
+                while (System.currentTimeMillis() < fgDeadline) {
+                    if (pkg.equals(svc.activePackage())) break;
+                    sleep(250);
+                }
+                sleep(900);
+
+                boolean notebookFound = svc.tapTextExact(notebookTitle) || svc.tapText(notebookTitle);
+                if (!notebookFound) {
+                    // Step 2: open left navigation drawer / menu.
+                    if (!svc.openNavigationDrawer()) {
+                        // Gentle top-left hamburger gesture fallback.
+                        int w = getContext().getResources().getDisplayMetrics().widthPixels;
+                        int h = getContext().getResources().getDisplayMetrics().heightPixels;
+                        svc.tap(Math.max(56, w / 12), Math.max(120, h / 14));
+                    }
+                    sleep(800);
+
+                    // Step 3: scroll drawer to find "Notebooks".
+                    boolean tappedNotebooks = svc.tapTextExact("Notebooks") || svc.tapText("Notebooks");
+                    for (int pass = 0; pass < 4 && !tappedNotebooks; pass++) {
+                        svc.scroll("forward");
+                        sleep(500);
+                        tappedNotebooks = svc.tapTextExact("Notebooks") || svc.tapText("Notebooks");
+                    }
+                    if (tappedNotebooks) sleep(750);
+
+                    // Step 4: find exact notebook title ("J.A.R.V.I.S").
+                    notebookFound = svc.tapTextExact(notebookTitle);
+                    if (!notebookFound) {
+                        notebookFound = svc.tapText(notebookTitle);
+                    }
+                    for (int pass = 0; pass < 4 && !notebookFound; pass++) {
+                        svc.scroll("forward");
+                        sleep(500);
+                        notebookFound = svc.tapTextExact(notebookTitle) || svc.tapText(notebookTitle);
+                    }
+                }
+
+                String replyText = "";
+                if (notebookFound) sleep(900);
+                String before = svc.screenText();
+                if (notebookFound && !prompt.isEmpty()) {
+                    boolean typed = svc.focusAndTypeMessageBox(prompt) || svc.typeText(prompt);
+                    if (typed) {
+                        sleep(500);
+                        if (tapSend(svc) || svc.clickSendButton()) {
+                            String last = before;
+                            int stable = 0;
+                            long deadline = System.currentTimeMillis() + 45_000L;
+                            while (System.currentTimeMillis() < deadline) {
+                                sleep(900);
+                                String now = svc.screenText();
+                                if (now.equals(last)) {
+                                    stable++;
+                                    if (stable >= 3) break;
+                                } else {
+                                    stable = 0;
+                                    last = now;
+                                }
+                            }
+                            replyText = newLines(before, last);
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("opened", true);
+                ret.put("notebookFound", notebookFound);
+                ret.put("text", replyText);
+                ret.put("screen", svc.screenText());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Gemini notebook navigation failed." : e.getMessage());
+            }
+        });
+    }
+
     // ---------------------------------------------------------- WhatsApp
     private String whatsappPackage() {
         for (String p : new String[]{"com.whatsapp", "com.whatsapp.w4b"}) {
@@ -1107,10 +1215,37 @@ public class UltronAutomationPlugin extends Plugin {
     public void prepareReelUpload(PluginCall call) {
         final String app = call.getString("app", "instagram");
         final String caption = call.getString("caption", "");
+        final String videoPath = call.getString("videoPath", "").trim();
         final String pkg = "youtube".equals(app) ? "com.google.android.youtube" : "com.instagram.android";
         if (!caption.isEmpty()) {
             ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Jarvis Caption", caption));
+        }
+        // If a local .mp4 file exists and can be shared safely via FileProvider, pass it directly
+        // into Instagram/YouTube's share composer (NEVER taps final Post / Share).
+        if (!videoPath.isEmpty()) {
+            try {
+                File mp4 = new File(videoPath);
+                if (mp4.exists() && mp4.isFile()) {
+                    Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", mp4);
+                    Intent share = new Intent(Intent.ACTION_SEND);
+                    share.setType("video/mp4");
+                    share.putExtra(Intent.EXTRA_STREAM, uri);
+                    if (!caption.isEmpty()) share.putExtra(Intent.EXTRA_TEXT, caption);
+                    share.setPackage(pkg);
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (share.resolveActivity(getContext().getPackageManager()) != null) {
+                        getContext().startActivity(share);
+                        JSObject ret = new JSObject();
+                        ret.put("staged", true);
+                        ret.put("note", "Video + caption share composer me khol diya. Final Share/Post se pehle confirm bolo.");
+                        call.resolve(ret);
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to opening Create/Reel picker with caption copied.
+            }
         }
         Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
         if (launch == null) {

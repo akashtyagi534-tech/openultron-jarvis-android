@@ -9,7 +9,9 @@ import {
   restoreBrainFromDrive,
   setDriveAccessToken,
   syncBrainToDrive,
+  syncPermanentMemoryFile,
 } from '../lib/sync/driveSync';
+import { getInstagramGraphConfig, setInstagramGraphConfig } from '../lib/social/instagramGraph';
 import { msg } from './superagent/ui';
 
 /**
@@ -28,13 +30,21 @@ export function SecurityAndSyncSettings() {
   const [hasDriveToken, setHasDriveToken] = useState(false);
   const [lastSync, setLastSync] = useState(getLastDriveSync);
   const [driveNote, setDriveNote] = useState('');
+  const [igIdDraft, setIgIdDraft] = useState('');
+  const [igTokDraft, setIgTokDraft] = useState('');
+  const [hasIgCreds, setHasIgCreds] = useState(false);
+  const [igNote, setIgNote] = useState('');
   const [err, setErr] = useState('');
 
   const refresh = useCallback(async () => {
     setPrefs(loadExtendedPrefs());
     setLastSync(getLastDriveSync());
-    const tok = await getDriveAccessToken();
+    const [tok, ig] = await Promise.all([
+      getDriveAccessToken(),
+      getInstagramGraphConfig().catch(() => ({ businessAccountId: '', accessToken: '' })),
+    ]);
     setHasDriveToken(!!tok);
+    setHasIgCreds(!!(ig.businessAccountId && ig.accessToken));
     if (onPhone()) {
       const st = await UltronAutomation.getVoiceLockStatus().catch(() => null);
       if (st) setVlStatus(st);
@@ -133,8 +143,9 @@ export function SecurityAndSyncSettings() {
     setDriveNote('Syncing /Jarvis-Brain/…');
     try {
       const res = await syncBrainToDrive();
+      await syncPermanentMemoryFile().catch(() => undefined);
       setLastSync(res.syncedAt);
-      setDriveNote(`Backed up ${res.name} to Google Drive!`);
+      setDriveNote(`Backed up ${res.name} + permanent_memory.json to Google Drive!`);
     } catch (ex) {
       setErr(msg(ex));
       setDriveNote('');
@@ -285,6 +296,58 @@ export function SecurityAndSyncSettings() {
         </div>
         {lastSync && <small style={{ display: 'block', opacity: 0.72, marginTop: 4 }}>Last sync: {lastSync}</small>}
         {driveNote && <p style={{ fontSize: 11.5, color: '#69ffa8', margin: '4px 0 0' }}>{driveNote}</p>}
+      </fieldset>
+
+      {/* Instagram Graph API (Keystore-encrypted) */}
+      <fieldset className="mx-card">
+        <legend>
+          <Lock size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
+          Instagram Graph API (Optional Auto-Post)
+        </legend>
+        <p style={{ fontSize: 11.5, opacity: 0.78, margin: '4px 0 6px' }}>
+          Android Keystore encrypted. Configure hone par Daily Content Pipeline official Graph API se Reel publish kar sakti hai ({hasIgCreds ? 'Configured' : 'Not set — app fallback active'}).
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void (async () => {
+              const patch: { businessAccountId?: string; accessToken?: string } = {};
+              if (igIdDraft.trim()) patch.businessAccountId = igIdDraft.trim();
+              if (igTokDraft.trim()) patch.accessToken = igTokDraft.trim();
+              await setInstagramGraphConfig(patch);
+              setIgIdDraft('');
+              setIgTokDraft('');
+              await refresh();
+              setIgNote('Saved securely in Android Keystore.');
+            })();
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+        >
+          <input
+            type="password"
+            placeholder={hasIgCreds ? 'Replace Business Account ID' : 'Instagram Business Account ID'}
+            value={igIdDraft}
+            onChange={(e) => setIgIdDraft(e.target.value)}
+          />
+          <input
+            type="password"
+            placeholder={hasIgCreds ? 'Replace Meta Access Token' : 'Meta Access Token'}
+            value={igTokDraft}
+            onChange={(e) => setIgTokDraft(e.target.value)}
+          />
+          <div className="mx-row">
+            <button type="submit" disabled={!igIdDraft.trim() && !igTokDraft.trim()}>Save to Keystore</button>
+            {hasIgCreds && (
+              <button
+                type="button"
+                onClick={() => void setInstagramGraphConfig({ businessAccountId: '', accessToken: '' }).then(refresh).then(() => setIgNote('Cleared.'))}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </form>
+        {igNote && <p style={{ fontSize: 11.5, color: '#69ffa8', margin: '4px 0 0' }}>{igNote}</p>}
       </fieldset>
 
       {err && <p style={{ fontSize: 11.5, color: '#ff8f8f', margin: 0 }}>{err}</p>}

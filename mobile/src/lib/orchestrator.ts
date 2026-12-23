@@ -16,6 +16,7 @@ import { loadJarvisSettings } from './jarvis-settings';
 import { loadExtendedPrefs } from './jarvis-prefs';
 import { loadLink } from './phone';
 import { memoryContext, rememberTurn } from './memory/brain';
+import { permanentMemoryContext } from './memory/permanentMemory';
 import { buildAgentSystemPrompt, getActiveAgentId, normalizeAgentId, type AgentId } from './agents/registry';
 import { agentMemoryContext, recordAgentTurn } from './agents/agentMemory';
 import { formatContextWindow, pushContextTurn } from './agents/contextBuffer';
@@ -155,15 +156,16 @@ export async function askWithMemoryWithAction(
   opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
 ): Promise<{ text: string; action: StructuredToolAction | null; sources: string[] }> {
   const activeId = normalizeAgentId(opts.agentId ?? getActiveAgentId());
-  const [sharedCtx, agentCtx, shortCtx, rag] = await Promise.all([
+  const [sharedCtx, permCtx, agentCtx, shortCtx, rag] = await Promise.all([
     memoryContext(prompt, 500).catch(() => ''),
+    permanentMemoryContext(prompt, 750).catch(() => ''),
     agentMemoryContext(activeId, prompt, 600).catch(() => ''),
-    formatContextWindow(850).catch(() => ''),
+    formatContextWindow(1400).catch(() => ''),
     searchKnowledgeContext(prompt, activeId, 900).catch(() => ({ context: '', sources: [] as string[] })),
   ]);
   const agentPersona = buildAgentSystemPrompt(activeId, loadJarvisSettings().assistantName);
   const system = withIdentity(
-    [agentPersona, opts.system, shortCtx, rag.context, agentCtx, sharedCtx].filter(Boolean).join('\n\n'),
+    [agentPersona, opts.system, permCtx, shortCtx, rag.context, agentCtx, sharedCtx].filter(Boolean).join('\n\n'),
   );
   const ext = loadExtendedPrefs();
   let raw: string;

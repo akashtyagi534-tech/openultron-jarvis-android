@@ -346,4 +346,106 @@ public class BrainMemoryPlugin extends Plugin {
         db.clearKnowledgeChunks(call.getString("source", ""));
         call.resolve();
     }
+
+    // --------------------------------------------------- Explicit Permanent Memory (`permanent_memory`)
+    @PluginMethod
+    public void putPermanentMemory(PluginCall call) {
+        String content = call.getString("content", "");
+        String sourceTurn = call.getString("sourceTurn", "");
+        if (looksLikeSecret(content, sourceTurn)) {
+            call.reject("Password/OTP/PIN permanent memory me save nahi hota. SecureKeys use karo.");
+            return;
+        }
+        try {
+            org.json.JSONObject entry = db.putPermanentMemory(
+                    call.getString("id", ""),
+                    content,
+                    call.getString("category", "fact"),
+                    call.getString("agentId", "all"),
+                    sourceTurn,
+                    call.getBoolean("isPinned", true),
+                    call.getString("tags", "")
+            );
+            JSObject ret = new JSObject();
+            ret.put("entry", entry);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not save permanent memory.", e);
+        }
+    }
+
+    @PluginMethod
+    public void listPermanentMemory(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("entries", db.listPermanentMemory(call.getInt("limit", 100)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not list permanent memory.", e);
+        }
+    }
+
+    @PluginMethod
+    public void searchPermanentMemory(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("entries", db.searchPermanentMemory(call.getString("query", ""), call.getInt("limit", 20)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not search permanent memory.", e);
+        }
+    }
+
+    @PluginMethod
+    public void deletePermanentMemory(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("deleted", db.deletePermanentMemory(call.getString("id", "")));
+        call.resolve(ret);
+    }
+
+    // --------------------------------------------------- Project Status Logs (`project_status_logs`)
+    @PluginMethod
+    public void putProjectStatusLog(PluginCall call) {
+        String instruction = call.getString("instruction", "");
+        String statusSummary = call.getString("statusSummary", "");
+        if (looksLikeSecret(instruction, statusSummary)) {
+            call.reject("Password/OTP/PIN project log me save nahi hota.");
+            return;
+        }
+        try {
+            org.json.JSONObject log = db.putProjectStatusLog(
+                    call.getString("id", ""),
+                    call.getString("project", "default"),
+                    call.getString("targetApp", "antigem"),
+                    instruction,
+                    statusSummary,
+                    call.getString("doneItems", ""),
+                    call.getString("pendingItems", ""),
+                    call.getBoolean("notebookSynced", false)
+            );
+            JSObject ret = new JSObject();
+            ret.put("log", log);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not save project status log.", e);
+        }
+    }
+
+    @PluginMethod
+    public void listProjectStatusLogs(PluginCall call) {
+        try {
+            JSObject ret = new JSObject();
+            ret.put("logs", db.listProjectStatusLogs(call.getString("project", ""), call.getInt("limit", 40)));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Could not list project status logs.", e);
+        }
+    }
+
+    @PluginMethod
+    public void deleteProjectStatusLog(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("deleted", db.deleteProjectStatusLog(call.getString("id", "")));
+        call.resolve(ret);
+    }
 }

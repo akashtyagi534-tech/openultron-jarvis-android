@@ -349,24 +349,55 @@ export function setActiveAgentId(id: AgentId | ThemeId): AgentDef {
 
 /**
  * Matches voice switching commands across all 9 agents:
- * e.g. "Switch to Ultron", "Ultron par switch karo", "Dilruba ko bulao", "Spidey aao".
+ * e.g. "Switch to Ultron", "Ultron par switch karo", "Dilruba ko bulao",
+ * "Spidey ko bula", "Thunder ko bhej de", "Vision se baat karni hai", "Spidey aao".
  */
 export function matchAgentSwitchSpeech(text: string): AgentDef | null {
   const norm = normalizePhrase(text);
   if (!norm) return null;
-  const switchCue = /\b(switch|change|activate|call|bulao|lao|aao|par\s+switch|pe\s+switch|mode|se\s+poo?cho|se\s+pucho|se\s+poochho|ask)\b/.test(norm);
+  const switchCue =
+    /\b(switch|change|activate|call|bulao|bula|bhej\s*de|bhej|lao|aao|par\s+switch|pe\s+switch|mode|se\s+baat(?:\s+karni\s+hai|\s+karwao|\s+karo)?|se\s+poo?cho|se\s+pucho|se\s+poochho|ask)\b/.test(
+      norm,
+    );
   const agents = loadAgents();
   for (const agent of agents) {
     const names = new Set([normalizePhrase(agent.name), agent.id, ...agent.aliases.map(normalizePhrase)]);
     for (const alias of names) {
       if (!alias) continue;
       if (norm === alias) return agent;
-      if (switchCue && new RegExp(`(?:^|\\s)${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`).test(norm)) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const explicitHinglish = new RegExp(
+        `(?:^|\\s)${escaped}\\s+(?:ko\\s+(?:bulao|bula|bhej\\s*de|bhej|lao|activate)|par\\s+switch|pe\\s+switch|se\\s+baat(?:\\s+karni\\s+hai|\\s+karwao|\\s+karo)?|se\\s+poo?cho|se\\s+pucho|se\\s+poochho|aao)(?:$|\\s)`,
+      );
+      if (explicitHinglish.test(norm)) return agent;
+      if (switchCue && new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(norm)) {
         return agent;
       }
     }
   }
   return null;
+}
+
+/**
+ * Matches generic mode-switch / agent-cycle phrases when Boss does not name a specific agent:
+ * e.g. "change kar", "mode switch kar", "agent change karo", "mujhse baat nahi karni change kar".
+ */
+export function isGenericAgentCycleSpeech(text: string): boolean {
+  const norm = normalizePhrase(text);
+  if (!norm) return false;
+  return /^(?:mujhse\s+baat\s+nahi\s+karni\s+)?(?:change\s+(?:kar|karo|kar\s*do)|mode\s+(?:switch|change)(?:\s+kar|\s+karo|\s+kar\s*do)?|agent\s+(?:switch|change)(?:\s+kar|\s+karo|\s+kar\s*do)?|dusra\s+agent(?:\s+lao|\s+bulao)?|next\s+agent|switch\s+agent|switch\s+mode)$/.test(
+    norm,
+  );
+}
+
+/** Cycle to the next enabled agent in canonical 9-agent order. */
+export function cycleNextAgent(currentId?: AgentId | ThemeId): AgentDef {
+  const enabled = loadAgents().filter((a) => a.enabled || a.locked);
+  const pool = enabled.length ? enabled : loadAgents();
+  const cur = normalizeAgentId(currentId ?? getActiveAgentId());
+  const idx = pool.findIndex((a) => a.id === cur);
+  const next = pool[(idx + 1) % pool.length] ?? pool[0];
+  return setActiveAgentId(next.id);
 }
 
 export function loadPipelineRules(): PipelineRules {

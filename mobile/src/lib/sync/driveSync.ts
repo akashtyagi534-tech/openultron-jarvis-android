@@ -14,15 +14,20 @@ import { AGENT_IDS } from '../agents/registry';
 import { listAgentMemories, putAgentMemory, type AgentMemoryRow } from '../agents/agentMemory';
 import { listAgentBoard, listAgentTasks, postAgentBoard, putAgentTask, type AgentBoardEntry, type AgentTaskRow } from '../agents/workspaceStore';
 import { listKnowledgeChunks, addKnowledgeDocument, type KnowledgeChunk } from '../knowledge/rag';
+import { listPermanentMemories, savePermanentMemory, type PermanentMemoryRow } from '../memory/permanentMemory';
+import type { NativeProjectStatusLog } from '../../plugins/brain-memory';
 
 export const DRIVE_TOKEN_KEY = 'gdrive.accessToken';
 const FOLDER_NAME = 'Jarvis-Brain';
+const CONTENT_FOLDER_NAME = 'Content';
 const LAST_SYNC_KEY = 'jarvis.drive.lastSync';
 
 export type DriveBackupSnapshot = {
   version: number;
   exportedAt: string;
   memories: Memory[];
+  permanentMemories?: PermanentMemoryRow[];
+  projectStatusLogs?: NativeProjectStatusLog[];
   agentMemory: Record<string, AgentMemoryRow[]>;
   agentBoard: AgentBoardEntry[];
   agentTasks: AgentTaskRow[];
@@ -52,8 +57,11 @@ export function getLastDriveSync(): string {
   }
 }
 
-async function findOrCreateFolder(token: string): Promise<string> {
-  const q = encodeURIComponent(`name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+async function findOrCreateFolder(token: string, name = FOLDER_NAME, parentId?: string): Promise<string> {
+  const parentClause = parentId ? ` and '${parentId}' in parents` : '';
+  const q = encodeURIComponent(
+    `name='${name}' and mimeType='application/vnd.google-apps.folder'${parentClause} and trashed=false`,
+  );
   const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -68,8 +76,9 @@ async function findOrCreateFolder(token: string): Promise<string> {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      name: FOLDER_NAME,
+      name,
       mimeType: 'application/vnd.google-apps.folder',
+      ...(parentId ? { parents: [parentId] } : {}),
     }),
   });
   if (!createRes.ok) throw new Error(`Drive folder create HTTP ${createRes.status}`);
@@ -77,9 +86,70 @@ async function findOrCreateFolder(token: string): Promise<string> {
   return created.id;
 }
 
+async function uploadJsonToFolder(
+  token: string,
+  folderId: string,
+  fileName: string,
+  payload: unknown,
+): Promise<{ fileId: string; name: string }> {
+  const boundary = '-------jarvis_brain_boundary';
+  const metadata = { name: fileName, parents: [folderId], mimeType: 'application/json' };
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n--${boundary}--`;
+  const uploadRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body,
+  });
+  if (!uploadRes.ok) throw new Error(`Drive upload HTTP ${uploadRes.status}`);
+  const uploaded = (await uploadRes.json()) as { id: string; name: string };
+  return { fileId: uploaded.id, name: uploaded.name };
+}
+
+/** Upload dedicated `/Jarvis-Brain/permanent_memory.json` snapshot. */
+export async function syncPermanentMemoryFile(tokenOverride?: string): Promise<{ fileId: string; name: string }> {
+  const token = (tokenOverride ?? (await getDriveAccessToken())).trim();
+  if (!token) throw new Error('Google Drive Access Token missing.');
+  const folderId = await findOrCreateFolder(token, FOLDER_NAME);
+  const entries = await listPermanentMemories(200).catch(() => [] as PermanentMemoryRow[]);
+  return uploadJsonToFolder(token, folderId, 'permanent_memory.json', {
+    exportedAt: new Date().toISOString(),
+    count: entries.length,
+    entries,
+  });
+}
+
+/** Upload a packaged Content-to-Instagram draft asset to `/Jarvis-Brain/Content/`. */
+export async function uploadContentAssetToDrive(
+  asset: {
+    id: string;
+    title: string;
+    topic: string;
+    caption: string;
+    hashtags: string;
+    videoPrompt: string;
+    videoPath?: string;
+    publicVideoUrl?: string;
+    createdAt: string;
+  },
+  tokenOverride?: string,
+): Promise<{ fileId: string; name: string }> {
+  const token = (tokenOverride ?? (await getDriveAccessToken())).trim();
+  if (!token) throw new Error('Google Drive Access Token missing.');
+  const rootId = await findOrCreateFolder(token, FOLDER_NAME);
+  const contentId = await findOrCreateFolder(token, CONTENT_FOLDER_NAME, rootId);
+  const slug = asset.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'reel';
+  return uploadJsonToFolder(token, contentId, `${slug}-${asset.id.slice(-6)}.json`, asset);
+}
+
 export async function buildBackupSnapshot(): Promise<DriveBackupSnapshot> {
-  const [memories, agentBoard, agentTasks, knowledgeChunks] = await Promise.all([
+  const [memories, permanentMemories, agentBoard, agentTasks, knowledgeChunks] = await Promise.all([
     recall('', 200).catch(() => [] as Memory[]),
+    listPermanentMemories(200).catch(() => [] as PermanentMemoryRow[]),
     listAgentBoard({ limit: 120 }).catch(() => [] as AgentBoardEntry[]),
     listAgentTasks({ limit: 100 }).catch(() => [] as AgentTaskRow[]),
     listKnowledgeChunks('', 150).catch(() => [] as KnowledgeChunk[]),
@@ -89,9 +159,10 @@ export async function buildBackupSnapshot(): Promise<DriveBackupSnapshot> {
     agentMemory[id] = await listAgentMemories(id, 40).catch(() => []);
   }
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     memories,
+    permanentMemories,
     agentMemory,
     agentBoard,
     agentTasks,
@@ -153,6 +224,17 @@ export async function restoreBrainFromDrive(tokenOverride?: string): Promise<{ r
   let restored = 0;
   for (const m of snap.memories ?? []) {
     await remember({ id: m.id, kind: m.kind, title: m.title, body: m.body, tags: m.tags ? m.tags.split(/\s+/) : [] }).catch(() => undefined);
+    restored++;
+  }
+  for (const pm of snap.permanentMemories ?? []) {
+    await savePermanentMemory({
+      id: pm.id,
+      content: pm.content,
+      category: pm.category,
+      agentId: pm.agentId,
+      sourceTurn: pm.sourceTurn,
+      tags: pm.tags,
+    }).catch(() => undefined);
     restored++;
   }
   if (snap.agentMemory) {

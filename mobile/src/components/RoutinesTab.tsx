@@ -27,6 +27,7 @@ import { buildMorningBriefing, hasBriefedToday } from '../lib/agent/morningBrief
 import { speakAsAgent } from '../lib/elevenlabs';
 import { loadJarvisSettings } from '../lib/jarvis-settings';
 import { voiceLoop } from '../lib/voice/loop';
+import { DailyContentPipelineCard } from './DailyContentPipelineCard';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
 type SubTab = 'routines' | 'skills' | 'briefing';
@@ -241,6 +242,8 @@ export function RoutinesTab() {
 
       {sub === 'routines' && (
         <>
+          <DailyContentPipelineCard />
+
           <Section
             title="Daily Voice Routines & Auto-Reels"
             hint='Bolkar ya likhkar set karo — e.g. "Jarvis suno, roz 8:00 baje Instagram mein ek Reel bana kar daal dena AI tech pe".'

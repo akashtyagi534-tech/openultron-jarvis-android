@@ -293,6 +293,9 @@ export class VoiceLoop {
       } else if (action === 'sendInstagram') {
         await UltronAutomation.instagramSend();
         msg = 'Instagram par bhej diya.';
+      } else if (action === 'sendDelegation') {
+        await UltronAutomation.pressSend();
+        msg = 'Instruction bhej di Boss.';
       } else if (action === 'publishReel') {
         await UltronAutomation.tap({ text: 'Publish' })
           .catch(() => UltronAutomation.tap({ text: 'Share' }))

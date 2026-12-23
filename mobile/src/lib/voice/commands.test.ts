@@ -351,4 +351,46 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('neeche scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });
     expect(parseCommand('scroll up')).toEqual({ kind: 'scroll', direction: 'up' });
   });
+
+  it('routes natural Hinglish agent switches, generic mode cycling, permanent save/recall, content pipeline & project delegation', () => {
+    expect(parseCommand('Ultron ko bulao')).toEqual({ kind: 'switchAgent', agent: 'ultron' });
+    expect(parseCommand('Spidey ko bula')).toEqual({ kind: 'switchAgent', agent: 'spidey' });
+    expect(parseCommand('Thunder ko bhej')).toEqual({ kind: 'switchAgent', agent: 'thunder' });
+    expect(parseCommand('Vision ko bhej de')).toEqual({ kind: 'switchAgent', agent: 'vision' });
+    expect(parseCommand('memory ko bulao')).toEqual({ kind: 'switchAgent', agent: 'hacker' });
+    expect(parseCommand('Dilruba se baat karni hai')).toEqual({ kind: 'switchAgent', agent: 'dilruba' });
+    expect(parseCommand('Sentinel par switch karo')).toEqual({ kind: 'switchAgent', agent: 'sentinel' });
+
+    expect(parseCommand('change kar')).toEqual({ kind: 'cycleAgent' });
+    expect(parseCommand('mode switch kar')).toEqual({ kind: 'cycleAgent' });
+    expect(parseCommand('agent change karo')).toEqual({ kind: 'cycleAgent' });
+    expect(parseCommand('mujhse baat nahi karni change kar')).toEqual({ kind: 'cycleAgent' });
+
+    expect(parseCommand('isko permanent save karo')).toEqual({ kind: 'permanentSave', body: '' });
+    expect(parseCommand('ye yaad rakhna: kal doctor ko call karna')).toEqual({
+      kind: 'permanentSave',
+      body: 'kal doctor ko call karna',
+    });
+    expect(parseCommand('hamesha ke liye save kar lo')).toEqual({ kind: 'permanentSave', body: '' });
+    expect(parseCommand('baad mein batana')).toEqual({ kind: 'permanentSave', body: '' });
+    expect(parseCommand('maine kya save karwaya tha?')).toEqual({ kind: 'permanentRecall', query: '' });
+    expect(parseCommand('wo baat yaad hai?')).toEqual({ kind: 'permanentRecall', query: '' });
+
+    expect(parseCommand('J.A.R.V.I.S notebook kholo')).toEqual({ kind: 'contentPipeline', notebookOnly: true });
+    expect(parseCommand('daily content pipeline chalao')).toEqual({ kind: 'contentPipeline' });
+
+    expect(parseCommand('AntiGravity ko jarvis mein ye kaam bolo: fix login bug')).toEqual({
+      kind: 'delegateProject',
+      targetApp: 'antigem',
+      project: 'jarvis',
+      instruction: 'fix login bug',
+    });
+    expect(parseCommand('AI Studio ko ye prompt bhejo create a cyber HUD')).toEqual({
+      kind: 'delegateProject',
+      targetApp: 'aistudio',
+      project: '',
+      instruction: 'create a cyber HUD',
+    });
+    expect(parseCommand('check karo kaam kitna hua')).toMatchObject({ kind: 'checkProjectStatus' });
+  });
 });

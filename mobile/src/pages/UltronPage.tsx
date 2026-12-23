@@ -36,6 +36,8 @@ import { buildMorningBriefing, shouldAutoRunMorningBriefing } from '../lib/agent
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
 import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
 import { ACTIVE_AGENT_EVENT, buildAgentSystemPrompt, getActiveAgentId, getAgent, type AgentDef, type AgentId } from '../lib/agents/registry';
+import { formatContextWindow, pushContextTurn } from '../lib/agents/contextBuffer';
+import { permanentMemoryContext } from '../lib/memory/permanentMemory';
 import { agentMemoryContext, recordAgentTurn } from '../lib/agents/agentMemory';
 import { memoryContext, rememberTurn } from '../lib/memory/brain';
 import { askAboutImage, captureScreen, readScreen } from '../lib/orchestrator';
@@ -131,7 +133,7 @@ const LOCAL_MODEL = 'qwen3.5:2b';
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
-const HISTORY_LIMIT = 12;
+const HISTORY_LIMIT = 13;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
 const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
@@ -1009,6 +1011,9 @@ export function UltronPage() {
           } else if (currentPending === 'sendInstagram') {
             await UltronAutomation.instagramSend();
             await localReply('Instagram par bhej diya.');
+          } else if (currentPending === 'sendDelegation') {
+            await UltronAutomation.pressSend();
+            await localReply('Instruction bhej di Boss.');
           } else if (currentPending === 'publishReel') {
             await UltronAutomation.tap({ text: 'Publish' })
               .catch(() => UltronAutomation.tap({ text: 'Share' }))
@@ -1057,18 +1062,22 @@ export function UltronPage() {
         h.push({ role: 'assistant', content: `${replyRef.current} (cut off: the user spoke again)`.trim() });
       replyRef.current = '';
       historyRef.current.push({ role: 'user', content: text });
-      // Inject active agent persona + independent adaptive memory + relevant shared core memory.
+      // Inject active agent persona + permanent pinned memory + 13-turn rolling window + adaptive memory + core memory.
       const activeId = getActiveAgentId();
       const aname = jpRef.current.assistantName;
       const agentDef = getAgent(activeId);
       const agentPersona = buildAgentSystemPrompt(activeId, aname);
-      const [agentMem, coreMem] = await Promise.all([
+      const [agentMem, coreMem, permMem, shortCtx] = await Promise.all([
         agentMemoryContext(activeId, text, 650).catch(() => ''),
         memoryContext(text, 550).catch(() => ''),
+        permanentMemoryContext(text, 750).catch(() => ''),
+        formatContextWindow(1400).catch(() => ''),
       ]);
       const sysContent = [
         systemPrompt(s, false, aname),
         agentPersona,
+        permMem,
+        shortCtx,
         agentMem ? `[${activeId.toUpperCase()} ADAPTIVE MEMORY]\n${agentMem}` : '',
         coreMem ? `[SHARED CORE MEMORY]\n${coreMem}` : '',
       ]
@@ -1323,6 +1332,8 @@ export function UltronPage() {
         : cleanForSpeech(full, s.creator, aname, allowBackend);
       if (cleanFull) historyRef.current.push({ role: 'assistant', content: cleanFull });
       if (full && cleanFull) {
+        pushContextTurn('user', text);
+        pushContextTurn('assistant', cleanFull, activeId);
         void rememberTurn(text, cleanFull).catch(() => undefined);
         void recordAgentTurn(activeId, text, cleanFull).catch(() => undefined);
       }
