@@ -3,9 +3,9 @@
  * Jarvis dashboard sheet (PhoneHud). Works through a window event so the two
  * components don't need to know about each other.
  */
-export type JarvisTab = 'voice' | 'agents' | 'routines' | 'brain' | 'apps' | 'device' | 'intel' | 'personal' | 'security' | 'upgrade' | 'settings';
+export type JarvisTab = 'voice' | 'agents' | 'routines' | 'brain' | 'apps' | 'device' | 'intel' | 'personal' | 'security' | 'ecosystem' | 'upgrade' | 'settings';
 
-export const JARVIS_TAB_IDS: JarvisTab[] = ['voice', 'agents', 'routines', 'brain', 'apps', 'device', 'intel', 'personal', 'security', 'upgrade', 'settings'];
+export const JARVIS_TAB_IDS: JarvisTab[] = ['voice', 'agents', 'routines', 'brain', 'apps', 'device', 'intel', 'personal', 'security', 'ecosystem', 'upgrade', 'settings'];
 
 export const isJarvisTab = (v: unknown): v is JarvisTab =>
   typeof v === 'string' && (JARVIS_TAB_IDS as string[]).includes(v);

@@ -1,5 +1,14 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Phase 7 (Advanced Ecosystem & Completion)
+- **Backup Baseline:** Git tag `backup/pre-ultra-phase7` & branch `backup/v1.2.36-pre-ultra-p7` (commit `1a3aff9`).
+- **Permissions Note:** Zero new Android permissions added in Phase 7.
+- **Declarative Custom Skill / Plugin Builder (`mobile/src/lib/ecosystem/customSkills.ts`):** Safe JSON action schema (`open_url`, `webhook_get`, `webhook_post`, `speak_prompt`, `enqueue_task`) with zero `eval()`, secret-leak blocking, and Sentinel confirm for POST webhooks.
+- **Local Knowledge Graph (`mobile/src/lib/ecosystem/knowledgeGraph.ts`):** Zero-dep SVG node/edge graph linking tasks, smart rules, habits, learning plans, content posts, and custom skills via keyword overlap.
+- **Smart Home / IoT (`mobile/src/lib/ecosystem/smartHome.ts`):** Opt-in Home Assistant REST API adapter (Keystore URL + token, 2-step Confirm before toggling switches/locks).
+- **AI Model Benchmark Suite (`mobile/src/lib/ecosystem/benchmark.ts`):** Deterministic 3-prompt latency & pass/fail benchmark across configured AI providers.
+- **UI (`EcosystemTab.tsx`):** Added **Ecosystem** tab (`Plugins & Graph` | `Smart Home` | `Benchmarks`).
+
 ## JARVIS ULTRA — Phase 6 (Vision/Docs, Learning/Creative Studio, Security & Crash Center)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase6` & branch `backup/v1.2.35-pre-ultra-p6` (commit `5ab41cd`).
 - **Biometric Lock (`SecurityLockPlugin.java`, `security-lock.ts`):** Added `USE_BIOMETRIC` permission; uses platform `BiometricPrompt` (API 28+) with `KeyguardManager` fallback (API 26–27) — zero new Gradle dependencies.
