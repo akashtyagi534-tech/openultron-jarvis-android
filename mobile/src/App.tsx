@@ -18,6 +18,7 @@ import { OptInModal } from './components/OptInModal';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { track, hashId } from './lib/analytics';
 import { offerAnalyticsChoice } from './lib/analytics-invitation';
+import { EXTENDED_PREFS_EVENT, loadExtendedPrefs } from './lib/jarvis-prefs';
 
 export default function App() {
   const [setupDone, setSetupDone] = useState(!isTauri());
@@ -56,6 +57,16 @@ export default function App() {
     if (settings.theme === 'dark') root.classList.add('dark');
     else if (settings.theme === 'light') root.classList.add('light');
   }, [settings.theme]);
+
+  // Apply JARVIS ULTRA mobile Light/Dark appearance toggle (default: dark Blueprint HUD)
+  useEffect(() => {
+    const applyAppearance = () => {
+      document.documentElement.dataset.appearance = loadExtendedPrefs().appearance;
+    };
+    applyAppearance();
+    window.addEventListener(EXTENDED_PREFS_EVENT, applyAppearance);
+    return () => window.removeEventListener(EXTENDED_PREFS_EVENT, applyAppearance);
+  }, []);
 
   // Sync overlay conversations into the main app
   const importOverlay = useAppStore((s) => s.importOverlayConversation);

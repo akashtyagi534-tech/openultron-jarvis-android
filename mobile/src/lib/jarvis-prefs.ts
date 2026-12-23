@@ -8,9 +8,14 @@
  */
 export type BrainMode = 'cloud' | 'privacy';
 export type ShakeSensitivity = 'low' | 'medium' | 'high';
+export type AiRoutingMode = 'auto' | 'fast' | 'powerful';
+export type AppearanceMode = 'dark' | 'light';
 
 export type ExtendedJarvisPrefs = {
   brainMode: BrainMode;
+  aiRoutingMode: AiRoutingMode;
+  verifyClaims: boolean;
+  appearance: AppearanceMode;
   localEndpoint: string;
   localModel: string;
   ownerTitle: string;
@@ -36,6 +41,9 @@ export const EXTENDED_PREFS_EVENT = 'jarvis:extended-prefs';
 
 export const DEFAULT_EXTENDED_PREFS: ExtendedJarvisPrefs = {
   brainMode: 'cloud',
+  aiRoutingMode: 'auto',
+  verifyClaims: false,
+  appearance: 'dark',
   localEndpoint: 'http://127.0.0.1:11434',
   localModel: 'qwen2.5:3b',
   ownerTitle: 'Boss',
@@ -72,6 +80,9 @@ export function loadExtendedPrefs(): ExtendedJarvisPrefs {
     const raw = JSON.parse(localStorage.getItem(KEY) || '{}') as Partial<ExtendedJarvisPrefs>;
     return {
       brainMode: raw.brainMode === 'privacy' ? 'privacy' : 'cloud',
+      aiRoutingMode: raw.aiRoutingMode === 'fast' || raw.aiRoutingMode === 'powerful' ? raw.aiRoutingMode : 'auto',
+      verifyClaims: raw.verifyClaims === true,
+      appearance: raw.appearance === 'light' ? 'light' : 'dark',
       localEndpoint: sanitizeEndpoint(raw.localEndpoint),
       localModel: typeof raw.localModel === 'string' && raw.localModel.trim() ? raw.localModel.trim() : DEFAULT_EXTENDED_PREFS.localModel,
       ownerTitle: sanitizeTitle(raw.ownerTitle),
@@ -109,6 +120,9 @@ export function saveExtendedPrefs(patch: Partial<ExtendedJarvisPrefs>): Extended
   next.ownerTitle = sanitizeTitle(next.ownerTitle);
   next.localEndpoint = sanitizeEndpoint(next.localEndpoint);
   next.brainMode = next.brainMode === 'privacy' ? 'privacy' : 'cloud';
+  next.aiRoutingMode = next.aiRoutingMode === 'fast' || next.aiRoutingMode === 'powerful' ? next.aiRoutingMode : 'auto';
+  next.verifyClaims = next.verifyClaims === true;
+  next.appearance = next.appearance === 'light' ? 'light' : 'dark';
   next.shakeSensitivity =
     next.shakeSensitivity === 'low' || next.shakeSensitivity === 'high' ? next.shakeSensitivity : 'medium';
   next.morningHour = Math.max(0, Math.min(23, Math.floor(next.morningHour)));

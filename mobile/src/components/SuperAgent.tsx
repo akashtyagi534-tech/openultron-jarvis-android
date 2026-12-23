@@ -55,6 +55,8 @@ import {
 import { THEMES, getTheme, themeVoiceLine, type ThemeId } from '../lib/themes';
 import { sanitizeAssistantName } from '../lib/voice/fuzzy';
 import { speakAsAgent } from '../lib/elevenlabs';
+import { AiModelManagerCard } from './AiModelManagerCard';
+import { MemoryManagerCard } from './MemoryManagerCard';
 import {
   EXTENDED_PREFS_EVENT,
   loadExtendedPrefs,
@@ -822,6 +824,7 @@ function BrainTab() {
   };
 
   return (
+    <>
     <Section
       title={bi('Notes & Brain', 'Notes & Brain', 'नोट्स और दिमाग')}
       hint={bi(
@@ -936,6 +939,8 @@ function BrainTab() {
         </div>
       )}
     </Section>
+    <MemoryManagerCard />
+    </>
   );
 }
 
@@ -1212,6 +1217,7 @@ function SettingsTab() {
         <OnboardingChecklist />
       </Section>
       <DualBrainSection />
+      <AiModelManagerCard />
       <KeyPoolSection />
       <SearchSection />
       <GithubSection />

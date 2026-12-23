@@ -1,5 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { advance, askRouted, cloudFirstOrder, loadPool, normalizePool, resetRotation, rotation, savePool, type PoolKey } from './router';
+import {
+  advance,
+  askRouted,
+  classifyTaskComplexity,
+  cloudFirstOrder,
+  compareModels,
+  loadPool,
+  needsVerification,
+  normalizePool,
+  resetRotation,
+  rotation,
+  savePool,
+  selectModelForProvider,
+  type PoolKey,
+} from './router';
 
 class MemoryStorage {
   private store = new Map<string, string>();
@@ -158,5 +172,45 @@ describe('askRouted', () => {
     expect(body?.model).toBe('gemini-3.5-flash');
     const content = body?.messages[0].content as Array<{ type: string }>;
     expect(content.some((c) => c.type === 'image_url')).toBe(true);
+  });
+
+  it('supports OpenAI, Anthropic Claude (/messages), and Hugging Face with complexity routing & compareModels', async () => {
+    expect(classifyTaskComplexity('hi bro')).toBe('simple');
+    expect(classifyTaskComplexity('Debug this OWASP SQL injection vulnerability step-by-step')).toBe('complex');
+    expect(needsVerification('GST filing deadline is 2026 and interest rate is 18%')).toBe(true);
+    expect(needsVerification('Hello Boss, kaise ho?')).toBe(false);
+
+    const expanded = normalizePool([
+      { provider: 'openai', key: 'sk-openai-111111' },
+      { provider: 'anthropic', key: 'sk-ant-222222' },
+      { provider: 'huggingface', key: 'hf-key-333333' },
+    ]);
+    expect(expanded.map((k) => k.provider)).toEqual(['openai', 'anthropic', 'huggingface']);
+    expect(selectModelForProvider(expanded[0], { routingMode: 'auto', prompt: 'hi' }).model).toBe('gpt-4o-mini');
+    expect(selectModelForProvider(expanded[0], { routingMode: 'auto', prompt: 'refactor database schema architecture' }).model).toBe('gpt-4o');
+
+    await savePool(expanded);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('anthropic.com/v1/messages')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ content: [{ text: 'Claude response: step 1 check SQLite.' }], usage: { input_tokens: 12, output_tokens: 18 } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: 'Provider response: step 1 compare indexed vs sqlite.' } }], usage: { prompt_tokens: 10, completion_tokens: 20 } }),
+        };
+      }),
+    );
+
+    const cmp = await compareModels('Compare SQLite vs IndexedDB', { maxProviders: 3 });
+    expect(cmp).toHaveLength(3);
+    expect(cmp.every((r) => r.ok && r.score > 0)).toBe(true);
+    expect(cmp.find((r) => r.provider === 'anthropic')?.text).toContain('Claude response');
   });
 });

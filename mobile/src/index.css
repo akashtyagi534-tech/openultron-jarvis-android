@@ -718,6 +718,32 @@
   animation: openjarvis-research-shimmer 1.6s ease-in-out infinite;
 }
 
+/* JARVIS ULTRA Phase 1: Optional Light Appearance (default Dark Blueprint HUD untouched) */
+html[data-appearance="light"] .sa {
+  background: #f4f7fb;
+  color: #0e1726;
+}
+html[data-appearance="light"] .sa-card {
+  background: #ffffff;
+  color: #0e1726;
+  border-color: rgba(14, 23, 38, 0.14);
+}
+html[data-appearance="light"] .sa-in,
+html[data-appearance="light"] .sa-select,
+html[data-appearance="light"] .sa-area {
+  background: #eef3f9;
+  color: #0e1726;
+  border-color: rgba(14, 23, 38, 0.2);
+}
+html[data-appearance="light"] .sa-chip {
+  background: #e6eef7;
+  color: #0e1726;
+}
+html[data-appearance="light"] .sa-chip.on {
+  background: #0284c7;
+  color: #ffffff;
+}
+
 /* Sync progress pulse — fires on each items_synced bump so the
    "12,450 / 99,840" label visibly breathes between polls. */
 @keyframes openjarvis-sync-bump {

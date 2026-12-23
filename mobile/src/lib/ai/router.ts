@@ -7,43 +7,126 @@
  * key never stops the request.
  */
 import { SecureKeys } from '../secure-keys';
+import { estimateTokens, recordModelCall } from './telemetry';
 
-export type Provider = 'gemini' | 'groq' | 'deepseek' | 'openrouter' | 'nvidia';
+export type Provider =
+  | 'gemini'
+  | 'groq'
+  | 'deepseek'
+  | 'openrouter'
+  | 'nvidia'
+  | 'openai'
+  | 'anthropic'
+  | 'huggingface';
+
+export type RoutingMode = 'auto' | 'fast' | 'powerful';
+export type TaskComplexity = 'simple' | 'complex';
 
 export type PoolKey = { id: string; provider: Provider; key: string; label: string };
 
-export type ProviderInfo = { name: string; base: string; model: string; visionModel: string };
+export type ProviderInfo = {
+  name: string;
+  base: string;
+  model: string;
+  fastModel: string;
+  powerfulModel: string;
+  visionModel: string;
+  hasFreeTier: boolean;
+  /** Estimated USD per 1M input/output tokens for cost tracking (0 = free tier). */
+  inputCostPer1M: number;
+  outputCostPer1M: number;
+  protocol?: 'openai' | 'anthropic';
+};
 
 export const PROVIDERS: Record<Provider, ProviderInfo> = {
   gemini: {
     name: 'Gemini',
     base: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-3.5-flash-lite',
+    fastModel: 'gemini-3.5-flash-lite',
+    powerfulModel: 'gemini-3.5-flash',
     visionModel: 'gemini-3.5-flash',
+    hasFreeTier: true,
+    inputCostPer1M: 0,
+    outputCostPer1M: 0,
   },
   groq: {
     name: 'Groq',
     base: 'https://api.groq.com/openai/v1',
     model: 'llama-3.3-70b-versatile',
+    fastModel: 'llama-3.1-8b-instant',
+    powerfulModel: 'llama-3.3-70b-versatile',
     visionModel: 'llama-3.2-90b-vision-preview',
+    hasFreeTier: true,
+    inputCostPer1M: 0,
+    outputCostPer1M: 0,
   },
   deepseek: {
     name: 'DeepSeek',
     base: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
+    fastModel: 'deepseek-chat',
+    powerfulModel: 'deepseek-reasoner',
     visionModel: 'deepseek-chat',
+    hasFreeTier: false,
+    inputCostPer1M: 0.27,
+    outputCostPer1M: 1.1,
   },
   openrouter: {
     name: 'OpenRouter',
     base: 'https://openrouter.ai/api/v1',
     model: 'z-ai/glm-5.3:free',
+    fastModel: 'z-ai/glm-5.3:free',
+    powerfulModel: 'google/gemma-4-26b-a4b-it:free',
     visionModel: 'google/gemma-4-26b-a4b-it:free',
+    hasFreeTier: true,
+    inputCostPer1M: 0,
+    outputCostPer1M: 0,
   },
   nvidia: {
     name: 'NVIDIA NIM',
     base: 'https://integrate.api.nvidia.com/v1',
     model: 'meta/llama-3.1-70b-instruct',
+    fastModel: 'meta/llama-3.1-8b-instruct',
+    powerfulModel: 'meta/llama-3.1-70b-instruct',
     visionModel: 'meta/llama-3.2-90b-vision-instruct',
+    hasFreeTier: true,
+    inputCostPer1M: 0,
+    outputCostPer1M: 0,
+  },
+  openai: {
+    name: 'OpenAI (ChatGPT)',
+    base: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    fastModel: 'gpt-4o-mini',
+    powerfulModel: 'gpt-4o',
+    visionModel: 'gpt-4o-mini',
+    hasFreeTier: false,
+    inputCostPer1M: 0.15,
+    outputCostPer1M: 0.6,
+  },
+  anthropic: {
+    name: 'Anthropic (Claude)',
+    base: 'https://api.anthropic.com/v1',
+    model: 'claude-3-5-haiku-latest',
+    fastModel: 'claude-3-5-haiku-latest',
+    powerfulModel: 'claude-3-5-sonnet-latest',
+    visionModel: 'claude-3-5-sonnet-latest',
+    hasFreeTier: false,
+    inputCostPer1M: 0.8,
+    outputCostPer1M: 4.0,
+    protocol: 'anthropic',
+  },
+  huggingface: {
+    name: 'Hugging Face',
+    base: 'https://router.huggingface.co/v1',
+    model: 'meta-llama/Llama-3.3-70B-Instruct',
+    fastModel: 'meta-llama/Llama-3.2-3B-Instruct',
+    powerfulModel: 'meta-llama/Llama-3.3-70B-Instruct',
+    visionModel: 'meta-llama/Llama-3.2-11B-Vision-Instruct',
+    hasFreeTier: true,
+    inputCostPer1M: 0,
+    outputCostPer1M: 0,
   },
 };
 
@@ -55,7 +138,40 @@ const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 export const keyId = (provider: Provider, key: string): string => `${provider}:${key.slice(-6)}`;
 
 const isProvider = (p: unknown): p is Provider =>
-  p === 'gemini' || p === 'groq' || p === 'deepseek' || p === 'openrouter' || p === 'nvidia';
+  typeof p === 'string' && Object.prototype.hasOwnProperty.call(PROVIDERS, p);
+
+/** Pure complexity classifier selecting Fast vs Powerful models automatically. */
+export function classifyTaskComplexity(prompt: string): TaskComplexity {
+  const clean = prompt.trim();
+  if (clean.length > 260) return 'complex';
+  if (
+    /\b(code|debug|refactor|architecture|database|sql|algorithm|security|audit|owasp|vulnerability|analyze|compare|research|proof|equation|plan|strategy|multi-step|step-by-step|build\s+app|github|pull\s+request|diff|patch|error\s+log|stack\s+trace|benchmark|contract|legal|medical)\b/i.test(
+      clean,
+    )
+  ) {
+    return 'complex';
+  }
+  return 'simple';
+}
+
+export function selectModelForProvider(
+  entry: PoolKey,
+  opts: { image?: string | null; model?: string; routingMode?: RoutingMode; prompt?: string } = {},
+): { model: string; complexity: TaskComplexity } {
+  const info = PROVIDERS[entry.provider];
+  const complexity =
+    opts.routingMode === 'powerful'
+      ? 'complex'
+      : opts.routingMode === 'fast'
+        ? 'simple'
+        : classifyTaskComplexity(opts.prompt ?? '');
+  if (opts.model) return { model: opts.model, complexity };
+  if (opts.image) return { model: info.visionModel, complexity: 'complex' };
+  return {
+    model: complexity === 'complex' ? info.powerfulModel : info.fastModel,
+    complexity,
+  };
+}
 
 /** Trim, drop empties and duplicates; ids are stable per provider+key. */
 export function normalizePool(input: Array<{ provider: string; key: string; label?: string }>): PoolKey[] {
@@ -115,36 +231,134 @@ export function resetRotation(): void {
   cursor = 0;
 }
 
-async function callProvider(entry: PoolKey, prompt: string, opts: { system?: string; image?: string | null; model?: string }): Promise<string> {
+type CallOpts = {
+  system?: string;
+  image?: string | null;
+  model?: string;
+  routingMode?: RoutingMode;
+  tag?: 'verify' | 'compare';
+};
+
+async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Promise<{ text: string; model: string; latencyMs: number; inputTokens: number; outputTokens: number; estCostUsd: number }> {
   const info = PROVIDERS[entry.provider];
-  const content = opts.image
-    ? [
-        { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: opts.image } },
-      ]
-    : prompt;
-  const messages = [
-    ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
-    { role: 'user', content },
-  ];
-  const res = await fetch(`${info.base}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
-    body: JSON.stringify({
-      model: opts.model ?? (opts.image ? info.visionModel : info.model),
-      messages,
-      temperature: 0.6,
-      max_tokens: 1400,
-    }),
+  const { model, complexity } = selectModelForProvider(entry, {
+    image: opts.image,
+    model: opts.model,
+    routingMode: opts.routingMode,
+    prompt,
   });
-  const data = (await res.json().catch(() => ({}))) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    error?: { message?: string };
-  };
-  if (!res.ok || data.error) throw new Error(data.error?.message || String(res.status));
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('The AI sent an empty answer.');
-  return text;
+  const started = Date.now();
+  const inTokFallback = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
+  try {
+    let text = '';
+    let inputTokens = inTokFallback;
+    let outputTokens = 0;
+
+    if (info.protocol === 'anthropic') {
+      const content = opts.image
+        ? [
+            { type: 'text', text: prompt },
+            ...(opts.image.startsWith('data:')
+              ? [
+                  {
+                    type: 'image',
+                    source: {
+                      type: 'base64',
+                      media_type: opts.image.slice(5, opts.image.indexOf(';')) || 'image/jpeg',
+                      data: opts.image.slice(opts.image.indexOf(',') + 1),
+                    },
+                  },
+                ]
+              : []),
+          ]
+        : prompt;
+      const res = await fetch(`${info.base}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': entry.key,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          ...(opts.system ? { system: opts.system } : {}),
+          max_tokens: 1400,
+          temperature: 0.6,
+          messages: [{ role: 'user', content }],
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        content?: Array<{ text?: string }>;
+        usage?: { input_tokens?: number; output_tokens?: number };
+        error?: { message?: string };
+      };
+      if (!res.ok || data.error) throw new Error(data.error?.message || String(res.status));
+      text = data.content?.map((c) => c.text ?? '').join('').trim() ?? '';
+      if (data.usage?.input_tokens) inputTokens = data.usage.input_tokens;
+      if (data.usage?.output_tokens) outputTokens = data.usage.output_tokens;
+    } else {
+      const content = opts.image
+        ? [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: opts.image } },
+          ]
+        : prompt;
+      const messages = [
+        ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+        { role: 'user', content },
+      ];
+      const res = await fetch(`${info.base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: 0.6,
+          max_tokens: 1400,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+        error?: { message?: string };
+      };
+      if (!res.ok || data.error) throw new Error(data.error?.message || String(res.status));
+      text = data.choices?.[0]?.message?.content?.trim() ?? '';
+      if (data.usage?.prompt_tokens) inputTokens = data.usage.prompt_tokens;
+      if (data.usage?.completion_tokens) outputTokens = data.usage.completion_tokens;
+    }
+
+    if (!text) throw new Error('The AI sent an empty answer.');
+    if (!outputTokens) outputTokens = estimateTokens(text);
+    const latencyMs = Math.max(0, Date.now() - started);
+    const estCostUsd = Number(
+      ((inputTokens / 1_000_000) * info.inputCostPer1M + (outputTokens / 1_000_000) * info.outputCostPer1M).toFixed(6),
+    );
+    recordModelCall({
+      provider: entry.provider,
+      model,
+      complexity: opts.tag ?? (opts.image ? 'vision' : complexity),
+      latencyMs,
+      inputTokens,
+      outputTokens,
+      estCostUsd,
+      ok: true,
+    });
+    return { text, model, latencyMs, inputTokens, outputTokens, estCostUsd };
+  } catch (e) {
+    recordModelCall({
+      provider: entry.provider,
+      model,
+      complexity: opts.tag ?? (opts.image ? 'vision' : complexity),
+      latencyMs: Math.max(0, Date.now() - started),
+      inputTokens: inTokFallback,
+      outputTokens: 0,
+      estCostUsd: 0,
+      ok: false,
+      error: msg(e).slice(0, 120),
+    });
+    throw e;
+  }
 }
 
 const CLOUD_FIRST_PRIORITY: Record<Provider, number> = {
@@ -153,9 +367,12 @@ const CLOUD_FIRST_PRIORITY: Record<Provider, number> = {
   nvidia: 2,
   groq: 3,
   deepseek: 4,
+  openai: 5,
+  anthropic: 6,
+  huggingface: 7,
 };
 
-/** Ordered candidate list preferring Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek. */
+/** Ordered candidate list preferring Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek -> OpenAI -> Anthropic -> HF. */
 export function cloudFirstOrder(pool: PoolKey[], failed: Set<string> = new Set()): PoolKey[] {
   return pool
     .filter((k) => !failed.has(k.id))
@@ -164,22 +381,22 @@ export function cloudFirstOrder(pool: PoolKey[], failed: Set<string> = new Set()
 
 /**
  * Cloud-First router: always tries Gemini -> OpenRouter first for best answer
- * quality, failing over automatically to NVIDIA NIM / Groq / DeepSeek if needed.
+ * quality, failing over automatically across all configured providers.
  */
 export async function askRoutedCloudFirst(
   prompt: string,
-  opts: { system?: string; image?: string | null; model?: string } = {},
+  opts: CallOpts = {},
 ): Promise<{ text: string; via: string }> {
   const pool = await loadPool();
   if (!pool.length) {
-    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq keys add karo.');
+    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq / OpenAI / Claude / HF keys add karo.');
   }
   const failed = new Set<string>();
   const errors: string[] = [];
   for (const entry of cloudFirstOrder(pool, failed)) {
     try {
-      const text = await callProvider(entry, prompt, opts);
-      return { text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
+      const r = await callProvider(entry, prompt, opts);
+      return { text: r.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
     } catch (e) {
       failed.add(entry.id);
       errors.push(`${PROVIDERS[entry.provider].name}: ${msg(e)}`);
@@ -194,25 +411,144 @@ export async function askRoutedCloudFirst(
  */
 export async function askRouted(
   prompt: string,
-  opts: { system?: string; image?: string | null; model?: string } = {},
+  opts: CallOpts = {},
 ): Promise<{ text: string; via: string }> {
   const pool = await loadPool();
   if (!pool.length) {
-    throw new Error('Key pool khali hai. Settings me Gemini / Groq / DeepSeek / OpenRouter keys add karo.');
+    throw new Error('Key pool khali hai. Settings me Gemini / Groq / DeepSeek / OpenRouter / OpenAI / Claude / HF keys add karo.');
   }
   const failed = new Set<string>();
   const errors: string[] = [];
   for (const entry of rotation(pool, failed)) {
     try {
-      const text = await callProvider(entry, prompt, opts);
-      // Start the next call after whichever key actually answered (not just +1:
-      // failover may have skipped ahead several keys).
+      const r = await callProvider(entry, prompt, opts);
       cursor = pool.findIndex((k) => k.id === entry.id) + 1;
-      return { text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
+      return { text: r.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
     } catch (e) {
       failed.add(entry.id);
       errors.push(`${PROVIDERS[entry.provider].name}: ${msg(e)}`);
     }
   }
   throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
+}
+
+export type ModelCompareResult = {
+  provider: Provider;
+  name: string;
+  model: string;
+  ok: boolean;
+  text: string;
+  error?: string;
+  latencyMs: number;
+  tokens: number;
+  estCostUsd: number;
+  score: number;
+};
+
+/** Lightweight transparent heuristic evaluator for side-by-side multi-model answers. */
+export function evaluateModelAnswer(text: string, latencyMs: number): number {
+  const clean = text.trim();
+  if (!clean) return 0;
+  let score = 45;
+  if (clean.length >= 60 && clean.length <= 1600) score += 20;
+  else if (clean.length > 15) score += 10;
+  if (/[\n•\-*1-9]\./.test(clean)) score += 10; // structured formatting
+  if (/https?:\/\/|source|according|because|step/i.test(clean)) score += 10; // reasoning / citations
+  if (latencyMs > 0 && latencyMs <= 2500) score += 15;
+  else if (latencyMs <= 6000) score += 8;
+  return Math.min(100, score);
+}
+
+/**
+ * Compare answers from up to `maxProviders` distinct configured AI providers
+ * in parallel for side-by-side evaluation (latency, tokens, cost, score).
+ */
+export async function compareModels(
+  prompt: string,
+  opts: { system?: string; routingMode?: RoutingMode; maxProviders?: number } = {},
+): Promise<ModelCompareResult[]> {
+  const pool = await loadPool();
+  if (!pool.length) throw new Error('Compare ke liye kam se kam 1 API key add karo.');
+  const unique: PoolKey[] = [];
+  const seen = new Set<Provider>();
+  for (const entry of cloudFirstOrder(pool)) {
+    if (seen.has(entry.provider)) continue;
+    seen.add(entry.provider);
+    unique.push(entry);
+    if (unique.length >= (opts.maxProviders ?? 3)) break;
+  }
+
+  const settled = await Promise.allSettled(
+    unique.map(async (entry): Promise<ModelCompareResult> => {
+      const t0 = Date.now();
+      try {
+        const res = await callProvider(entry, prompt, {
+          system: opts.system,
+          routingMode: opts.routingMode,
+          tag: 'compare',
+        });
+        return {
+          provider: entry.provider,
+          name: PROVIDERS[entry.provider].name,
+          model: res.model,
+          ok: true,
+          text: res.text,
+          latencyMs: res.latencyMs,
+          tokens: res.inputTokens + res.outputTokens,
+          estCostUsd: res.estCostUsd,
+          score: evaluateModelAnswer(res.text, res.latencyMs),
+        };
+      } catch (e) {
+        return {
+          provider: entry.provider,
+          name: PROVIDERS[entry.provider].name,
+          model: selectModelForProvider(entry, { routingMode: opts.routingMode, prompt }).model,
+          ok: false,
+          text: '',
+          error: msg(e),
+          latencyMs: Math.max(0, Date.now() - t0),
+          tokens: 0,
+          estCostUsd: 0,
+          score: 0,
+        };
+      }
+    }),
+  );
+
+  return settled
+    .map((s) => (s.status === 'fulfilled' ? s.value : null))
+    .filter((v): v is ModelCompareResult => !!v)
+    .sort((a, b) => b.score - a.score);
+}
+
+/** Detect answers making concrete numeric, legal, medical, pricing, or version claims worth verifying. */
+export function needsVerification(answer: string): boolean {
+  const clean = answer.trim();
+  if (clean.length < 30) return false;
+  return /\b(\d{4}|₹|\$\d|\d+%|\d+\s*(?:mg|ml|crore|lakh|billion|million)|v\d+\.\d+|law|section\s+\d+|dosage|deadline|tax\s+rate|interest\s+rate|guaranteed)\b/i.test(
+    clean,
+  );
+}
+
+/** Optional secondary verification pass flagging risky/unverified factual claims concisely. */
+export async function verifyAnswerClaims(
+  question: string,
+  answer: string,
+): Promise<{ verified: boolean; note: string }> {
+  if (!needsVerification(answer)) return { verified: true, note: '' };
+  try {
+    const pool = await loadPool();
+    if (!pool.length) return { verified: true, note: '' };
+    const critique = await askRoutedCloudFirst(
+      `Question: ${question.slice(0, 400)}\nAnswer: ${answer.slice(0, 1200)}\n\n` +
+        'Check ONLY for clearly wrong facts, outdated numbers, or fabricated claims. ' +
+        'If the answer looks accurate/reasonable, reply exactly "OK". Otherwise reply in 1 short Hinglish warning sentence starting with "Check:".',
+      { routingMode: 'fast', system: 'Strict concise fact checker.', tag: 'verify' },
+    );
+    const t = critique.text.trim();
+    if (/^ok\b/i.test(t)) return { verified: true, note: '' };
+    return { verified: false, note: t.slice(0, 220) };
+  } catch {
+    return { verified: true, note: '' };
+  }
 }

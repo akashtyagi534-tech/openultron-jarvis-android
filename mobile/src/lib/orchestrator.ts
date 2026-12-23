@@ -10,7 +10,8 @@
  * Keys never leave the phone except to the provider the user chose.
  */
 import { answer, pcKeys, routes, type Route } from './brain';
-import { askRoutedCloudFirst, loadPool } from './ai/router';
+import { askRoutedCloudFirst, loadPool, verifyAnswerClaims } from './ai/router';
+import { getSpecialistSubRole, type SpecialistRoleId } from './agents/specialistRoles';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi, type StructuredToolAction } from './identity';
 import { loadJarvisSettings } from './jarvis-settings';
 import { loadExtendedPrefs } from './jarvis-prefs';
@@ -153,9 +154,10 @@ export async function askLocalLlm(
  */
 export async function askWithMemoryWithAction(
   prompt: string,
-  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId } = {},
-): Promise<{ text: string; action: StructuredToolAction | null; sources: string[] }> {
+  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId; specialistRole?: SpecialistRoleId } = {},
+): Promise<{ text: string; action: StructuredToolAction | null; sources: string[]; verificationNote?: string }> {
   const activeId = normalizeAgentId(opts.agentId ?? getActiveAgentId());
+  const specialist = opts.specialistRole ? getSpecialistSubRole(opts.specialistRole) : null;
   const [sharedCtx, permCtx, agentCtx, shortCtx, rag] = await Promise.all([
     memoryContext(prompt, 500).catch(() => ''),
     permanentMemoryContext(prompt, 750).catch(() => ''),
@@ -165,9 +167,12 @@ export async function askWithMemoryWithAction(
   ]);
   const agentPersona = buildAgentSystemPrompt(activeId, loadJarvisSettings().assistantName);
   const system = withIdentity(
-    [agentPersona, opts.system, permCtx, shortCtx, rag.context, agentCtx, sharedCtx].filter(Boolean).join('\n\n'),
+    [agentPersona, specialist?.systemPrompt, opts.system, permCtx, shortCtx, rag.context, agentCtx, sharedCtx]
+      .filter(Boolean)
+      .join('\n\n'),
   );
   const ext = loadExtendedPrefs();
+  const routingMode = specialist?.preferredRouting ?? ext.aiRoutingMode;
   let raw: string;
   if (ext.brainMode === 'privacy') {
     raw = await askLocalLlm(prompt, { system, signal: opts.signal });
@@ -175,7 +180,7 @@ export async function askWithMemoryWithAction(
     const pool = await loadPool().catch(() => []);
     if (pool.length) {
       try {
-        raw = (await askRoutedCloudFirst(prompt, { system, image: opts.image ?? null })).text;
+        raw = (await askRoutedCloudFirst(prompt, { system, image: opts.image ?? null, routingMode })).text;
       } catch (poolError) {
         try {
           raw = await askCloud(prompt, { ...opts, system });
@@ -188,14 +193,22 @@ export async function askWithMemoryWithAction(
     }
   }
   const action = extractStructuredAction(raw);
-  const text = stripVendorSelfIntro(raw, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
+  let text = stripVendorSelfIntro(raw, loadJarvisSettings().assistantName, userAskedBackendApi(prompt));
+  let verificationNote = '';
+  if (ext.verifyClaims && text && !action && ext.brainMode !== 'privacy') {
+    const check = await verifyAnswerClaims(prompt, text);
+    if (!check.verified && check.note) {
+      verificationNote = check.note;
+      text = `${text}\n\n[${check.note}]`;
+    }
+  }
   pushContextTurn('user', prompt);
   if (text) {
     pushContextTurn('assistant', text, activeId);
     void rememberTurn(prompt, text);
     void recordAgentTurn(activeId, prompt, text);
   }
-  return { text, action, sources: rag.sources };
+  return { text, action, sources: rag.sources, ...(verificationNote ? { verificationNote } : {}) };
 }
 
 /**
