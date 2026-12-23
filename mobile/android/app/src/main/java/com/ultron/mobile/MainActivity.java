@@ -17,6 +17,7 @@ import com.ultron.mobile.automation.CallsSmsPlugin;
 import com.ultron.mobile.automation.DeviceControlPlugin;
 import com.ultron.mobile.automation.RoutinePlugin;
 import com.ultron.mobile.automation.SafFilesPlugin;
+import com.ultron.mobile.automation.SecurityLockPlugin;
 import com.ultron.mobile.automation.UltronAutomationPlugin;
 import com.ultron.mobile.automation.UltronPortalPlugin;
 import com.ultron.mobile.automation.UltronScreenPlugin;
@@ -39,6 +40,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CallsSmsPlugin.class);
         registerPlugin(SafFilesPlugin.class);
         registerPlugin(CalendarPlugin.class);
+        registerPlugin(SecurityLockPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 

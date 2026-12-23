@@ -9,7 +9,10 @@ import { UltronPage } from './pages/UltronPage';
 import { initApiBase } from './lib/api';
 import { hydratePhoneSecrets, onPhone } from './lib/phone';
 import { initAnalytics } from './lib/analytics';
+import { installCrashLogger } from './lib/security/center';
 import './index.css';
+
+installCrashLogger();
 
 function applyTheme() {
   try {

@@ -1,5 +1,13 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Phase 6 (Vision/Docs, Learning/Creative Studio, Security & Crash Center)
+- **Backup Baseline:** Git tag `backup/pre-ultra-phase6` & branch `backup/v1.2.35-pre-ultra-p6` (commit `5ab41cd`).
+- **Biometric Lock (`SecurityLockPlugin.java`, `security-lock.ts`):** Added `USE_BIOMETRIC` permission; uses platform `BiometricPrompt` (API 28+) with `KeyguardManager` fallback (API 26–27) — zero new Gradle dependencies.
+- **Vision & Document Scanner (`mobile/src/lib/vision/docScanner.ts`):** Image brightness & Laplacian sharpness/blur checker + pure-JS multi-page JPEG **Images → PDF 1.4** writer.
+- **Translator, Quiz, Learning & Creative Studio (`mobile/src/lib/learning/studio.ts`):** Dual-language AI translator, MCQ quiz generator + score average tracker, learning plan milestones, creative brief builder (thumbnail/logo/poster/video/music), and optional Keystore Media Gen API key slots.
+- **Security, Audit & Crash Center (`mobile/src/lib/security/center.ts`):** Salted SHA-256 PIN App Lock in Keystore, global uncaught crash/rejection logger (secret-redacted, wired in `main.tsx`), unified permission & action audit log, PBKDF2 + AES-256-GCM encrypted backup export, and 2-step selective wipe.
+- **UI (`SecurityVisionTab.tsx`):** Added **Vision & Security** tab (`Vision & Studio` | `Security & Audit` | `Crash Logs`).
+
 ## JARVIS ULTRA — Phase 5 (Controlled Self-Upgrade Engine)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase5` & branch `backup/v1.2.34-pre-ultra-p5` (commit `092c1e8`).
 - **Permissions Note:** Zero new Android permissions added in Phase 5.
