@@ -428,4 +428,17 @@ describe('upgraded phone intents', () => {
       body: 'main 10 minute me aaunga',
     });
   });
+
+  it('routes all 13 Instagram Agent Skills voice & slash triggers', () => {
+    expect(parseCommand('reel script likho Jarvis AI')).toEqual({ kind: 'igSkill', skill: 'ig-reel', input: 'Jarvis AI' });
+    expect(parseCommand('viral hook banao coding reels')).toEqual({ kind: 'igSkill', skill: 'ig-reel', input: 'coding reels' });
+    expect(parseCommand('weekly instagram plan banao')).toEqual({ kind: 'igSkill', skill: 'ig-plan', input: '' });
+    expect(parseCommand('profile audit karo')).toEqual({ kind: 'igSkill', skill: 'ig-profile', input: '' });
+    expect(parseCommand('comment ka reply do')).toEqual({ kind: 'igSkill', skill: 'ig-reply', input: '' });
+    expect(parseCommand('/ig-human stop scrolling leverage AI')).toEqual({
+      kind: 'igSkill',
+      skill: 'ig-human',
+      input: 'stop scrolling leverage AI',
+    });
+  });
 });

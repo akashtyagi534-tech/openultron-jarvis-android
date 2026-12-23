@@ -9,6 +9,7 @@ import type { TargetApp } from '../../plugins/automation';
 import { matchThemeSpeech, type ThemeId } from '../themes';
 import { parseMathRequest } from '../offline/math';
 import { parseRoutinePhrase, type RoutineStepSpec } from '../routines/scheduler';
+import type { IgSkillId } from '../social/igSkills';
 import {
   isGenericAgentCycleSpeech,
   loadAgents,
@@ -103,6 +104,7 @@ export type Intent =
   | { kind: 'timer'; seconds: number; label?: string }
   | { kind: 'powerDialog' }
   | { kind: 'openSystemSettings'; what: 'hotspot' | 'dnd' | 'storage' | 'battery' | 'apps' | 'accessibility' | 'location' | 'developer' }
+  | { kind: 'igSkill'; skill: IgSkillId; input: string }
   | { kind: 'file'; action: 'list' | 'open' | 'details' | 'compress' | 'delete' | 'undo'; name?: string }
   | { kind: 'chat'; text: string };
 
@@ -265,6 +267,33 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       clean.replace(/\b(daily|content|pipeline|chalao|run|start|chalu|karo|kar|do|par|pe)\b/gi, ' '),
     );
     return { kind: 'contentPipeline', ...(topic ? { topic } : {}) };
+  }
+
+  // 0a0a5b. 13 Instagram Agent Skills voice triggers (slash commands + Hindi/Hinglish/English).
+  const slashIg = clean.match(/^\/(ig-(?:reel|viral|caption|carousel|story|comment|reply|dm|repurpose|audit|profile|plan|human))\b\s*(.*)$/i);
+  if (slashIg) {
+    return { kind: 'igSkill', skill: slashIg[1].toLowerCase() as IgSkillId, input: cleanText(slashIg[2] ?? '') };
+  }
+  const igTriggers: Array<[RegExp, IgSkillId]> = [
+    [/(?:weekly\s+(?:instagram|insta|ig)\s+plan(?:\s+banao|\s+bana\s*do)?|instagram\s+plan(?:\s+banao|\s+bana\s*do)|content\s+calendar(?:\s+banao|\s+bana\s*do))/i, 'ig-plan'],
+    [/(?:profile\s+audit\s+karo|instagram\s+profile\s+(?:score|fix|audit)|bio\s+fix\s+karo)/i, 'ig-profile'],
+    [/(?:content\s+audit\s+karo|reel\s+insights?\s+audit|analytics\s+audit\s+karo)/i, 'ig-audit'],
+    [/(?:comment\s+ka\s+reply(?:\s+do)?|comments?\s+reply(?:\s+do)?|reply\s+draft\s+karo)/i, 'ig-reply'],
+    [/(?:comment\s+likho|comment\s+banao)\b/i, 'ig-comment'],
+    [/(?:dm\s+(?:likho|draft\s+karo|banao)|insta(?:gram)?\s+dm\s+draft)/i, 'ig-dm'],
+    [/(?:reel\s+script\s+likho|viral\s+hook\s+banao|hook\s+banao|reel\s+hook\s+likho)/i, 'ig-reel'],
+    [/(?:viral\s+reel\s+analysis|viral\s+videos?\s+dhoondho|swipe\s+file\s+banao)/i, 'ig-viral'],
+    [/(?:carousel\s+banao|swipe\s+post\s+banao)/i, 'ig-carousel'],
+    [/(?:story\s+(?:ideas?|sequence|banao|likho))/i, 'ig-story'],
+    [/(?:(?:instagram|insta|ig|reel)\s+caption\s+likho|caption\s+likho)/i, 'ig-caption'],
+    [/(?:repurpose\s+karo|content\s+repurpose)/i, 'ig-repurpose'],
+    [/(?:humanize\s+karo|de[\s-]?slop\s+karo)/i, 'ig-human'],
+  ];
+  for (const [re, skill] of igTriggers) {
+    if (re.test(low)) {
+      const stripped = cleanText(clean.replace(re, ' ').replace(/^(?:on|par|pe|for|about|ke\s+liye)\s+/i, ''));
+      return { kind: 'igSkill', skill, input: stripped };
+    }
   }
 
   // 0a0a6. Explicit "Permanent Save" & Recall Memory.

@@ -1,5 +1,16 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Instagram Growth Pack (13 Skills + 26 Hooks) & End-to-End Video Pipeline
+- **Backup Baseline:** Git tag `backup/pre-ig-skills-pipeline` & branch `backup/v1.2.37-pre-ig-pipeline` (commit `9ed3cf8`).
+- **Permissions Note:** Zero new Android permissions added.
+- **13 MIT Instagram Agent Skills (`igHooks.ts`, `igSkills.ts`):** Adapted from `Jakeschincariol/instagram-agent-skill` (MIT License) — `/ig-reel` (with all **26 Hook Formulas** + scorer/classifier), `/ig-viral`, `/ig-caption` (125-char Feed cut linter), `/ig-carousel`, `/ig-story`, `/ig-comment`, `/ig-reply`, `/ig-dm`, `/ig-repurpose`, `/ig-audit`, `/ig-profile` (12-item 100pt rubric), `/ig-plan`, `/ig-human` (invisible-char/AI-slop detector & humanizer). Wired to AI router, `instagram_growth_pack` skill toggle, and Hindi/Hinglish/English voice triggers.
+- **Real Video-Making Pipeline (`videoGenerator.ts`, `contentPipeline.ts`):**
+  - Step A: Splits Reel scripts into 3–4 short 9:16 video scenes (~8s each, 24–32s total) + humanized caption + hashtags + audio cue.
+  - Step B: Saves script + scene prompts into `J.A.R.V.I.S` Gemini Notebook, SQLite Brain & Google Drive `/Jarvis-Brain/Content/`.
+  - Step C: **Path 1 (API)** connects Keystore `MEDIA_GEN_VIDEO_KEY` (Google Veo / Kling / Runway / Custom REST); **Path 2 (No-API fallback)** copies scene prompts & opens Gemini app to generate/download MP4.
+  - Step D: Queues ready MP4 + caption/hashtags for Instagram Graph API v21.0 with **Sentinel confirmation ON** before final posting/DMs.
+- **UI (`InstagramGrowthStudioCard.tsx`):** Mounted inside **Life & Rules → Social Ops**.
+
 ## JARVIS ULTRA — Phase 7 (Advanced Ecosystem & Completion)
 - **Backup Baseline:** Git tag `backup/pre-ultra-phase7` & branch `backup/v1.2.36-pre-ultra-p7` (commit `1a3aff9`).
 - **Permissions Note:** Zero new Android permissions added in Phase 7.

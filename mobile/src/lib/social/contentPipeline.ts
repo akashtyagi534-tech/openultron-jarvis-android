@@ -12,6 +12,8 @@ import { loadExtendedPrefs } from '../jarvis-prefs';
 import { getDriveAccessToken, uploadContentAssetToDrive } from '../sync/driveSync';
 import { listAgentTasks } from '../agents/workspaceStore';
 import { hasInstagramGraphConfig, publishInstagramReelViaGraph } from './instagramGraph';
+import { humanizeCaption, splitReelIntoScenes, type ReelScenePrompt } from './igSkills';
+import { generateVideoViaApi, getVideoGenConfig, runPhoneVideoFallback } from './videoGenerator';
 
 export type ContentTopicSource = 'jarvis_build' | 'game_build' | 'ai_story' | 'custom';
 
@@ -42,6 +44,10 @@ export type ContentDraftPackage = {
   caption: string;
   hashtags: string;
   videoPrompt: string;
+  scenes?: ReelScenePrompt[];
+  audioCue?: string;
+  hookFormula?: string;
+  videoGenMode?: 'api' | 'phone_fallback' | 'manual';
   videoPath: string;
   publicVideoUrl: string;
   notebookTitle: string;
@@ -243,15 +249,53 @@ export async function runDailyContentPipeline(opts: {
     /* keep strong default package */
   }
 
+  // Step A: Humanize caption & split script into 3-4 short 9:16 video scenes (~8s each, 24-32s total).
+  caption = humanizeCaption(caption);
+  const split = splitReelIntoScenes(videoPrompt || caption, topic);
   const fullCaption = `${caption}\n\n${hashtags}`.trim();
   const createdAt = new Date().toISOString();
   const draftId = `reel-${Date.now()}`;
+  const sceneBlock = split.scenes
+    .map((s) => `Scene ${s.index} (${s.timeRange}): ${s.visualPrompt}\nOn-screen: "${s.onScreenText}"`)
+    .join('\n\n');
+  const enrichedVideoPrompt = `${videoPrompt}\n\n[HOOK FORMULA: ${split.hookFormulaName}]\n[AUDIO CUE: ${split.audioCue}]\n[SCENES ${split.totalDurationSec}s]\n${sceneBlock}`;
 
-  // Save package to SQLite Brain.
+  // Step C: Real Video Creation (Path 1 API if Keystore video key set, else Path 2 Gemini app fallback).
+  let videoGenMode: 'api' | 'phone_fallback' | 'manual' = 'manual';
+  let resolvedPublicVideoUrl = cfg.publicVideoUrl;
+  let videoGenNote = '';
+  if (!opts.skipAppLaunch) {
+    const vcfg = await getVideoGenConfig().catch(() => ({ provider: 'veo' as const, endpoint: '', hasKey: false }));
+    if (vcfg.hasKey) {
+      opts.onStatus?.(`Path 1: ${vcfg.provider.toUpperCase()} API se ${split.scenes.length} clips render kar raha hoon…`);
+      try {
+        const vr = await generateVideoViaApi(split.scenes, { topic, audioCue: split.audioCue, onStatus: opts.onStatus });
+        videoGenMode = 'api';
+        videoGenNote = vr.note;
+        const firstUrl = vr.clips.find((c) => c.videoUrl)?.videoUrl;
+        if (firstUrl && /^https:\/\/.+/i.test(firstUrl)) resolvedPublicVideoUrl = firstUrl;
+      } catch (e) {
+        videoGenNote = `API video render fail (${e instanceof Error ? e.message : String(e)}) — phone fallback ready.`;
+      }
+    } else {
+      const fb = await runPhoneVideoFallback(split.scenes, {
+        topic,
+        audioCue: split.audioCue,
+        notebookTitle: cfg.notebookTitle,
+        onStatus: opts.onStatus,
+      }).catch(() => null);
+      if (fb) {
+        videoGenMode = 'phone_fallback';
+        videoGenNote = fb.note;
+      }
+    }
+  }
+
+  // Step B: Save package + scene prompts to SQLite Brain & Google Drive `/Jarvis-Brain/Content/`.
   await remember({
     kind: 'idea',
     title: `Content Draft: ${title}`,
-    body: `TOPIC: ${topic}\nNOTEBOOK: ${cfg.notebookTitle}\nVIDEO PROMPT:\n${videoPrompt}\n\nCAPTION:\n${fullCaption}${cfg.videoPath ? `\n\nVIDEO FILE: ${cfg.videoPath}` : ''}`,
+    body: `TOPIC: ${topic}\nNOTEBOOK: ${cfg.notebookTitle}\nVIDEO PROMPT:\n${enrichedVideoPrompt}\n\nCAPTION:\n${fullCaption}${cfg.videoPath ? `\n\nVIDEO FILE: ${cfg.videoPath}` : ''}`,
     tags: ['content-pipeline', 'instagram', 'reel'],
   }).catch(() => undefined);
 
@@ -267,9 +311,9 @@ export async function runDailyContentPipeline(opts: {
           topic,
           caption,
           hashtags,
-          videoPrompt,
+          videoPrompt: enrichedVideoPrompt,
           videoPath: cfg.videoPath || undefined,
-          publicVideoUrl: cfg.publicVideoUrl || undefined,
+          publicVideoUrl: resolvedPublicVideoUrl || undefined,
           createdAt,
         },
         driveToken,
@@ -286,9 +330,13 @@ export async function runDailyContentPipeline(opts: {
     topic,
     caption,
     hashtags,
-    videoPrompt,
+    videoPrompt: enrichedVideoPrompt,
+    scenes: split.scenes,
+    audioCue: split.audioCue,
+    hookFormula: split.hookFormulaName,
+    videoGenMode,
     videoPath: cfg.videoPath,
-    publicVideoUrl: cfg.publicVideoUrl,
+    publicVideoUrl: resolvedPublicVideoUrl,
     notebookTitle: cfg.notebookTitle,
     notebookFound,
     driveUploaded,
@@ -296,14 +344,14 @@ export async function runDailyContentPipeline(opts: {
     createdAt,
   };
 
-  // Publish via official Instagram Graph API if configured + public HTTPS video URL available.
-  const graphReady = (await hasInstagramGraphConfig()) && /^https:\/\/.+/i.test(cfg.publicVideoUrl);
+  // Step D: Publish via official Instagram Graph API v21.0 — ALWAYS behind Sentinel confirmation unless Boss explicitly toggled opt-in.
+  const graphReady = (await hasInstagramGraphConfig()) && /^https:\/\/.+/i.test(resolvedPublicVideoUrl);
   if (graphReady) {
     if (cfg.autoPublishGraph) {
       opts.onStatus?.('Instagram Graph API se Reel publish kar raha hoon…');
       try {
         const pub = await publishInstagramReelViaGraph({
-          videoUrl: cfg.publicVideoUrl,
+          videoUrl: resolvedPublicVideoUrl,
           caption: fullCaption,
           onStatus: opts.onStatus,
         });
@@ -325,7 +373,7 @@ export async function runDailyContentPipeline(opts: {
     draft.status = 'staged';
     saveDraft(draft);
     return {
-      text: `${owner}, "${title}" Reel ready hai (Graph API configured). Publish kar doon? "Haan post kar do" bolo ya button tap karo.`,
+      text: `${owner}, "${title}" Reel ready hai (${split.scenes.length} scenes · ${split.totalDurationSec}s · Graph API configured).${videoGenNote ? ` ${videoGenNote}` : ''} Publish kar doon? "Haan post kar do" bolo ya button tap karo.`,
       draft,
       pending: 'publishReel',
     };
@@ -344,7 +392,7 @@ export async function runDailyContentPipeline(opts: {
   saveDraft(draft);
   const driveNote = driveUploaded ? ' Drive /Jarvis-Brain/Content/ synced.' : '';
   return {
-    text: `${owner}, "${title}" Reel ready hai (caption clipboard me hai${cfg.videoPath ? ', video linked' : ''}).${driveNote} Final Share/Post se pehle "Haan post kar do" bolo.`,
+    text: `${owner}, "${title}" Reel ready hai (${split.scenes.length} scenes · ${split.totalDurationSec}s, caption clipboard me hai${cfg.videoPath ? ', video linked' : ''}).${driveNote}${videoGenNote ? ` ${videoGenNote}` : ''} Final Share/Post se pehle "Haan post kar do" bolo.`,
     draft,
     pending: 'postInstagram',
   };

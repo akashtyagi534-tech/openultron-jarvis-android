@@ -10,6 +10,7 @@ export type SkillId =
   | 'quick_note'
   | 'morning_briefing'
   | 'daily_reel_post'
+  | 'instagram_growth_pack'
   | 'gemini_fallback'
   | 'self_upgrade'
   | 'hinglish_chat';
@@ -79,8 +80,16 @@ export const DEFAULT_SKILLS: SkillDef[] = [
     id: 'daily_reel_post',
     name: 'Daily Reel / Short Auto-Poster',
     category: 'automation',
-    descriptionHi: '4-step pipeline: Topic research → CinePop/Gemini video → Upload prep → Safety confirmation gate.',
+    descriptionHi: '4-step pipeline: Scene split → Notebook/Drive → Veo/Kling/Runway API ya Gemini app fallback → Sentinel gate.',
     examples: ['roz 8:00 baje Instagram mein Reel bana kar daal dena AI tech pe'],
+    enabled: true,
+  },
+  {
+    id: 'instagram_growth_pack',
+    name: '13 Instagram Agent Skills (26 Hooks)',
+    category: 'ai',
+    descriptionHi: '/ig-reel, /ig-viral, /ig-caption, /ig-carousel, /ig-story, /ig-comment, /ig-reply, /ig-dm, /ig-repurpose, /ig-audit, /ig-profile, /ig-plan, /ig-human (MIT).',
+    examples: ['reel script likho', 'viral hook banao', 'weekly instagram plan banao', 'profile audit karo', 'comment ka reply do'],
     enabled: true,
   },
   {

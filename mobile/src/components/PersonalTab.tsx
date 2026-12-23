@@ -63,6 +63,7 @@ import {
   type SocialPlatform,
 } from '../lib/social/adapters';
 import { SecureKeys } from '../lib/secure-keys';
+import { InstagramGrowthStudioCard } from './InstagramGrowthStudioCard';
 import { ConfirmButton, Section, msg } from './superagent/ui';
 
 type SubTab = 'rules' | 'life' | 'social';
@@ -502,6 +503,7 @@ function SocialOpsView() {
   };
 
   return (
+    <>
     <Section
       title={bi('Social Calendar, Telegram & Facebook', 'Social Calendar, Telegram & Facebook')}
       hint={bi('Tokens live encrypted in Android Keystore. All external sends/posts require 2-step Confirm.', 'Tokens Keystore me encrypted rehte hain; Telegram/Facebook send/post ke liye 2-step Confirm zaroori hai.')}
@@ -587,5 +589,7 @@ function SocialOpsView() {
         {err && <p className="sa-err">{err}</p>}
       </div>
     </Section>
+    <InstagramGrowthStudioCard />
+    </>
   );
 }

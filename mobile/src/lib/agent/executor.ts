@@ -24,6 +24,7 @@ import { getDriveAccessToken, syncPermanentMemoryFile } from '../sync/driveSync'
 import { stopAgentSpeech } from '../elevenlabs';
 import { researchUpgrades } from './research';
 import { runDailyContentPipeline, loadContentPipelineConfig } from '../social/contentPipeline';
+import { runIgSkill } from '../social/igSkills';
 import { checkProjectProgress, delegateToProjectApp } from './projectDelegator';
 import { APP_LABELS, type Intent } from '../voice/commands';
 import { sanitizeAssistantName } from '../voice/fuzzy';
@@ -826,6 +827,24 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         return { text: `${intent.what} settings khol diya Boss.` };
       } catch (e) {
         return { text: `Settings nahi khuli: ${short(errMsg(e), 140)}` };
+      }
+    }
+    case 'igSkill': {
+      if (!isSkillEnabled('instagram_growth_pack')) {
+        return { text: 'Instagram Growth Pack off hai — Routines → Skills me ON karo.', agent: 'thunder' };
+      }
+      deps.onStatus?.(`/${intent.skill} chala raha hoon…`);
+      try {
+        const res = await runIgSkill(intent.skill, intent.input);
+        const safetyNote = res.skill.requiresSentinelConfirm
+          ? '\n(Draft only — Sentinel gate active; post/comment/DM khud review karke send karo.)'
+          : '';
+        return {
+          text: `[${res.skill.command} · Human score ${res.slopScore ?? '?'}/100]\n${short(res.output, 1400)}${safetyNote}`,
+          agent: 'thunder',
+        };
+      } catch (e) {
+        return { text: `/${intent.skill} fail: ${short(errMsg(e), 160)}`, agent: 'thunder' };
       }
     }
     case 'readCalls': {
