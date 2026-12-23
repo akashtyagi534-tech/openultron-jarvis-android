@@ -81,6 +81,9 @@ export interface UltronAutomationPlugin {
   scrollDown(): Promise<void>;
   scrollUp(): Promise<void>;
   pressSend(): Promise<void>;
+  swipeCoordinates(options: { x1: number; y1: number; x2: number; y2: number; durationMs?: number }): Promise<void>;
+  setVisualLoopActive(options: { active: boolean; label?: string }): Promise<void>;
+  actionSignature(): Promise<{ pkg: string; sig: string; text: string }>;
 
   // On-device Boss Voiceprint Lock (`SpeakerVerifier.java`)
   getVoiceLockStatus(): Promise<{ enabled: boolean; enrolled: boolean; samples: number; threshold: number; bypassActive: boolean }>;
@@ -142,6 +145,7 @@ export interface UltronAutomationPlugin {
 
   addListener(event: 'notification', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'visualAgentStop', cb: () => void): Promise<PluginListenerHandle>;
 }
 
 export const UltronAutomation = registerPlugin<UltronAutomationPlugin>('UltronAutomation');

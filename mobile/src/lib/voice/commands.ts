@@ -74,6 +74,7 @@ export type Intent =
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
   | { kind: 'geminiUpgrade'; topic: string }
   | { kind: 'checkUpdate' }
+  | { kind: 'visualPlay'; app?: string; goal: string }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'autonomousGoal'; goal: string }
@@ -143,11 +144,29 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'warRoom', action: 'start' };
   }
 
-  // 0a0a. In-app OTA GitHub Release update check ("update check karo", "app update karo", "check for updates").
+  // 0a0a. Real Build & OTA Update Status check (never give fake "backend update" chat replies).
   if (
-    /(?:check\s+(?:for\s+)?updates?|update\s+check(?:\s+karo|\s+kar\s*do)?|app\s+(?:ko\s+)?update(?:\s+karo|\s+kar\s*do)?|naya\s+update\s+(?:check|dekho|hai\s+kya)|latest\s+update)/i.test(low)
+    /(?:check\s+(?:for\s+)?updates?|update\s+check(?:\s+karo|\s+kar\s*do)?|app\s+(?:ko\s+)?update(?:\s+karo|\s+kar\s*do)?|naya\s+update\s+(?:check|dekho|hai\s+kya|aaya\s+kya)|latest\s+(?:update|release)|implement\s+ho\s+gaya\s+kya|update\s+hua\s+kya|build\s+status|version\s+(?:kya\s+hai|batao|check))/i.test(low)
   ) {
     return { kind: 'checkUpdate' };
+  }
+
+  // 0a0a2. Autonomous Visual App & Game Agent ("ye game open karo aur play karo", "ludo open karo aur play karo").
+  const visualGameMatch = clean.match(
+    /^(?:(.*?)\s+)?(?:open\s+karo|kholo|khol\s*kar|kholkar|launch\s+karo)?\s*(?:aur|and|or|fir|phir)?\s*(?:play\s+karo|khelo|khelna\s+hai|game\s+play\s+karo)\s*$/i,
+  );
+  if (visualGameMatch && /\b(game|play|khelo|khelna)\b/i.test(low) && !/\b(music|gaana|song|youtube|video)\b/i.test(low)) {
+    const rawTarget = cleanText(
+      (visualGameMatch[1] ?? '')
+        .replace(/^(?:ye|yeh|is|this|mere|phone|mein|me|or|aur|and|fir|phir)\s+/gi, '')
+        .replace(/\b(open|karo|kholo|khol|kar|kholkar|launch|game|aur|and|or|fir|phir)\b/gi, ' '),
+    );
+    const app = rawTarget && rawTarget.length >= 2 ? rawTarget : undefined;
+    return {
+      kind: 'visualPlay',
+      ...(app ? { app } : {}),
+      goal: clean,
+    };
   }
 
   // 0a0b. Autonomous Gemini Self-Upgrade Research Agent.
@@ -354,7 +373,18 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'readNotifications', ...(app ? { app } : {}) };
   }
 
-  // 2. WhatsApp compose / send.
+  // 2. WhatsApp compose / send / direct chat open ("Amit big basket ki chat open karo").
+  const waChatOpenOnly = !waWord
+    ? clean.match(/^(?:(?:or|aur|and|fir|phir|then|open\s+karo|kholo|whatsapp)\s+)*(.+?)\s+(?:ki|ka|ke)?\s*chat\s+(?:open\s*(?:karo|kar\s*do)?|kholo|khol\s*do)\s*$/i)
+    : null;
+  if (waChatOpenOnly) {
+    const target = cleanText(
+      waChatOpenOnly[1].replace(/^(?:(?:or|aur|and|fir|phir|then|mere\s+phone\s+(?:me|mein)|open\s+karo|kholo)\s+)+/i, ''),
+    );
+    if (target) {
+      return { kind: 'whatsapp', to: target, message: '', send: false };
+    }
+  }
   if (waWord) {
     // Drop leading filler phrases, open/launch verbs, and Hinglish conjunctions like:
     // "mere phone mein WhatsApp kholo aur Neelam ko hay bhejo" -> "Neelam ko hay bhejo".

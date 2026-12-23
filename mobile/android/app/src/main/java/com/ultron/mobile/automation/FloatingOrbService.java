@@ -61,13 +61,30 @@ public class FloatingOrbService extends Service {
     private static volatile String hudLine = "";
     private static volatile boolean hudVisible = false;
     private static volatile int accent = Color.rgb(34, 230, 255);
+    private static volatile boolean visualLoopActive = false;
+    private static volatile String visualLoopLabel = "STOP";
+    private static volatile Runnable stopLoopListener = null;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private View orb;
     private HudView hud;
+    private View stopPill;
     private WindowManager.LayoutParams params;
     private WindowManager.LayoutParams hudParams;
+    private WindowManager.LayoutParams stopParams;
+
+    public static void setStopLoopListener(Runnable r) {
+        stopLoopListener = r;
+    }
+
+    /** Show/hide a crisp 1-tap STOP pill floating over games/apps while Visual Agent runs. */
+    public static void setVisualLoopActive(boolean active, String label) {
+        visualLoopActive = active;
+        visualLoopLabel = (label == null || label.trim().isEmpty()) ? "STOP" : label.trim();
+        FloatingOrbService svc = instance;
+        if (svc != null) svc.main.post(svc::syncStopPill);
+    }
 
     /** Called from the plugin when the voice loop has a transcript line. */
     public static void updateHud(String title, String line, String colorHex, boolean visible) {
@@ -215,6 +232,63 @@ public class FloatingOrbService extends Service {
             orb = null;
             stopSelf();
         }
+        syncStopPill();
+    }
+
+    private void syncStopPill() {
+        if (wm == null) return;
+        if (!visualLoopActive) {
+            if (stopPill != null) {
+                try {
+                    wm.removeView(stopPill);
+                } catch (Exception ignored) {
+                }
+                stopPill = null;
+                stopParams = null;
+            }
+            return;
+        }
+        if (stopPill != null) return;
+        float d = getResources().getDisplayMetrics().density;
+        android.widget.TextView pill = new android.widget.TextView(this);
+        pill.setText("■ " + (visualLoopLabel.length() > 14 ? visualLoopLabel.substring(0, 14) : visualLoopLabel));
+        pill.setTextColor(Color.WHITE);
+        pill.setTextSize(12f);
+        pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        int padH = Math.round(14 * d);
+        int padV = Math.round(8 * d);
+        pill.setPadding(padH, padV, padH, padV);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.argb(235, 220, 38, 60));
+        bg.setCornerRadius(999f);
+        bg.setStroke(Math.round(1.5f * d), Color.argb(220, 255, 190, 195));
+        pill.setBackground(bg);
+        pill.setOnClickListener(view -> {
+            visualLoopActive = false;
+            syncStopPill();
+            Runnable cb = stopLoopListener;
+            if (cb != null) cb.run();
+        });
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        stopParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        stopParams.gravity = Gravity.TOP | Gravity.END;
+        stopParams.x = Math.round(16 * d);
+        stopParams.y = Math.round(330 * d);
+        stopPill = pill;
+        try {
+            wm.addView(stopPill, stopParams);
+        } catch (Exception e) {
+            stopPill = null;
+            stopParams = null;
+        }
     }
 
     @Override
@@ -222,6 +296,12 @@ public class FloatingOrbService extends Service {
         running = false;
         if (instance == this) instance = null;
         if (wm != null) {
+            if (stopPill != null) {
+                try {
+                    wm.removeView(stopPill);
+                } catch (Exception ignored) {
+                }
+            }
             if (hud != null) {
                 try {
                     wm.removeView(hud);
@@ -235,6 +315,8 @@ public class FloatingOrbService extends Service {
                 }
             }
         }
+        stopPill = null;
+        stopParams = null;
         hud = null;
         orb = null;
         super.onDestroy();

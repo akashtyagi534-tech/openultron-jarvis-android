@@ -13,9 +13,11 @@ import {
   downloadReleaseApk,
   downloadUpdate,
   getInstalledVersion,
+  GITHUB_REPO,
   installUpdate,
   isAndroidCompatible,
   isNeedsInstallPermissionError,
+  latestGitHubRelease,
   getManifestUrl,
   setManifestUrl,
   getUpdatePublicKey,
@@ -27,7 +29,7 @@ import {
   type UpdateManifest,
 } from '../lib/updater';
 import { openExternal } from '../lib/platform';
-import { APP_VERSION, APP_VERSION_CODE } from '../lib/version';
+import { APP_BUILD_TIME, APP_VERSION, APP_VERSION_CODE } from '../lib/version';
 import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabilities';
 import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
@@ -88,6 +90,8 @@ function UpdatePanel() {
   const [apkUri, setApkUri] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  const [latestTag, setLatestTag] = useState<string>('');
+  const [latestPublished, setLatestPublished] = useState<string>('');
   const [url, setUrl] = useState(getManifestUrl());
   const [pubkey, setPubkey] = useState(getUpdatePublicKey());
   const [updateLog, setUpdateLog] = useState(readAudit());
@@ -97,11 +101,17 @@ function UpdatePanel() {
 
   useEffect(() => {
     void getInstalledVersion().then(setInstalled);
+    void latestGitHubRelease()
+      .then((rel) => {
+        setLatestTag(rel.tag || '');
+        setLatestPublished(rel.publishedAt ? rel.publishedAt.slice(0, 10) : '');
+      })
+      .catch(() => undefined);
   }, []);
 
   const refreshAudit = () => setUpdateLog(readAudit());
 
-  const checkRelease = async () => {
+  const checkRelease = async (autoDownload = false) => {
     setPhase('checking');
     setError('');
     setNote('');
@@ -111,14 +121,19 @@ function UpdatePanel() {
     try {
       const current = await getInstalledVersion();
       setInstalled(current);
+      const rel = await latestGitHubRelease().catch(() => null);
+      if (rel) {
+        setLatestTag(rel.tag || '');
+        setLatestPublished(rel.publishedAt ? rel.publishedAt.slice(0, 10) : '');
+      }
       const found = await checkGitHubReleaseUpdate();
       refreshAudit();
       if (!found) {
         setPhase('idle');
         setNote(
           bi(
-            `You are up to date (v${current.version}).`,
-            `Aap latest version pe ho (v${current.version}).`,
+            `You are up to date (v${current.version}${rel?.tag ? ` · latest ${rel.tag}` : ''}).`,
+            `Aap latest version pe ho (v${current.version}${rel?.tag ? ` · latest ${rel.tag}` : ''}).`,
             `आप नवीनतम संस्करण पर हैं (v${current.version})।`,
           ),
         );
@@ -127,6 +142,24 @@ function UpdatePanel() {
       setReleaseUpdate(found);
       setTotal(found.size ?? 0);
       setPhase('available');
+      if (autoDownload && isAndroidCompatible(found.minAndroid, current.sdkInt)) {
+        audit('approved', `Check & Install Update tapped for v${found.version}.`, found.version);
+        setGot(0);
+        setPhase('downloading');
+        try {
+          const path = await downloadReleaseApk(found, (g, t) => {
+            setGot(g);
+            if (t) setTotal(t);
+          });
+          setApkUri(path);
+          refreshAudit();
+          await installPath(path, found.version);
+        } catch (dlErr) {
+          setError(msg(dlErr));
+          setPhase('available');
+          refreshAudit();
+        }
+      }
     } catch (e) {
       setError(msg(e));
       setPhase('idle');
@@ -276,28 +309,53 @@ function UpdatePanel() {
 
   const pct = total ? Math.min(100, Math.round((got / total) * 100)) : null;
 
+  const buildLabel = APP_BUILD_TIME === 'dev' ? 'local-dev' : APP_BUILD_TIME.replace('T', ' ').slice(0, 16) + ' UTC';
+
   return (
-    <section className="mx-sec" aria-label={bi('Updates', 'Updates')}>
+    <section className="mx-sec" aria-label={bi('Build & Update Status', 'Build & Update Status')}>
       <header className="mx-head">
-        <h3>{bi('Updates', 'Updates', 'अपडेट')}</h3>
+        <h3>{bi('Build & Update Status', 'Build & Update Status', 'बिल्ड और अपडेट स्थिति')}</h3>
         <span className="mx-ver">
           v{installed.version} ({installed.versionCode})
         </span>
       </header>
 
+      <article className="mx-card" style={{ marginBottom: 8 }}>
+        <div className="mx-row">
+          <span>Installed</span>
+          <b>v{installed.version} (code {installed.versionCode})</b>
+        </div>
+        <div className="mx-row">
+          <span>Build Time</span>
+          <span>{buildLabel}</span>
+        </div>
+        <div className="mx-row">
+          <span>Latest GitHub Release</span>
+          <b>{latestTag || 'Checking…'}{latestPublished ? ` · ${latestPublished}` : ''}</b>
+        </div>
+        <p className="mx-hint" style={{ margin: '4px 0 0' }}>
+          Source: {GITHUB_REPO}
+        </p>
+      </article>
+
       <p className="mx-hint">
         {bi(
-          'Checks GitHub Releases (latest) automatically on launch. Tap Update Now to download and install right inside the app.',
-          'App khulte hi GitHub Releases (latest) automatically check hota hai. Update Now tap karke seedha app ke andar download aur install karo.',
-          'ऐप खुलते ही GitHub Releases (latest) जाँचा जाता है। सीधे ऐप के अंदर डाउनलोड और इंस्टॉल करने के लिए Update Now दबाएँ।',
+          'Checks GitHub Releases (latest) automatically on launch. Tap below to check, download, and install in-app.',
+          'App khulte hi GitHub Releases (latest) check hota hai. Niche tap karke real update status dekho aur direct in-app install karo.',
+          'ऐप खुलते ही GitHub Releases (latest) जाँचा जाता है। सीधे ऐप के अंदर डाउनलोड और इंस्टॉल करने के लिए नीचे बटन दबाएँ।',
         )}
       </p>
 
       <div className="mx-actions">
-        <button className="mx-primary" onClick={() => void checkRelease()} disabled={busy}>
+        <button className="mx-primary" onClick={() => void checkRelease(true)} disabled={busy}>
           {phase === 'checking'
             ? bi('Checking…', 'Check ho raha hai…', 'जाँच हो रही है…')
-            : bi('Check for update', 'Update check karo', 'अपडेट जाँचें')}
+            : phase === 'downloading'
+              ? bi('Downloading…', 'Download ho raha hai…', 'डाउनलोड हो रहा है…')
+              : bi('Check & Install Update', 'Check & Install Update', 'अपडेट जाँचें और इंस्टॉल करें')}
+        </button>
+        <button className="mx-secondary" onClick={() => void checkRelease(false)} disabled={busy}>
+          {bi('Check only', 'Sirf check karo')}
         </button>
       </div>
 

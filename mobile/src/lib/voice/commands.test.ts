@@ -329,6 +329,23 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('update check karo')).toEqual({ kind: 'checkUpdate' });
     expect(parseCommand('app update karo')).toEqual({ kind: 'checkUpdate' });
     expect(parseCommand('check for updates')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('implement ho gaya kya')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('update hua kya')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('build status')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('Amit big basket ki chat open karo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Amit big basket',
+      message: '',
+      send: false,
+    });
+    expect(parseCommand('or Amit big basket ki chat kholo')).toEqual({
+      kind: 'whatsapp',
+      to: 'Amit big basket',
+      message: '',
+      send: false,
+    });
+    expect(parseCommand('ye game open karo aur play karo').kind).toBe('visualPlay');
+    expect(parseCommand('ludo open karo aur play karo')).toMatchObject({ kind: 'visualPlay', app: 'ludo' });
     expect(parseCommand('is reel mein kya hai')).toMatchObject({ kind: 'screenVisionReel', multiFrame: true });
     expect(parseCommand('yeh dekho')).toMatchObject({ kind: 'screenVisionReel', multiFrame: false });
     expect(parseCommand('neeche scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });

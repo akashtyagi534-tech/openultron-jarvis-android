@@ -28,6 +28,7 @@ import { voiceLoop } from '../lib/voice/loop';
 import { parseCommand, yesNo } from '../lib/voice/commands';
 import { splitWake } from '../lib/voice/fuzzy';
 import { runIntent, type PendingAction } from '../lib/agent/executor';
+import { stopVisualAgent } from '../lib/agent/visualAgent';
 import { getTheme, type ThemeId } from '../lib/themes';
 import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
@@ -1651,9 +1652,16 @@ export function UltronPage() {
       ]).then(([j, o]) => setBgRunning(!!(j?.running || o?.running)));
     };
     sync();
+    const stopSub = UltronAutomation.addListener('visualAgentStop', () => {
+      stopVisualAgent();
+      say({ role: 'system', text: 'Visual Agent STOP button dabaya gaya — ruk gaya.' });
+    });
     const id = window.setInterval(sync, 12000);
-    return () => window.clearInterval(id);
-  }, []);
+    return () => {
+      window.clearInterval(id);
+      void stopSub.then((h) => h.remove()).catch(() => undefined);
+    };
+  }, [say]);
 
   // Scheduled daily routines (AlarmManager -> JS event / cold-start pending).
   useEffect(() => {
@@ -2125,7 +2133,13 @@ export function UltronPage() {
             setExtPrefs(next);
             say({ role: 'system', text: next.autonomousEnabled ? 'Autonomous Mode ON (Sentinel safety gate locked ON).' : 'Autonomous Mode OFF.' });
           }}
-          onQuickApp={(app) => void UltronAutomation.openApp({ app }).catch((e) => say({ role: 'system', text: `${app} open failed: ${String(e)}` }))}
+          onQuickApp={(app) => {
+            void UltronAutomation.startJarvis({ wakeWord: jpRef.current.wakeWord, assistantName: jpRef.current.assistantName }).catch(() => undefined);
+            void UltronAutomation.showOrb().catch(() => undefined);
+            setBgRunning(true);
+            void UltronAutomation.extendFollowUp({ durationSec: 20 }).catch(() => undefined);
+            void UltronAutomation.openApp({ app }).catch((e) => say({ role: 'system', text: `${app} open failed: ${String(e)}` }));
+          }}
           lang={settings.lang}
           brainMode={extPrefs.brainMode}
           pendingAction={pendingAction}

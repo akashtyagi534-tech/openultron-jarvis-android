@@ -79,12 +79,14 @@ public class UltronAutomationPlugin extends Plugin {
             o.put("text", text);
             notifyListeners("voiceCommand", o);
         });
+        FloatingOrbService.setStopLoopListener(() -> notifyListeners("visualAgentStop", new JSObject()));
     }
 
     @Override
     protected void handleOnDestroy() {
         UltronNotificationListener.setHook(null);
         JarvisVoiceService.setHook(null);
+        FloatingOrbService.setStopLoopListener(null);
         worker.shutdownNow();
     }
 
@@ -1286,6 +1288,46 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     // ------------------------------------------------------------ helpers
+    @PluginMethod
+    public void swipeCoordinates(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        int x1 = call.getInt("x1", 500);
+        int y1 = call.getInt("y1", 1200);
+        int x2 = call.getInt("x2", 500);
+        int y2 = call.getInt("y2", 500);
+        int ms = call.getInt("durationMs", 320);
+        resolveOk(call, svc.swipe(x1, y1, x2, y2, Math.max(80, Math.min(1800, ms))), "Swipe gesture failed.");
+    }
+
+    @PluginMethod
+    public void setVisualLoopActive(PluginCall call) {
+        boolean active = call.getBoolean("active", false);
+        String label = call.getString("label", "STOP");
+        FloatingOrbService.setVisualLoopActive(active, label);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void actionSignature(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        JSObject ret = new JSObject();
+        if (svc == null) {
+            ret.put("pkg", "");
+            ret.put("sig", "");
+            ret.put("text", "");
+            call.resolve(ret);
+            return;
+        }
+        String pkg = svc.activePackage();
+        String text = svc.screenText();
+        String raw = (pkg == null ? "" : pkg) + "|" + (text == null ? "" : text);
+        ret.put("pkg", pkg == null ? "" : pkg);
+        ret.put("sig", Integer.toHexString(raw.hashCode()) + ":" + raw.length());
+        ret.put("text", text == null ? "" : (text.length() > 800 ? text.substring(0, 800) : text));
+        call.resolve(ret);
+    }
+
     private UltronAccessibilityService needAccessibility(PluginCall call) {
         UltronAccessibilityService svc = UltronAccessibilityService.get();
         if (svc == null) {

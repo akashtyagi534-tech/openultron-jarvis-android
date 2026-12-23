@@ -33,7 +33,8 @@ import { getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../a
 import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom';
 import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
-import { checkGitHubReleaseUpdate, getInstalledVersion, triggerUpdateCheck } from '../updater';
+import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, triggerUpdateCheck } from '../updater';
+import { runVisualAgentLoop } from './visualAgent';
 import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
@@ -234,7 +235,22 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'whatsapp': {
       if (!intent.to && !intent.message) return { text: 'Kisko message bhejna hai aur kya likhna hai?', agent: activeAgent };
-      if (!intent.message) return { text: `${intent.to || 'Contact'} ko kya message bhejna hai?`, agent: activeAgent };
+      // Follow-up direct chat open: "Amit big basket ki chat open karo"
+      if (intent.to && !intent.message) {
+        deps.onStatus?.(`WhatsApp par ${intent.to} ki chat khol raha hoon…`);
+        try {
+          await UltronAutomation.whatsappCompose({ to: intent.to, message: '' });
+          void UltronAutomation.startJarvis?.({ wakeWord: loadJarvisSettings().wakeWord, assistantName: loadJarvisSettings().assistantName })?.catch(() => undefined);
+          void UltronAutomation.showOrb?.()?.catch(() => undefined);
+          void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
+          return {
+            text: `WhatsApp par ${intent.to} ki chat khol di. Agle 20 second tak message bol sakte ho.`,
+            agent: activeAgent,
+          };
+        } catch (e) {
+          return { text: `Chat open nahi ho payi (${intent.to}): ${short(errMsg(e), 160)}`, agent: activeAgent };
+        }
+      }
       deps.onStatus?.('WhatsApp khol raha hoon…');
       try {
         await UltronAutomation.whatsappCompose({ to: intent.to, message: intent.message });
@@ -406,21 +422,52 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     }
     case 'checkUpdate': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
-      deps.onStatus?.('GitHub Releases par naya update check kar raha hoon…');
+      deps.onStatus?.('GitHub Releases par real build/update status check kar raha hoon…');
       try {
         const current = await getInstalledVersion();
         const found = await checkGitHubReleaseUpdate();
         if (!found) {
-          return { text: `Aap latest version v${current.version} pe ho, ${owner}.`, agent: activeAgent };
+          const rel = await latestGitHubRelease().catch(() => null);
+          const tagInfo = rel?.tag ? ` (latest GitHub Release: ${rel.tag})` : '';
+          return {
+            text: `${owner}, installed version v${current.version} (code ${current.versionCode}) hai — aap latest release par ho${tagInfo}. Settings → Build & Update Status me details dekh sakte ho.`,
+            agent: activeAgent,
+          };
         }
         triggerUpdateCheck();
         return {
-          text: `${owner}, naya update v${found.version} available hai! Screen par "Update Now" tap karke in-app install karo.`,
+          text: `${owner}, naya update v${found.version} available hai (installed: v${current.version})! Screen ya Settings → Build & Update Status me "Check & Install Update" tap karo.`,
           agent: activeAgent,
         };
       } catch (e) {
-        return { text: `Update check fail hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+        const current = await getInstalledVersion().catch(() => ({ version: '?', versionCode: 0 }));
+        return {
+          text: `Installed v${current.version}. GitHub release check fail hua: ${short(errMsg(e), 120)}`,
+          agent: activeAgent,
+        };
       }
+    }
+    case 'visualPlay': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      if (intent.app) {
+        deps.onStatus?.(`${intent.app} open karke Visual Agent start kar raha hoon…`);
+        await UltronAutomation.openAppByName({ name: intent.app }).catch(() => undefined);
+      }
+      void UltronAutomation.startJarvis?.({ wakeWord: loadJarvisSettings().wakeWord, assistantName: loadJarvisSettings().assistantName })?.catch(() => undefined);
+      void UltronAutomation.showOrb?.()?.catch(() => undefined);
+      void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
+      const res = await runVisualAgentLoop({
+        app: intent.app,
+        goal: intent.goal,
+        maxSteps: 10,
+        maxDurationMs: 90_000,
+        throttleMs: 1100,
+        onStatus: deps.onStatus,
+      });
+      return {
+        text: `${owner}, ${res.summary}`,
+        agent: res.pausedForSafety ? 'sentinel' : 'vision',
+      };
     }
     case 'geminiUpgrade': {
       const res = await runGeminiUpgradeResearch(intent.topic, deps.onStatus);
@@ -477,11 +524,13 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       deps.onStatus?.(`${label} khol raha hoon…`);
       try {
         await UltronAutomation.openApp({ app: intent.app });
-        void UltronAutomation.extendFollowUp?.({ durationSec: 15 })?.catch(() => undefined);
+        void UltronAutomation.startJarvis?.({ wakeWord: loadJarvisSettings().wakeWord, assistantName: loadJarvisSettings().assistantName })?.catch(() => undefined);
+        void UltronAutomation.showOrb?.()?.catch(() => undefined);
+        void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
       } catch (e) {
         return { text: `${label} khol nahi paya: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
-      return { text: `${label} khol diya. Agle 15 second tak bol sakte ho.`, agent: activeAgent };
+      return { text: `${label} khol diya. Mic + Orb ON hai — agle 20 second tak seedha bol sakte ho.`, agent: activeAgent };
     }
     case 'torch': {
       if (!isSkillEnabled('torch')) {

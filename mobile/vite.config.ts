@@ -17,6 +17,7 @@ const omniKey = (process.env.OMNIROUTE_API_KEY || '').trim();
 
 export default defineConfig({
   define: {
+    'import.meta.env.VITE_BUILD_TIME': JSON.stringify(process.env.VITE_BUILD_TIME || new Date().toISOString()),
     'import.meta.env.VITE_ULTRON_CLOUD_MODEL': JSON.stringify(
       process.env.ULTRON_CLOUD_MODEL || process.env.OMNIROUTE_MODEL || 'ultron-free',
     ),
