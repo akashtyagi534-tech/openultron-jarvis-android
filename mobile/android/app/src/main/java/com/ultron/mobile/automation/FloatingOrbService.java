@@ -20,6 +20,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextPaint;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -48,6 +49,7 @@ import java.util.List;
  */
 public class FloatingOrbService extends Service {
 
+    private static final String TAG = "FloatingOrbService";
     static final String CHANNEL = "jarvis-orb";
     static final int NOTIFICATION_ID = 75;
     static volatile boolean running;
@@ -102,7 +104,8 @@ public class FloatingOrbService extends Service {
         if (colorHex != null && !colorHex.trim().isEmpty()) {
             try {
                 accent = Color.parseColor(colorHex.trim());
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "Invalid orb accent color: " + colorHex, e);
             }
         }
         FloatingOrbService svc = instance;
@@ -174,6 +177,7 @@ public class FloatingOrbService extends Service {
         try {
             wm.addView(hud, hudParams);
         } catch (Exception e) {
+            Log.w(TAG, "Failed to add HUD overlay window", e);
             hud = null;
             hudParams = null;
         }
@@ -237,6 +241,7 @@ public class FloatingOrbService extends Service {
         try {
             wm.addView(orb, params);
         } catch (Exception e) {
+            Log.w(TAG, "Failed to add floating orb overlay window", e);
             orb = null;
             stopSelf();
         }
@@ -406,7 +411,9 @@ public class FloatingOrbService extends Service {
                 ring.setColor(Color.argb("LISTENING".equals(st) ? 240 : 200, Color.red(base), Color.green(base), Color.blue(base)));
                 canvas.drawCircle(r, r, r * ("LISTENING".equals(st) ? 0.90f + 0.04f * pulse : 0.9f), ring);
             }
-            postInvalidateDelayed(50);
+            // Battery saver: throttle orb redraw to 1 Hz while IDLE, 60ms (~16 fps) while active.
+            long nextDelay = "IDLE".equals(st) ? 1000L : 60L;
+            postInvalidateDelayed(nextDelay);
         }
     }
 

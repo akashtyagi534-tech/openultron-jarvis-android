@@ -1,5 +1,13 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA — Full Audit, Bug Fixes, AI Brain 2.0 & Security Hardening (`v1.2.40`)
+- **Backup Baseline:** Git tag `backup/pre-jarvis-ultra-audit-fixes` (commit `5f03bdc`).
+- **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched).
+- **AI Brain 2.0 Hardening (`mobile/src/lib/ai/router.ts`, `AiModelManagerCard.tsx`):** Added 30 s `AbortSignal.timeout` on all provider requests, `assertSecureEndpoint()` HTTPS-only check, user-configurable provider priority (`loadProviderPriority` / `saveProviderPriority`), `checkProviderHealth()` / `checkAllProvidersHealth()` + **Check Key Health** UI button, and `streamRoutedCloudFirst()` SSE streaming with automatic fallback.
+- **Real Bug Fixes:** Fixed `SNAPSHOT_KEYS` mismatch (`'ultron.jarvis.extPrefs'` → `'jarvis.extended.prefs'` + added priority/content pipeline keys) in `upgrade/engine.ts`; blocked remote plain-`http://` URLs in `smartHome.ts`; explicitly set `targetSdkVersion` in `mobile/android/app/build.gradle`; added `--testTimeout=15000` in `.github/workflows/android.yml`; replaced silent `catch` blocks with safe `Log.w` diagnostics in `MainActivity.java`, `FloatingOrbService.java`, and `JarvisVoiceService.java`.
+- **Battery & Bluetooth Helpers:** Throttled `FloatingOrbService` idle orb redraw from 20 fps to 1 Hz; added permissionless `JarvisVoiceService.hasBluetoothInputDevice(Context)` helper.
+- **Deliverable Docs Added:** `AUDIT_REPORT.md`, `FEATURE_STATUS.md`, `BUG_REPORT.md`, `IMPLEMENTATION_PLAN.md`, `BUG_FIX_REPORT.md`, `API_SETUP_GUIDE.md`, `BUILD_GUIDE.md`, `SECURITY_REPORT.md`.
+
 ## Instagram Growth Pack Polish — Meta Muse / OpenAI-Compat Video, MP4 Persistence & Auto-Pickup (`v1.2.39`)
 - **Backup Baseline:** Git tag `backup/pre-ig-pipeline-polish` (commit `4b5d99c`).
 - **Permissions Note:** Zero new Android permissions added (reuses existing `SafFiles`, `@capacitor/filesystem`, and Drive `drive.file` scope).

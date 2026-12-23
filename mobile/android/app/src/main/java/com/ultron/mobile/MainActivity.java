@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Bundle;
+import android.util.Log;
 import android.webkit.WebView;
 
 import androidx.activity.EdgeToEdge;
@@ -24,6 +25,7 @@ import com.ultron.mobile.automation.UltronScreenPlugin;
 
 public class MainActivity extends BridgeActivity {
 
+    private static final String TAG = "MainActivity";
     private BroadcastReceiver unlockReceiver;
 
     @Override
@@ -55,7 +57,8 @@ public class MainActivity extends BridgeActivity {
         };
         try {
             registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_PRESENT));
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to register ACTION_USER_PRESENT receiver", e);
         }
     }
 
@@ -64,7 +67,8 @@ public class MainActivity extends BridgeActivity {
         if (unlockReceiver != null) {
             try {
                 unregisterReceiver(unlockReceiver);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to unregister ACTION_USER_PRESENT receiver", e);
             }
             unlockReceiver = null;
         }
@@ -79,10 +83,12 @@ public class MainActivity extends BridgeActivity {
             web.post(() -> {
                 try {
                     web.evaluateJavascript(js, null);
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to dispatch web event via evaluateJavascript", e);
                 }
             });
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "emitWebEvent bridge lookup failed", e);
         }
     }
 

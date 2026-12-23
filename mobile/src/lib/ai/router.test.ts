@@ -2,16 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   advance,
   askRouted,
+  assertSecureEndpoint,
+  checkProviderHealth,
   classifyTaskComplexity,
   cloudFirstOrder,
   compareModels,
   loadPool,
+  loadProviderPriority,
   needsVerification,
   normalizePool,
   resetRotation,
   rotation,
   savePool,
+  saveProviderPriority,
   selectModelForProvider,
+  streamRoutedCloudFirst,
   type PoolKey,
 } from './router';
 
@@ -212,5 +217,57 @@ describe('askRouted', () => {
     expect(cmp).toHaveLength(3);
     expect(cmp.every((r) => r.ok && r.score > 0)).toBe(true);
     expect(cmp.find((r) => r.provider === 'anthropic')?.text).toContain('Claude response');
+  });
+
+  it('enforces HTTPS for external endpoints while allowing local/LAN HTTP', () => {
+    expect(assertSecureEndpoint('https://api.openai.com/v1/')).toBe('https://api.openai.com/v1');
+    expect(assertSecureEndpoint('http://127.0.0.1:11434')).toBe('http://127.0.0.1:11434');
+    expect(assertSecureEndpoint('http://192.168.1.25:8123')).toBe('http://192.168.1.25:8123');
+    expect(assertSecureEndpoint('http://homeassistant.local:8123')).toBe('http://homeassistant.local:8123');
+    expect(() => assertSecureEndpoint('http://example.com/api')).toThrow(/HTTPS/i);
+    expect(() => assertSecureEndpoint('http://127.0.0.1:11434', false)).toThrow(/HTTPS/i);
+  });
+
+  it('honors custom provider priority, runs health checks, passes timeout signals, and streams SSE deltas', async () => {
+    saveProviderPriority(['deepseek', 'groq']);
+    expect(loadProviderPriority().slice(0, 2)).toEqual(['deepseek', 'groq']);
+    const keys = pool();
+    expect(cloudFirstOrder(keys).map((k) => k.provider)).toEqual(['deepseek', 'groq', 'gemini']);
+
+    let sawSignal = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.signal) sawSignal = true;
+        if (url.endsWith('/models')) return { ok: true, status: 200 };
+        const enc = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"Hello "}}]}\n\n'));
+            controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"Boss"}}]}\n\n'));
+            controller.enqueue(enc.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/event-stream' }),
+          body: stream,
+        };
+      }),
+    );
+
+    const health = await checkProviderHealth(keys[0]);
+    expect(health.ok).toBe(true);
+    expect(health.status).toBe(200);
+    expect(sawSignal).toBe(true);
+
+    await savePool(keys);
+    const deltas: string[] = [];
+    const streamed = await streamRoutedCloudFirst('Hi', (d) => deltas.push(d));
+    expect(streamed.text).toBe('Hello Boss');
+    expect(deltas).toEqual(['Hello ', 'Boss']);
+    expect(streamed.via).toMatch(/DeepSeek/);
   });
 });

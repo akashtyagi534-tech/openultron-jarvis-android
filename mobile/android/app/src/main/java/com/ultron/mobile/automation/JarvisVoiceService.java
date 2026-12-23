@@ -14,6 +14,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -29,6 +30,7 @@ import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
@@ -63,6 +65,7 @@ import java.util.regex.Pattern;
  */
 public class JarvisVoiceService extends Service implements RecognitionListener, SensorEventListener {
 
+    private static final String TAG = "JarvisVoiceService";
     static final String CHANNEL = "jarvis-voice";
     static final int NOTIFICATION_ID = 74;
 
@@ -290,6 +293,25 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         beepMuted = false;
     }
 
+    /** Check whether a Bluetooth SCO / BLE headset microphone is connected (no BLUETOOTH_CONNECT needed). */
+    public static boolean hasBluetoothInputDevice(Context ctx) {
+        try {
+            AudioManager am = (AudioManager) ctx.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            AudioDeviceInfo[] inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS);
+            for (AudioDeviceInfo d : inputs) {
+                int type = d.getType();
+                if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Bluetooth input device check failed", e);
+        }
+        return false;
+    }
+
     private void acquireCmdWakeLock() {
         try {
             if (cmdWakeLock == null) {
@@ -300,14 +322,16 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 }
             }
             if (cmdWakeLock != null) cmdWakeLock.acquire(15_000L);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to acquire command WakeLock", e);
         }
     }
 
     private void releaseCmdWakeLock() {
         try {
             if (cmdWakeLock != null && cmdWakeLock.isHeld()) cmdWakeLock.release();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to release command WakeLock", e);
         }
     }
 
@@ -400,7 +424,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (nm != null) {
             try {
                 nm.notify(NOTIFICATION_ID, buildNotification());
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to update voice notification", e);
             }
         }
     }
@@ -452,7 +477,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 hasFocus = am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                         == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "AudioFocus request failed", e);
         }
     }
 
@@ -466,7 +492,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 } else {
                     am.abandonAudioFocus(null);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "AudioFocus abandon failed", e);
             }
         }
         hasFocus = false;
@@ -559,6 +586,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             setVoiceStateInternal(STATE_LISTENING);
             recognizer.startListening(i);
         } catch (Exception e) {
+            Log.w(TAG, "SpeechRecognizer start failed; backing off", e);
             recognizing = false;
             restoreBeepStreams();
             releaseRecognizer();
@@ -719,7 +747,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                         loud = 0;
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "QUIET AudioRecord gate failed", e);
                 triggered = false;
             } finally {
                 if (rec != null) {

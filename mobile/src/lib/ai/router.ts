@@ -131,9 +131,46 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
 };
 
 const POOL = 'ai.keypool';
+const PRIORITY_KEY = 'jarvis.ai.providerPriority.v1';
 export const AI_KEYS_EVENT = 'ultron:ai-keys';
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 30_000;
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Enforce HTTPS-only connections for external API endpoints.
+ * Plain HTTP is allowed strictly for loopback/private LAN hosts (Ollama, llama.cpp, Home Assistant).
+ */
+export function assertSecureEndpoint(rawUrl: string, allowLocalHttp = true): string {
+  const clean = rawUrl.trim().replace(/\/+$/, '');
+  const u = new URL(clean);
+  if (u.protocol === 'https:') return clean;
+  if (u.protocol === 'http:' && allowLocalHttp) {
+    const h = u.hostname.toLowerCase();
+    const isLocal =
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h === '[::1]' ||
+      h.endsWith('.local') ||
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(h) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(h);
+    if (isLocal) return clean;
+  }
+  throw new Error(`Insecure endpoint blocked (${u.protocol}//${u.hostname}). External APIs must use HTTPS.`);
+}
+
+function makeTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
+  try {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return AbortSignal.timeout(Math.max(1_000, timeoutMs));
+    }
+  } catch {
+    /* fallback below */
+  }
+  return undefined;
+}
 
 export const keyId = (provider: Provider, key: string): string => `${provider}:${key.slice(-6)}`;
 
@@ -237,16 +274,19 @@ type CallOpts = {
   model?: string;
   routingMode?: RoutingMode;
   tag?: 'verify' | 'compare';
+  timeoutMs?: number;
 };
 
 async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Promise<{ text: string; model: string; latencyMs: number; inputTokens: number; outputTokens: number; estCostUsd: number }> {
   const info = PROVIDERS[entry.provider];
+  const secureBase = assertSecureEndpoint(info.base, false);
   const { model, complexity } = selectModelForProvider(entry, {
     image: opts.image,
     model: opts.model,
     routingMode: opts.routingMode,
     prompt,
   });
+  const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
   const started = Date.now();
   const inTokFallback = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
   try {
@@ -272,7 +312,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
               : []),
           ]
         : prompt;
-      const res = await fetch(`${info.base}/messages`, {
+      const res = await fetch(`${secureBase}/messages`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -286,6 +326,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
           temperature: 0.6,
           messages: [{ role: 'user', content }],
         }),
+        ...(signal ? { signal } : {}),
       });
       const data = (await res.json().catch(() => ({}))) as {
         content?: Array<{ text?: string }>;
@@ -307,7 +348,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
         { role: 'user', content },
       ];
-      const res = await fetch(`${info.base}/chat/completions`, {
+      const res = await fetch(`${secureBase}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
         body: JSON.stringify({
@@ -316,6 +357,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
           temperature: 0.6,
           max_tokens: 1400,
         }),
+        ...(signal ? { signal } : {}),
       });
       const data = (await res.json().catch(() => ({}))) as {
         choices?: Array<{ message?: { content?: string } }>;
@@ -372,11 +414,232 @@ const CLOUD_FIRST_PRIORITY: Record<Provider, number> = {
   huggingface: 7,
 };
 
-/** Ordered candidate list preferring Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek -> OpenAI -> Anthropic -> HF. */
+export const DEFAULT_PROVIDER_PRIORITY: Provider[] = (
+  Object.keys(CLOUD_FIRST_PRIORITY) as Provider[]
+).sort((a, b) => CLOUD_FIRST_PRIORITY[a] - CLOUD_FIRST_PRIORITY[b]);
+
+/** Load user-configured provider priority order (falls back to default order). */
+export function loadProviderPriority(): Provider[] {
+  try {
+    if (typeof localStorage === 'undefined') return [...DEFAULT_PROVIDER_PRIORITY];
+    const raw = JSON.parse(localStorage.getItem(PRIORITY_KEY) || '[]') as unknown;
+    if (!Array.isArray(raw)) return [...DEFAULT_PROVIDER_PRIORITY];
+    const seen = new Set<Provider>();
+    const out: Provider[] = [];
+    for (const p of raw) {
+      if (isProvider(p) && !seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+    }
+    for (const p of DEFAULT_PROVIDER_PRIORITY) {
+      if (!seen.has(p)) out.push(p);
+    }
+    return out;
+  } catch {
+    return [...DEFAULT_PROVIDER_PRIORITY];
+  }
+}
+
+export function saveProviderPriority(order: Provider[]): Provider[] {
+  const seen = new Set<Provider>();
+  const clean: Provider[] = [];
+  for (const p of order) {
+    if (isProvider(p) && !seen.has(p)) {
+      seen.add(p);
+      clean.push(p);
+    }
+  }
+  for (const p of DEFAULT_PROVIDER_PRIORITY) {
+    if (!seen.has(p)) clean.push(p);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PRIORITY_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    /* ignore storage write error */
+  }
+  return clean;
+}
+
+/** Ordered candidate list honoring user-configured priority (defaults to Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek -> OpenAI -> Anthropic -> HF). */
 export function cloudFirstOrder(pool: PoolKey[], failed: Set<string> = new Set()): PoolKey[] {
+  const order = loadProviderPriority();
+  const rank = new Map<Provider, number>(order.map((p, i) => [p, i]));
   return pool
     .filter((k) => !failed.has(k.id))
-    .sort((a, b) => CLOUD_FIRST_PRIORITY[a.provider] - CLOUD_FIRST_PRIORITY[b.provider]);
+    .sort((a, b) => (rank.get(a.provider) ?? 99) - (rank.get(b.provider) ?? 99));
+}
+
+export type ProviderHealthResult = {
+  id: string;
+  provider: Provider;
+  name: string;
+  ok: boolean;
+  latencyMs: number;
+  status?: number;
+  error?: string;
+};
+
+/** Lightweight HTTPS health probe for a single configured key (never logs secrets). */
+export async function checkProviderHealth(entry: PoolKey, timeoutMs = 8_000): Promise<ProviderHealthResult> {
+  const info = PROVIDERS[entry.provider];
+  const t0 = Date.now();
+  try {
+    const base = assertSecureEndpoint(info.base, false);
+    const signal = makeTimeoutSignal(timeoutMs);
+    const headers: Record<string, string> =
+      info.protocol === 'anthropic'
+        ? { 'x-api-key': entry.key, 'anthropic-version': '2023-06-01' }
+        : { Authorization: `Bearer ${entry.key}` };
+    const res = await fetch(`${base}/models`, {
+      method: 'GET',
+      headers,
+      ...(signal ? { signal } : {}),
+    });
+    const latencyMs = Math.max(0, Date.now() - t0);
+    if (!res.ok) {
+      return {
+        id: entry.id,
+        provider: entry.provider,
+        name: info.name,
+        ok: false,
+        latencyMs,
+        status: res.status,
+        error: `HTTP ${res.status}`,
+      };
+    }
+    return { id: entry.id, provider: entry.provider, name: info.name, ok: true, latencyMs, status: res.status };
+  } catch (e) {
+    return {
+      id: entry.id,
+      provider: entry.provider,
+      name: info.name,
+      ok: false,
+      latencyMs: Math.max(0, Date.now() - t0),
+      error: msg(e).slice(0, 120),
+    };
+  }
+}
+
+/** Check health across all keys in the pool (bounded concurrency via Promise.allSettled). */
+export async function checkAllProvidersHealth(timeoutMs = 8_000): Promise<ProviderHealthResult[]> {
+  const pool = await loadPool();
+  const settled = await Promise.allSettled(pool.map((e) => checkProviderHealth(e, timeoutMs)));
+  return settled
+    .map((s) => (s.status === 'fulfilled' ? s.value : null))
+    .filter((v): v is ProviderHealthResult => !!v);
+}
+
+/**
+ * Streaming Cloud-First helper (`stream: true` SSE delta chunks) for OpenAI-compatible
+ * providers, with automatic fallback to non-streaming `callProvider()` if streaming is
+ * unsupported or errors.
+ */
+export async function streamRoutedCloudFirst(
+  prompt: string,
+  onChunk: (delta: string) => void,
+  opts: CallOpts = {},
+): Promise<{ text: string; via: string }> {
+  const pool = await loadPool();
+  if (!pool.length) {
+    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq / DeepSeek / OpenAI / Claude / HF keys add karo.');
+  }
+  const failed = new Set<string>();
+  const errors: string[] = [];
+  for (const entry of cloudFirstOrder(pool, failed)) {
+    const info = PROVIDERS[entry.provider];
+    try {
+      if (info.protocol === 'anthropic') {
+        const r = await callProvider(entry, prompt, opts);
+        onChunk(r.text);
+        return { text: r.text, via: `${info.name} (…${entry.key.slice(-4)})` };
+      }
+      const base = assertSecureEndpoint(info.base, false);
+      const { model, complexity } = selectModelForProvider(entry, {
+        image: opts.image,
+        model: opts.model,
+        routingMode: opts.routingMode,
+        prompt,
+      });
+      const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
+      const started = Date.now();
+      const content = opts.image
+        ? [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: opts.image } },
+          ]
+        : prompt;
+      const res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+            { role: 'user', content },
+          ],
+          temperature: 0.6,
+          max_tokens: 1400,
+          stream: true,
+        }),
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.body || !ctype.includes('text/event-stream')) {
+        const r = await callProvider(entry, prompt, opts);
+        onChunk(r.text);
+        return { text: r.text, via: `${info.name} (…${entry.key.slice(-4)})` };
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let full = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string } }> };
+            const delta = parsed.choices?.[0]?.delta?.content ?? '';
+            if (delta) {
+              full += delta;
+              onChunk(delta);
+            }
+          } catch {
+            /* skip partial/heartbeat SSE frame */
+          }
+        }
+      }
+      if (!full.trim()) throw new Error('Stream returned empty response.');
+      const inTok = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
+      const outTok = estimateTokens(full);
+      recordModelCall({
+        provider: entry.provider,
+        model,
+        complexity: opts.tag ?? (opts.image ? 'vision' : complexity),
+        latencyMs: Math.max(0, Date.now() - started),
+        inputTokens: inTok,
+        outputTokens: outTok,
+        estCostUsd: Number(((inTok / 1_000_000) * info.inputCostPer1M + (outTok / 1_000_000) * info.outputCostPer1M).toFixed(6)),
+        ok: true,
+      });
+      return { text: full.trim(), via: `${info.name} (…${entry.key.slice(-4)})` };
+    } catch (e) {
+      failed.add(entry.id);
+      errors.push(`${info.name}: ${msg(e)}`);
+    }
+  }
+  throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
 }
 
 /**

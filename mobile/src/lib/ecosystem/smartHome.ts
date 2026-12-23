@@ -3,6 +3,7 @@
  * Opt-in only; URL and Long-Lived Access Token live strictly in Keystore.
  */
 import { SecureKeys } from '../secure-keys';
+import { assertSecureEndpoint } from '../ai/router';
 import { recordAuditEvent } from '../security/center';
 
 export const HA_URL_KEY = 'ultron.iot.haUrl';
@@ -20,10 +21,9 @@ async function haCreds(): Promise<{ url: string; token: string }> {
     SecureKeys.get({ key: HA_URL_KEY }).catch(() => ({ value: null })),
     SecureKeys.get({ key: HA_TOKEN_KEY }).catch(() => ({ value: null })),
   ]);
-  const cleanUrl = (url || '').trim().replace(/\/+$/, '');
-  if (!cleanUrl || !token) throw new Error('Home Assistant URL aur Token pehle save karo.');
-  const u = new URL(cleanUrl);
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('Invalid Home Assistant URL.');
+  const rawUrl = (url || '').trim().replace(/\/+$/, '');
+  if (!rawUrl || !token) throw new Error('Home Assistant URL aur Token pehle save karo.');
+  const cleanUrl = assertSecureEndpoint(rawUrl, true);
   return { url: cleanUrl, token: token.trim() };
 }
 

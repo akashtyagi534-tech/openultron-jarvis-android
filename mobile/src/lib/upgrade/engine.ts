@@ -71,7 +71,9 @@ const SNAPSHOTS_KEY = 'jarvis.ultra.configSnapshots.v1';
 // Explicitly safe non-secret localStorage prefixes for rollback snapshots (NEVER keys/tokens).
 const SNAPSHOT_KEYS = [
   'ultron.jarvis.settings',
-  'ultron.jarvis.extPrefs',
+  'jarvis.extended.prefs',
+  'jarvis.ai.providerPriority.v1',
+  'jarvis.content_pipeline.config',
   'jarvis.ultra.smartRules.v1',
   'jarvis.ultra.taskQueue.v1',
   'jarvis.ultra.socialCalendar.v1',

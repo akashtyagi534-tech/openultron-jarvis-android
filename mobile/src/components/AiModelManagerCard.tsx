@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BarChart3, Cpu, Moon, Scale, ShieldCheck, Sun, Trash2 } from 'lucide-react';
+import { BarChart3, Cpu, HeartPulse, Moon, Scale, ShieldCheck, Sun, Trash2 } from 'lucide-react';
 import {
   PROVIDERS,
+  checkAllProvidersHealth,
   compareModels,
   type ModelCompareResult,
   type Provider,
+  type ProviderHealthResult,
   type RoutingMode,
 } from '../lib/ai/router';
 import {
@@ -36,6 +38,8 @@ export function AiModelManagerCard() {
   const [cmpPrompt, setCmpPrompt] = useState('');
   const [cmpRows, setCmpRows] = useState<ModelCompareResult[]>([]);
   const [cmpBusy, setCmpBusy] = useState(false);
+  const [healthRows, setHealthRows] = useState<ProviderHealthResult[]>([]);
+  const [healthBusy, setHealthBusy] = useState(false);
   const [err, setErr] = useState('');
 
   const sync = useCallback(() => {
@@ -62,6 +66,20 @@ export function AiModelManagerCard() {
     setExt(saveExtendedPrefs({ appearance: next }));
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.appearance = next;
+    }
+  };
+
+  const runHealthCheck = async () => {
+    setErr('');
+    setHealthBusy(true);
+    try {
+      const rows = await checkAllProvidersHealth();
+      setHealthRows(rows);
+      if (!rows.length) setErr('Health check ke liye pehle kam se kam 1 API key add karo.');
+    } catch (ex) {
+      setErr(msg(ex));
+    } finally {
+      setHealthBusy(false);
     }
   };
 
@@ -125,7 +143,12 @@ export function AiModelManagerCard() {
 
         {/* Supported Providers Matrix (Free vs Paid clearly labeled) */}
         <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 8 }}>
-          <b style={{ fontSize: 12 }}>Supported Providers ({Object.keys(PROVIDERS).length})</b>
+          <div className="sa-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+            <b style={{ fontSize: 12 }}>Supported Providers ({Object.keys(PROVIDERS).length})</b>
+            <button type="button" className="sa-btn sm" disabled={healthBusy} onClick={() => void runHealthCheck()}>
+              <HeartPulse size={12} aria-hidden /> {healthBusy ? 'Checking…' : 'Check Key Health'}
+            </button>
+          </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 5 }}>
             {(Object.keys(PROVIDERS) as Provider[]).map((p) => {
               const info = PROVIDERS[p];
@@ -136,6 +159,15 @@ export function AiModelManagerCard() {
               );
             })}
           </div>
+          {healthRows.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6 }}>
+              {healthRows.map((h) => (
+                <small key={h.id} className={h.ok ? 'sa-ok' : 'sa-err'} style={{ fontSize: 11 }}>
+                  {h.ok ? '●' : '✕'} <b>{h.name}</b>: {h.ok ? `OK (${h.latencyMs}ms)` : `${h.error || 'Failed'} (${h.latencyMs}ms)`}
+                </small>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Multi-Model Side-by-Side Comparison */}

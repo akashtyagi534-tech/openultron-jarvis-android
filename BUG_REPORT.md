@@ -1,0 +1,18 @@
+# JARVIS ULTRA — Verified Bug Report
+
+Discovered directly by static inspection of baseline commit `5f03bdc` (`v1.2.39`):
+
+| ID | Severity | File & Line | Symptom / Root Cause | Status |
+| :--- | :---: | :--- | :--- | :---: |
+| **BUG-01** | **High** | `mobile/src/lib/ai/router.ts:275,310` | `callProvider()` performed `fetch()` calls with **no request timeout (`AbortSignal.timeout`)**, allowing a stalled provider to hang failover indefinitely. | **Fixed** |
+| **BUG-02** | **High** | `mobile/src/lib/upgrade/engine.ts:74` | `SNAPSHOT_KEYS` referenced nonexistent key `'ultron.jarvis.extPrefs'` instead of `'jarvis.extended.prefs'` (used by `jarvis-prefs.ts`), silently omitting extended preferences (`brainMode`, `aiRoutingMode`, `ownerTitle`, `shakeEnabled`, etc.) from rollback snapshots. Also omitted `'jarvis.content_pipeline.config'` and `'jarvis.ai.providerPriority.v1'`. | **Fixed** |
+| **BUG-03** | **High** | `mobile/android/app/build.gradle:21-25` | `defaultConfig` did not explicitly declare `targetSdkVersion rootProject.ext.targetSdkVersion`, relying on implicit defaults instead of `variables.gradle` (`37`). | **Fixed** |
+| **BUG-04** | **Medium** | `mobile/src/lib/ecosystem/smartHome.ts:25-26` | Accepted plain `http://` URLs for **any** remote host (not just loopback/LAN), risking plaintext transmission of a Home Assistant Long-Lived Access Token over the public internet. | **Fixed** |
+| **BUG-05** | **Medium** | `mobile/android/app/src/main/java/com/ultron/mobile/automation/FloatingOrbService.java:409` | `OrbView.onDraw()` unconditionally called `postInvalidateDelayed(50)` (~20 fps) even when `voiceState` was `IDLE`, wasting battery while idle. | **Fixed** |
+| **BUG-06** | **Medium** | `MainActivity.java`, `FloatingOrbService.java`, `JarvisVoiceService.java` | Multiple silent `catch (Exception ignored)` blocks swallowed runtime failures (`registerReceiver`, `evaluateJavascript`, `addView`, `SpeechRecognizer.startListening`, `AudioRecord`, `AudioFocus`, `WakeLock`, notification updates), hindering field debugging. | **Fixed** |
+| **BUG-07** | **Medium** | `mobile/src/lib/ai/router.ts` | Lacked user-configurable provider priority ordering, lightweight provider health probing (`checkProviderHealth` / `checkAllProvidersHealth`), and SSE streaming (`streamRoutedCloudFirst`) in the central router. | **Fixed** |
+| **BUG-08** | **Medium** | `.github/workflows/android.yml:69` | Ran `npm test` without `--testTimeout=15000`, risking transient 5 s timeouts on contended CI runners. | **Fixed** |
+| **BUG-09** | **Low** | `JarvisVoiceService.java` & `AndroidManifest.xml` | Active Bluetooth headset SCO audio routing on Android 12+ requires `BLUETOOTH_CONNECT` runtime permission (currently only legacy `BLUETOOTH` is declared). Added permissionless `hasBluetoothInputDevice()` detection; full SCO forcing left opt-in to avoid silent permission escalation. | **Documented (Opt-in)** |
+| **BUG-10** | **Low** | `mobile/android/app/src/test/.../ExampleUnitTest.java`, `androidTest/.../ExampleInstrumentedTest.java` | Native Android JUnit and Espresso suites contain template stubs only (`2 + 2 == 4`). | **Open (Backlog)** |
+| **BUG-11** | **Low** | `.github/workflows/android.yml` | GitHub Actions uses Node 20-targeted action majors (`checkout@v4`, `setup-node@v4`, `upload-artifact@v4`, `softprops/action-gh-release@v2`), emitting deprecation annotations on Node 24 runners. | **Open (Non-blocking)** |
+| **BUG-12** | **Low** | `mobile/src/lib/ai/router.ts` vs `mobile/src/lib/orchestrator.ts` | Privacy local endpoint is supported in `orchestrator.ts` (`askLocalLlm`), while custom remote OpenAI-compatible chat endpoints live in `brain.ts` rather than unified inside `router.ts` pool entries. | **Open (Backlog)** |
