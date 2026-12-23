@@ -510,7 +510,7 @@ public class SafFilesPlugin extends Plugin {
                     item.put("isDir", isDir);
                     item.put("size", size);
                     item.put("mtime", mtime);
-                    out.put(item);
+                    out.add(item);
                 }
             }
         }
