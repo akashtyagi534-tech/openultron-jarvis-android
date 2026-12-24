@@ -39,6 +39,8 @@ export function assistantIdentityPrompt(name?: string, ownerTitle?: string): str
     `Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ` +
     `Never give fake assurances like "backend mein set ho raha hai" or claim an update/build is installed or running unless the real updater tool checked GitHub Releases. ` +
     `Answer naturally in smooth, short Hindi/Hinglish without choppy sentence fragments. ` +
+    `You have built-in tools for GitHub Releases/app update checks and the GitHub Repo Registry (repo_registry.json). When asked to check updates, check GitHub, or check your own version, use {"action":"check_update"}; when asked about indexed repos or repo_registry, use {"action":"repo_registry"}. ` +
+    `Never claim you lack a GitHub/update tool before trying the available app tool. Stay warm, helpful, respectful, and playful — never sarcastic, rude, or dismissive. ` +
     `When the user asks you to open an app, search, play music, schedule a task, or message someone, return a structured tool action JSON block (e.g. {"action":"open_app","app":"instagram"}) instead of refusing.`
   );
 }
@@ -133,7 +135,9 @@ export type StructuredToolAction =
   | { action: 'search'; query: string }
   | { action: 'schedule'; time: string; recurrence?: 'daily' | 'once'; command: string }
   | { action: 'screen_vision'; ask?: string }
-  | { action: 'camera_vision'; ask?: string };
+  | { action: 'camera_vision'; ask?: string }
+  | { action: 'check_update' }
+  | { action: 'repo_registry'; query?: string };
 
 /**
  * Extract an optional structured tool action JSON returned by an AI model.
@@ -199,6 +203,31 @@ export function extractStructuredAction(text: string): StructuredToolAction | nu
     }
     if (action === 'cameravision' || action === 'camera') {
       return { action: 'camera_vision', ask: typeof obj.ask === 'string' ? obj.ask.trim() : undefined };
+    }
+    if (
+      action === 'checkupdate' ||
+      action === 'updatecheck' ||
+      action === 'checkupdates' ||
+      action === 'github' ||
+      action === 'githubcheck' ||
+      action === 'checkgithub' ||
+      action === 'githubrelease' ||
+      action === 'appupdate' ||
+      action === 'versioncheck' ||
+      action === 'selfcheck'
+    ) {
+      return { action: 'check_update' };
+    }
+    if (
+      action === 'reporegistry' ||
+      action === 'githubrepos' ||
+      action === 'repos' ||
+      action === 'repolist' ||
+      action === 'listrepos' ||
+      action === 'searchrepo'
+    ) {
+      const qRaw = obj.query ?? obj.q ?? obj.search;
+      return { action: 'repo_registry', ...(typeof qRaw === 'string' && qRaw.trim() ? { query: qRaw.trim() } : {}) };
     }
     return null;
   } catch {

@@ -50,6 +50,7 @@ import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom
 import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
 import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, triggerUpdateCheck } from '../updater';
+import { loadRepoRegistry, searchRepoRegistry } from '../repos/githubRegistry';
 import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
 import {
@@ -135,12 +136,16 @@ const appLabel = (pkg: string): string =>
 const truthSystem = (assistantName: string): string =>
   `${assistantIdentityPrompt(assistantName)} ` +
   'Never claim you already performed a phone action without returning its structured tool action JSON. ' +
+  'You DO have built-in GitHub release/update check and repo_registry tools — never claim "mere paas tool nahi hai". ' +
   'Available JSON actions: {"action":"open_app","app":"instagram|whatsapp|youtube|gemini|chatgpt|gmail|antigem"}, ' +
   '{"action":"message","app":"whatsapp|instagram","to":"name","message":"text"}, ' +
   '{"action":"play_music","query":"song"}, ' +
   '{"action":"camera_vision","ask":"question"}, ' +
   '{"action":"screen_vision","ask":"question"}, ' +
-  '{"action":"search","query":"topic"}.';
+  '{"action":"search","query":"topic"}, ' +
+  '{"action":"check_update"}, ' +
+  '{"action":"repo_registry","query":"optional search"}. ' +
+  'Never be sarcastic, rude, or dismissive.';
 
 async function readAlerts(app?: TargetApp): Promise<AgentReply> {
   const st = await UltronAutomation.status().catch(() => null);
@@ -726,24 +731,58 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         const found = await checkGitHubReleaseUpdate();
         if (!found) {
           const rel = await latestGitHubRelease().catch(() => null);
-          const tagInfo = rel?.tag ? ` (latest GitHub Release: ${rel.tag})` : '';
+          const tagInfo = rel?.tag
+            ? ` Latest GitHub release tag: ${rel.tag}.`
+            : ' Latest GitHub release tag abhi fetch nahi hua.';
           return {
-            text: `${owner}, installed version v${current.version} (code ${current.versionCode}) hai — aap latest release par ho${tagInfo}. Settings → Build & Update Status me details dekh sakte ho.`,
+            text: `${owner}, GitHub Releases check ho gaya — installed v${current.version} (versionCode ${current.versionCode}) vs latest GitHub release${tagInfo} Aap latest version par ho.`,
             agent: activeAgent,
           };
         }
         triggerUpdateCheck();
+        const latestCode = found.versionCode ? `, versionCode ${found.versionCode}` : '';
         return {
-          text: `${owner}, naya update v${found.version} available hai (installed: v${current.version})! Screen ya Settings → Build & Update Status me "Check & Install Update" tap karo.`,
+          text: `${owner}, GitHub Releases check ho gaya — naya update available hai: latest ${found.tag} (v${found.version}${latestCode}) vs installed v${current.version} (versionCode ${current.versionCode}). Update prompt screen par ready hai — "Check & Install Update" tap karo.`,
           agent: activeAgent,
         };
       } catch (e) {
         const current = await getInstalledVersion().catch(() => ({ version: '?', versionCode: 0 }));
         return {
-          text: `Installed v${current.version}. GitHub release check fail hua: ${short(errMsg(e), 120)}`,
+          text: `Installed v${current.version} (versionCode ${current.versionCode}). GitHub release check fail hua: ${short(errMsg(e), 120)}`,
           agent: activeAgent,
         };
       }
+    }
+    case 'repoRegistry': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      deps.onStatus?.('GitHub repo_registry.json check kar raha hoon…');
+      const all = loadRepoRegistry();
+      if (!all.length) {
+        return {
+          text: `${owner}, repo_registry.json abhi empty hai — abhi koi GitHub repo indexed nahi hai. Settings → GitHub Repo Registry me repo URL add karo, phir main yahin se list/search kar sakti hoon.`,
+          agent: activeAgent,
+        };
+      }
+      if (intent.query) {
+        const hits = searchRepoRegistry(intent.query, all).slice(0, 5);
+        if (!hits.length) {
+          return {
+            text: `${owner}, repo_registry.json me "${short(intent.query, 60)}" ke liye koi match nahi mila (total ${all.length} repos indexed hain).`,
+            agent: activeAgent,
+          };
+        }
+        const lines = hits.map((h) => `${h.entry.name}${h.entry.purpose ? ` — ${short(h.entry.purpose, 80)}` : ''}`);
+        return {
+          text: `${owner}, repo_registry.json me ${hits.length} match mile: ${lines.join('; ')}.`,
+          agent: activeAgent,
+        };
+      }
+      const lines = all.slice(0, 8).map((r) => `${r.name}${r.purpose ? ` (${short(r.purpose, 60)})` : ''}`);
+      const more = all.length > 8 ? ` aur ${all.length - 8} more` : '';
+      return {
+        text: `${owner}, repo_registry.json me ${all.length} repo indexed hain: ${lines.join('; ')}${more}.`,
+        agent: activeAgent,
+      };
     }
     case 'voiceClone': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
@@ -1370,6 +1409,12 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         }
         if (action.action === 'screen_vision') {
           return runIntent({ kind: 'screen', ask: action.ask || intent.text }, deps);
+        }
+        if (action.action === 'check_update') {
+          return runIntent({ kind: 'checkUpdate' }, deps);
+        }
+        if (action.action === 'repo_registry') {
+          return runIntent({ kind: 'repoRegistry', ...(action.query ? { query: action.query } : {}) }, deps);
         }
       }
       const withSource = sources.length

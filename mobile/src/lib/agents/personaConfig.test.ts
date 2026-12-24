@@ -67,5 +67,8 @@ describe('Memory -> Hacker migration & Master Persona prompts', () => {
     }
     expect(PERSONA_PROMPTS.jarvis).toContain('Hacker, Biz, Sentinel, and Dilruba');
     expect(PERSONA_PROMPTS.hacker).toContain('formerly Memory');
+    expect(PERSONA_PROMPTS.dilruba).toContain('NEVER sarcastic, rude, dismissive');
+    expect(PERSONA_PROMPTS.dilruba).toContain('Always try the available app tool/intent first');
+    expect(buildAgentSystemPrompt('dilruba')).toContain('{"action":"check_update"}');
   });
 });

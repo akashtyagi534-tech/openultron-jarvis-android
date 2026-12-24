@@ -87,6 +87,7 @@ export type Intent =
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
   | { kind: 'geminiUpgrade'; topic: string }
   | { kind: 'checkUpdate' }
+  | { kind: 'repoRegistry'; query?: string }
   | { kind: 'voiceClone'; name?: string; agent?: AgentId }
   | { kind: 'visualPlay'; app?: string; goal: string }
   | { kind: 'fulfillment'; domain: 'flight' | 'ride' | 'shopping'; request: string }
@@ -229,9 +230,49 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'warRoom', action: 'start' };
   }
 
+  // 0a0a0. GitHub Repo Registry (repo_registry.json) callable tool for every agent.
+  // Matches explicit registry/repo-list asks, never generic "GitHub check karo"
+  // (which is the app release/update check right below).
+  const repoRegistryCue =
+    /\b(?:repo[_\s-]*registry|repo_registry\.json|registered\s+repos?|repos?\s+(?:list|dikhao|dikha\s*do|show)|mere\s+repos?|github\s+repos?\s+(?:list|dikhao|show)|kitne\s+repos?|list\s+repos?)\b/i.test(
+      low,
+    ) ||
+    /\b(?:search|find|dhoondo|dhoondho)\b[^.?!]{0,24}\b(?:repo[_\s-]*registry|registered\s+repos?)\b/i.test(low);
+  if (repoRegistryCue) {
+    const qMatch =
+      clean.match(/\b(?:for|about)\s*[:\-]?\s*(.+)$/i) ??
+      clean.match(/\b(?:search|find|dhoondo|dhoondho)\s+[:\-]?\s*(.+)$/i);
+    let rawQuery = (qMatch?.[1] ?? '').trim();
+    if (rawQuery) {
+      rawQuery = rawQuery
+        .replace(/^(?:repo[_\s-]*registry|repo_registry\.json|registered\s+repos?|repos?|github\s+repos?)\s*/i, '')
+        .trim();
+      if (/^(?:for|about|mein|me|query)\b/i.test(rawQuery)) rawQuery = rawQuery.replace(/^(?:for|about|mein|me|query)\s*/i, '');
+    }
+    const query =
+      rawQuery && !/^(?:repo[_\s-]*registry|repo_registry\.json|registered\s+repos?|repos?|list|dikhao|show)$/i.test(rawQuery)
+        ? cleanText(rawQuery)
+        : undefined;
+    return { kind: 'repoRegistry', ...(query ? { query } : {}) };
+  }
+
   // 0a0a. Real Build & OTA Update Status check (never give fake "backend update" chat replies).
+  // Covers "update check karo", "GitHub check karo", "apne andar check karo" for all 9 agents.
+  const explicitRepoReview = /\b(?:repo(?:sitory)?\s+(?:review|audit|structure)|code\s+review)\b/i.test(low);
+  const githubUpdateCue =
+    /\bgithub\b[^.?!]{0,32}\b(?:check|dekh(?:o|lo)|verify|update|release|version|latest|naya|new)\b/i.test(low) ||
+    /\b(?:check|dekh(?:o|lo)|verify)\b[^.?!]{0,24}\bgithub\b/i.test(low);
+  const selfUpdateCue =
+    /\b(?:apne|apna|apni|khud(?:\s*ko)?|self|app)\s+(?:andar|mein|me|ko)\b[^.?!]{0,18}\b(?:check|dekh(?:o|lo)|verify|update|version)\b/i.test(low) ||
+    /\b(?:khud|self|app)\s+(?:ko\s+)?(?:check|dekh(?:o|lo)|verify|update)\b/i.test(low) ||
+    /\b(?:version|version\s*code|build)\s+(?:check|kya\s+hai|batao|dekho)\b/i.test(low);
+  const notNoteUpdate = !/\b(?:note|notes|yaad\s+(?:rakh|kar)|remember|reminder)\b/i.test(low);
   if (
-    /(?:check\s+(?:for\s+)?updates?|update\s+check(?:\s+karo|\s+kar\s*do)?|app\s+(?:ko\s+)?update(?:\s+karo|\s+kar\s*do)?|naya\s+update\s+(?:check|dekho|hai\s+kya|aaya\s+kya)|latest\s+(?:update|release)|implement\s+ho\s+gaya\s+kya|update\s+hua\s+kya|build\s+status|version\s+(?:kya\s+hai|batao|check))/i.test(low)
+    !explicitRepoReview &&
+    notNoteUpdate &&
+    (githubUpdateCue ||
+      selfUpdateCue ||
+      /(?:check\s+(?:for\s+)?updates?|update\s+check(?:\s+karo|\s+kar\s*do)?|app\s+(?:ko\s+)?update(?:\s+karo|\s+kar\s*do)?|naya\s+update\s+(?:check|dekho|hai\s+kya|aaya\s+kya)|(?:naya|new)\s+(?:update|release|version)|update\s+(?:aaya|available|aa\s*gaya)|latest\s+(?:update|release)|implement\s+ho\s+gaya\s+kya|update\s+hua\s+kya|build\s+status|version\s+(?:kya\s+hai|batao|check))/i.test(low))
   ) {
     return { kind: 'checkUpdate' };
   }

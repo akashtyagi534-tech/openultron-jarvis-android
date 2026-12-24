@@ -332,6 +332,18 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('implement ho gaya kya')).toEqual({ kind: 'checkUpdate' });
     expect(parseCommand('update hua kya')).toEqual({ kind: 'checkUpdate' });
     expect(parseCommand('build status')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('GitHub check karo')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('github par latest release dekho')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('apne andar check karo')).toEqual({ kind: 'checkUpdate' });
+    expect(parseCommand('khud ko check karo')).toEqual({ kind: 'checkUpdate' });
+    // Repo registry asks stay separate from update checks; generic "apna khana check" is untouched.
+    expect(parseCommand('repo_registry.json dikhao')).toEqual({ kind: 'repoRegistry' });
+    expect(parseCommand('mere repos list karo')).toEqual({ kind: 'repoRegistry' });
+    expect(parseCommand('search repo_registry for whatsapp')).toEqual({
+      kind: 'repoRegistry',
+      query: 'whatsapp',
+    });
+    expect(parseCommand('apna khana check karo').kind).not.toBe('checkUpdate');
     expect(parseCommand('Amit big basket ki chat open karo')).toEqual({
       kind: 'whatsapp',
       to: 'Amit big basket',

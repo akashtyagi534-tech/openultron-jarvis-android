@@ -66,6 +66,7 @@ vi.mock('./research', () => ({
 vi.mock('../updater', () => ({
   checkGitHubReleaseUpdate: vi.fn(async () => ({ version: '1.3.0', versionCode: 130, tag: 'v1.3.0' })),
   getInstalledVersion: vi.fn(async () => ({ version: '1.2.21', versionCode: 120 })),
+  latestGitHubRelease: vi.fn(async () => ({ tag: 'v1.2.21', version: '1.2.21', apkAsset: null })),
   triggerUpdateCheck: vi.fn(),
 }));
 
@@ -282,6 +283,56 @@ describe('executor — honest real-tool behaviour', () => {
     expect(updater.checkGitHubReleaseUpdate).toHaveBeenCalled();
     expect(updater.triggerUpdateCheck).toHaveBeenCalled();
     expect(reply.text).toContain('1.3.0');
+
+    for (const phrase of ['GitHub check karo', 'apne andar check karo']) {
+      vi.clearAllMocks();
+      const r = await runIntent(parseCommand(phrase));
+      expect(updater.checkGitHubReleaseUpdate).toHaveBeenCalled();
+      expect(r.text).toContain('1.3.0');
+      expect(r.text).not.toMatch(/tool nahi/i);
+    }
+  });
+
+  it('reports exact installed vs latest GitHub release when already up to date', async () => {
+    const updater = await import('../updater');
+    vi.mocked(updater.checkGitHubReleaseUpdate).mockResolvedValueOnce(null);
+    const reply = await runIntent({ kind: 'checkUpdate' });
+    expect(reply.text).toContain('installed v1.2.21 (versionCode 120)');
+    expect(reply.text).toContain('Latest GitHub release tag: v1.2.21');
+    expect(reply.text).toContain('latest version');
+    expect(updater.triggerUpdateCheck).not.toHaveBeenCalled();
+  });
+
+  it('answers repo_registry list/search commands and structured repo_registry tool actions', async () => {
+    const { saveRepoRegistry } = await import('../repos/githubRegistry');
+    const empty = await runIntent({ kind: 'repoRegistry' });
+    expect(empty.text).toContain('repo_registry.json abhi empty');
+
+    saveRepoRegistry([
+      {
+        name: 'openultron-android',
+        repo_url: 'https://github.com/akashtyagi534-tech/openultron-jarvis-android',
+        raw_base_url: 'https://raw.githubusercontent.com/akashtyagi534-tech/openultron-jarvis-android/main/',
+        purpose: 'Android Jarvis HUD app',
+        tags: ['android', 'jarvis'],
+        last_indexed: new Date().toISOString(),
+        default_branch: 'main',
+      },
+    ]);
+    const list = await runIntent(parseCommand('repo_registry.json dikhao'));
+    expect(list.text).toContain('openultron-android');
+    const search = await runIntent(parseCommand('search repo_registry for jarvis'));
+    expect(search.text).toContain('1 match');
+    expect(search.text).toContain('openultron-android');
+
+    const orch = await import('../orchestrator');
+    vi.mocked(orch.askWithMemoryWithAction).mockResolvedValueOnce({
+      text: '',
+      action: { action: 'check_update' },
+      sources: [],
+    });
+    const viaChat = await runIntent({ kind: 'chat', text: 'Dilruba update check karo' });
+    expect(viaChat.text).toContain('1.3.0');
   });
 
   it('cycles agents on generic Hinglish switch phrases and handles permanentSave/permanentRecall', async () => {

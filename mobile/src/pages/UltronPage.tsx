@@ -1460,6 +1460,12 @@ export function UltronPage() {
           } else if (toolAction.action === 'screen_vision') {
             const r = await runIntent({ kind: 'screen', ask: toolAction.ask || text });
             actionReplyText = r.text;
+          } else if (toolAction.action === 'check_update') {
+            const r = await runIntent({ kind: 'checkUpdate' });
+            actionReplyText = r.text;
+          } else if (toolAction.action === 'repo_registry') {
+            const r = await runIntent({ kind: 'repoRegistry', ...(toolAction.query ? { query: toolAction.query } : {}) });
+            actionReplyText = r.text;
           }
         } catch (e) {
           actionReplyText = `Action fail hua: ${(e as Error)?.message || String(e)}`;

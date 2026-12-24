@@ -9,6 +9,10 @@ describe('identity — strict prompt & safe vendor filter', () => {
     expect(p).toContain('Do NOT start every reply with "Bolo Boss"');
     expect(p).toContain('NOT Nemotron');
     expect(p).toContain('structured tool action JSON');
+    expect(p).toContain('{"action":"check_update"}');
+    expect(p).toContain('repo_registry.json');
+    expect(p).toContain('Never claim you lack a GitHub/update tool');
+    expect(p).toContain('never sarcastic, rude, or dismissive');
     expect(stripLeadingForcedOpener('Bolo Boss, aaj ka plan ready hai.')).toBe('Aaj ka plan ready hai.');
     expect(stripLeadingForcedOpener('Haan ji Boss, main sun rahi hoon.')).toBe('Main sun rahi hoon.');
     expect(sanitizeAssistantName('Dilrubaln')).toBe('Dilruba');
@@ -64,6 +68,12 @@ describe('identity — strict prompt & safe vendor filter', () => {
     expect(
       stripVendorSelfIntro('Theek hai Boss! {"action":"sendmessage","contact":"Amit","message":"Hi"}', 'Jarvis'),
     ).toBe('Theek hai Boss!');
+    expect(extractStructuredAction('{"action":"check_update"}')).toEqual({ action: 'check_update' });
+    expect(extractStructuredAction('{"action":"github_release"}')).toEqual({ action: 'check_update' });
+    expect(extractStructuredAction('{"action":"repo_registry","query":"voice"}')).toEqual({
+      action: 'repo_registry',
+      query: 'voice',
+    });
     expect(extractStructuredAction('Normal Hindi reply')).toBeNull();
   });
 });
