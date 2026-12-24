@@ -22,6 +22,7 @@ import {
   Shield,
   Sparkles,
   Square,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -44,6 +45,7 @@ import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
+import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string };
@@ -296,6 +298,15 @@ export function PhoneHud(p: {
           title="GitHub Repo Registry — add a repo URL and secure GITHUB_TOKEN"
         >
           <GitBranch size={11} aria-hidden /> GITHUB REPO
+        </button>
+        <button
+          type="button"
+          className="ph-pill ph-clone-btn"
+          onClick={openVoiceCloneDialog}
+          aria-label="Upload / Clone Voice"
+          title="Upload / Clone Voice — clone any audio sample via Render velvetvoice-api and assign to Jarvis / Hacker / Dilruba / all 9 agents"
+        >
+          <Upload size={11} aria-hidden /> UPLOAD / CLONE VOICE
         </button>
         {p.onToggleBgService && (
           <button
@@ -612,6 +623,7 @@ const CSS = `
 .ph-wake-btn.free{background:rgba(61,245,139,.18);border-color:rgba(61,245,139,.55);color:#b9ffd5}
 .ph-tools-btn{background:var(--acc);color:#021018;border-color:transparent}
 .ph-repo-btn{background:color-mix(in srgb,var(--acc) 22%,rgba(0,0,0,.4));border-color:var(--acc);color:#fff}
+.ph-clone-btn{background:var(--acc);border-color:transparent;color:#021018;font-weight:800}
 .ph-ram-pill{gap:5px;border-color:color-mix(in srgb,var(--acc2) 45%,transparent);color:#ffd29d}
 .ph-ram-bars{display:inline-flex;gap:1.5px;align-items:flex-end;height:11px}
 .ph-ram-bars i{width:3px;height:100%;border-radius:1px;background:rgba(255,154,46,.18)}

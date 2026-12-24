@@ -35,6 +35,7 @@ import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 import { PortalDeviceControlCard } from './PortalDeviceControlCard';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
+import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -48,6 +49,20 @@ export function MobileExtras() {
   return (
     <div className="mx">
       <style>{CSS}</style>
+      <section className="mx-sec" aria-label="Upload / Clone Voice">
+        <header className="mx-head">
+          <h3>Upload / Clone Voice</h3>
+        </header>
+        <p className="mx-hint">
+          Upload any WAV / MP3 / M4A audio sample (3s–3m). Clones your voice via the live Render VelvetVoice API
+          (velvetvoice-api.onrender.com) and assigns it to Jarvis or any of the 9 agents — including Hacker and Dilruba.
+        </p>
+        <div className="mx-actions">
+          <button type="button" className="mx-primary" onClick={openVoiceCloneDialog}>
+            Upload / Clone Voice
+          </button>
+        </div>
+      </section>
       <section className="mx-sec" aria-label="GitHub Repo Registry">
         <header className="mx-head">
           <h3>GitHub Repo Registry</h3>
