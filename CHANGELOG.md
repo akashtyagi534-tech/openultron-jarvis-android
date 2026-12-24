@@ -1,5 +1,18 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA v3.0 — GitHub Repo Registry, 3-Tier Resolver, Targeted-Default Swarm, Identity Guard & Posting Advisor (`v1.2.51`)
+- **Backup Baseline:** Prior release `v1.2.50` (commit `1e3ae1b`). All existing features, 9 core agents, Dilruba voice ID `06llJPvI62CjqSWOX9Gp`, Voice Lab and updater retained.
+- **Permissions Note:** Zero new Android permissions and no new dependencies (`AndroidManifest.xml` untouched).
+- **Dynamic GitHub Repo Registry (`lib/repos/githubRegistry.ts`):** Zero-clone ingestion of metadata + README + top-level contents via GitHub API/raw URLs with `Authorization: Bearer` from `GITHUB_TOKEN` env (where available) or Keystore `github.token`. Token never logged; errors are scrubbed. Lightweight local `repo_registry` entries `{name, repo_url, raw_base_url, purpose, tags, last_indexed, …}`. Read-only by default; `writeRepoFile` throws unless `confirmed: true` and never sends a request otherwise.
+- **Catalog Parsers/Store (`lib/repos/catalogParsers.ts`, `catalogStore.ts`):** Parses public-apis (JSON or README tables), awesome-chatgpt-prompts README sections and free-for-dev README bullets; local search over APIs/prompts/services with Auth: No + HTTPS: Yes prioritisation; indexing pulls from the matching repo already in the registry.
+- **3-Tier Resolution Engine (`lib/ai/threeTier.ts`):** Strict order Tier 1 local registry/catalogs → Tier 2 configured live search connectors → Tier 3 cloud synthesis; complex/coding/content queries use Tier 1/2 context for synthesis; returns answers with sources + per-tier trace and honest failure when all tiers fail.
+- **Swarm Conditional Broadcasting (`lib/ecosystem/swarm.ts`):** Targeted-by-default `resolveCommandTargets`; explicit swarm activation only on phrases like "all devices/agents work together" / "sab devices milke"; `assignTaskToNode` + `dispatchSwarmCommand` create/assign one task per selected online authorized node.
+- **Publishing Identity Guard + WhatsApp Drafts (`lib/social/accountGuard.ts`):** Verifies normalized active handle/page id against the designated target; blocks publish on mismatch/unverified with manual switch steps (no automated credential/account switching). Phone normalization + `wa.me` draft links.
+- **Posting-Time Advisory (`lib/social/scheduling.ts`):** Peak-hour ranking from caller-supplied local engagement history (≥3 samples) with labelled generic fallback windows.
+- **Settings UI (`components/JarvisUltraPanel.tsx`):** New `Repos` and `3-Tier` tabs plus a targeted-by-default swarm command router in the `Swarm` tab.
+- **Not implemented / limited (honest):** auto profile switching, WhatsApp Status/Channel publishing, live swarm network transport, bundled on-device LLM runtime, automatic platform engagement analytics, and unattended live multi-platform publishing (still approval-gated and credential-dependent).
+- **Tests:** Added `githubRegistry.test.ts`, `catalogs.test.ts`, `threeTier.test.ts`, `accountGuard.test.ts` and 5 swarm broadcasting tests. Full suite: **646/646 passing**; `tsc -b` clean; Vite production build + `cap sync android` verified.
+
 ## JARVIS ULTRA Planning Docs + Data Saver, Trend Scanner, Swarm Manager, Local AI Fit & Sentiment (`v1.2.50`)
 - **Backup Baseline:** Prior release `v1.2.49` (commit `544bed7`). All existing Phase 1–8 features, 9 core agents, Dilruba voice ID `06llJPvI62CjqSWOX9Gp`, VelvetVoice Voice Lab and in-app updater retained.
 - **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched). No new dependencies.

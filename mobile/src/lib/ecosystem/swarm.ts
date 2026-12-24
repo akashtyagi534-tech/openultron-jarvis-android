@@ -520,3 +520,194 @@ export function clearSwarmState(): void {
   writeJson(SWARM_PAIRING_KEY, null);
   emit();
 }
+
+/* ------------------------------------------------------------------ */
+/* Conditional broadcasting (default = targeted)                       */
+/* ------------------------------------------------------------------ */
+
+export type BroadcastMode = 'targeted' | 'swarm';
+
+export type SwarmCommandPlan = {
+  mode: BroadcastMode;
+  /** Node ids selected for this command (empty when nothing valid matched). */
+  targets: string[];
+  reason: string;
+  /** True only when the command explicitly asked all devices/agents to work together. */
+  explicitSwarm: boolean;
+};
+
+/**
+ * Detect an EXPLICIT full-swarm activation command. Absence of this phrase
+ * always keeps execution targeted. Supports English + Hindi/Hinglish forms.
+ */
+export function isExplicitSwarmCommand(text: string): boolean {
+  const t = (text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!t) return false;
+  return (
+    /\b(all|every|sab|sabhi|saare|saarey|sari|poori|puri)\s+(the\s+)?(devices?|nodes?|agents?|phones?|team|swarm|network)\b/.test(t) ||
+    /\b(all|sab|sabhi)\s+(devices?|nodes?|agents?|phones?)?\s*(milke|mil kar|saath|together)\b/.test(t) ||
+    /\b(work|kaam)\s+(together|milke|mil kar|saath)\b/.test(t) ||
+    /\bswarm\s+(mode|task|broadcast|activate|activation|all)\b/.test(t) ||
+    /\bactivate\s+(the\s+)?swarm\b/.test(t)
+  );
+}
+
+/**
+ * Decide which nodes a command should run on.
+ *
+ * Default is TARGETED: an explicitly named node (by id or name) — or an
+ * explicit `targetNodeId` — is required. The full network is selected ONLY
+ * when the command explicitly asks all devices/agents to work together.
+ * Offline, revoked and incapable nodes are never targeted.
+ */
+export function resolveCommandTargets(
+  command: string,
+  nodes: SwarmNode[],
+  opts: { targetNodeId?: string; requiredCapability?: SwarmCapability; now?: number } = {},
+): SwarmCommandPlan {
+  const now = opts.now ?? Date.now();
+  const timeout = loadSwarmSettings().heartbeatTimeoutMs;
+  const eligible = nodes.filter((n) => {
+    if (nodeStatus(n, now, timeout) !== 'online') return false;
+    if (opts.requiredCapability && !n.capabilities.includes(opts.requiredCapability)) return false;
+    return true;
+  });
+
+  const explicitSwarm = isExplicitSwarmCommand(command);
+  if (explicitSwarm) {
+    if (!eligible.length) {
+      return {
+        mode: 'swarm',
+        targets: [],
+        explicitSwarm: true,
+        reason: 'Swarm activation requested, but no online authorized node matches the required capability.',
+      };
+    }
+    return {
+      mode: 'swarm',
+      targets: eligible.map((n) => n.id),
+      explicitSwarm: true,
+      reason: `Explicit swarm activation: sending to ${eligible.length} online node(s).`,
+    };
+  }
+
+  // Targeted path: explicit node id wins.
+  let namedIds: string[] = [];
+  const explicitId = opts.targetNodeId?.trim();
+  if (explicitId) {
+    namedIds = [explicitId];
+  } else {
+    const lower = (command || '').toLowerCase();
+    const matched = nodes.filter(
+      (n) => lower.includes(n.id.toLowerCase()) || (n.name && lower.includes(n.name.toLowerCase())),
+    );
+    namedIds = matched.map((n) => n.id);
+    if (matched.length > 1) {
+      // Multiple node names present in one command → still targeted, to those named nodes only.
+      namedIds = matched.map((n) => n.id);
+    }
+  }
+
+  if (!namedIds.length) {
+    return {
+      mode: 'targeted',
+      targets: [],
+      explicitSwarm: false,
+      reason:
+        'Targeted mode: no device or agent was explicitly named — refusing to broadcast. Name a node explicitly, or say "all devices work together" to activate the swarm.',
+    };
+  }
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const targets: string[] = [];
+  const skipped: string[] = [];
+  for (const id of namedIds) {
+    const node = byId.get(id);
+    if (!node) {
+      skipped.push(`${id} (not enrolled)`);
+      continue;
+    }
+    if (nodeStatus(node, now, timeout) !== 'online') {
+      skipped.push(`${id} (${nodeStatus(node, now, timeout)})`);
+      continue;
+    }
+    if (opts.requiredCapability && !node.capabilities.includes(opts.requiredCapability)) {
+      skipped.push(`${id} (missing capability ${opts.requiredCapability})`);
+      continue;
+    }
+    if (!targets.includes(id)) targets.push(id);
+  }
+
+  return {
+    mode: 'targeted',
+    targets,
+    explicitSwarm: false,
+    reason: targets.length
+      ? `Targeted execution on explicitly named node(s): ${targets.join(', ')}${skipped.length ? `; skipped ${skipped.join(', ')}` : ''}.`
+      : `Named target(s) unavailable: ${skipped.join(', ')}.`,
+  };
+}
+
+/** Assign a queued/unassigned task to one specific authorized online node. */
+export function assignTaskToNode(
+  taskId: string,
+  nodeId: string,
+  now: number = Date.now(),
+): SwarmTask | null {
+  const tasks = loadSwarmTasks();
+  const idx = tasks.findIndex((t) => t.id === taskId);
+  if (idx < 0) return null;
+  const task = tasks[idx];
+  if (task.status !== 'queued' && task.status !== 'unassigned') return task;
+  const nodes = loadSwarmNodes();
+  const node = nodes.find((n) => n.id === nodeId);
+  if (!node) throw new Error(`Node ${nodeId} is not enrolled.`);
+  if (node.status === 'revoked') throw new Error(`Node ${nodeId} is revoked.`);
+  if (nodeStatus(node, now, loadSwarmSettings().heartbeatTimeoutMs) !== 'online') {
+    throw new Error(`Node ${nodeId} is offline.`);
+  }
+  if (task.requiredCapability && !node.capabilities.includes(task.requiredCapability)) {
+    throw new Error(`Node ${nodeId} lacks capability ${task.requiredCapability}.`);
+  }
+  tasks[idx] = { ...task, status: 'running', assignedTo: node.id, attempts: task.attempts + 1, updatedAt: now };
+  saveTasks(tasks);
+  appendSwarmAudit('controller', 'task.assigned', `${task.id} → ${node.id} (targeted: ${task.title}).`);
+  return tasks[idx];
+}
+
+export type SwarmDispatchResult = {
+  plan: SwarmCommandPlan;
+  tasks: SwarmTask[];
+};
+
+/**
+ * Plan + queue + assign a command according to the targeted-by-default rule.
+ * One task is created per selected target node.
+ */
+export function dispatchSwarmCommand(
+  command: string,
+  input: { title: string; requiredCapability?: SwarmCapability; targetNodeId?: string },
+  now: number = Date.now(),
+): SwarmDispatchResult {
+  const nodes = loadSwarmNodes();
+  const plan = resolveCommandTargets(command, nodes, {
+    targetNodeId: input.targetNodeId,
+    requiredCapability: input.requiredCapability,
+    now,
+  });
+  const tasks: SwarmTask[] = [];
+  for (const nodeId of plan.targets) {
+    const task = createTask(
+      { title: `${input.title} [${nodeId}]`, requiredCapability: input.requiredCapability, maxAttempts: 2 },
+      now,
+    );
+    const assigned = assignTaskToNode(task.id, nodeId, now);
+    if (assigned) tasks.push(assigned);
+  }
+  appendSwarmAudit(
+    'hacker-hub',
+    plan.mode === 'swarm' ? 'command.swarm' : 'command.targeted',
+    `${plan.mode}: ${plan.targets.length} target(s) — ${plan.reason}`,
+  );
+  return { plan, tasks };
+}

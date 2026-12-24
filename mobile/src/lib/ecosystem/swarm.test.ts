@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   appendSwarmAudit,
   assignTask,
+  assignTaskToNode,
   authenticateNode,
   cancelEnrollment,
   clearSwarmState,
@@ -9,13 +10,17 @@ import {
   completeTask,
   createEnrollment,
   createTask,
+  dispatchSwarmCommand,
   failTask,
   heartbeat,
+  isExplicitSwarmCommand,
   loadSwarmAudit,
   loadSwarmNodes,
+  loadSwarmTasks,
   nodeStatus,
   reassignOfflineTasks,
   removeNode,
+  resolveCommandTargets,
   revokeNode,
   saveSwarmSettings,
   sweepHeartbeats,
@@ -149,5 +154,113 @@ describe('Swarm Node Manager', () => {
     expect(loadSwarmNodes()).toHaveLength(0);
     for (let i = 0; i < 250; i++) appendSwarmAudit('x', 'a', String(i));
     expect(loadSwarmAudit().length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('Conditional broadcasting (targeted default)', () => {
+  function onlineNodes(now: number) {
+    const a = enroll('phone-a', ['chat', 'research'], now);
+    const b = enroll('laptop-b', ['chat', 'code'], now);
+    const c = enroll('tablet-c', ['chat'], now);
+    heartbeat('phone-a', { token: a.token }, now);
+    heartbeat('laptop-b', { token: b.token }, now);
+    heartbeat('tablet-c', { token: c.token }, now);
+    return { a, b, c };
+  }
+
+  it('detects only explicit swarm activation phrases', () => {
+    expect(isExplicitSwarmCommand('all devices work together on this task')).toBe(true);
+    expect(isExplicitSwarmCommand('All agents work together')).toBe(true);
+    expect(isExplicitSwarmCommand('sab devices milke kaam karo')).toBe(true);
+    expect(isExplicitSwarmCommand('sabhi agents saath me karo')).toBe(true);
+    expect(isExplicitSwarmCommand('activate swarm mode')).toBe(true);
+    expect(isExplicitSwarmCommand('ask phone-a to summarize this')).toBe(false);
+    expect(isExplicitSwarmCommand('run this on laptop-b')).toBe(false);
+    expect(isExplicitSwarmCommand('')).toBe(false);
+  });
+
+  it('defaults to targeted execution and refuses to broadcast without a named target', () => {
+    const t = 1000000;
+    onlineNodes(t + 1000);
+    const now = t + 2000;
+    const nodes = loadSwarmNodes();
+
+    const unnamed = resolveCommandTargets('summarize my notes', nodes, { now });
+    expect(unnamed.mode).toBe('targeted');
+    expect(unnamed.explicitSwarm).toBe(false);
+    expect(unnamed.targets).toEqual([]);
+    expect(unnamed.reason).toMatch(/refusing to broadcast/i);
+
+    const byName = resolveCommandTargets('ask phone-a to summarize my notes', nodes, { now });
+    expect(byName.mode).toBe('targeted');
+    expect(byName.targets).toEqual(['phone-a']);
+
+    const byOpt = resolveCommandTargets('do the task', nodes, { now, targetNodeId: 'laptop-b' });
+    expect(byOpt.mode).toBe('targeted');
+    expect(byOpt.targets).toEqual(['laptop-b']);
+
+    const byIdInText = resolveCommandTargets('run on laptop-b please', nodes, { now });
+    expect(byIdInText.targets).toEqual(['laptop-b']);
+  });
+
+  it('targets all eligible online nodes only on explicit swarm command', () => {
+    const t = 1000000;
+    onlineNodes(t + 1000);
+    const nodes = loadSwarmNodes();
+    const now = t + 2000;
+
+    const swarm = resolveCommandTargets('All devices/agents work together on this task', nodes, { now });
+    expect(swarm.mode).toBe('swarm');
+    expect(swarm.explicitSwarm).toBe(true);
+    expect(swarm.targets.sort()).toEqual(['laptop-b', 'phone-a', 'tablet-c']);
+
+    const researchOnly = resolveCommandTargets('sab devices milke kaam karo', nodes, { now, requiredCapability: 'research' });
+    expect(researchOnly.mode).toBe('swarm');
+    expect(researchOnly.targets).toEqual(['phone-a']);
+
+    // Revoked and offline nodes are excluded even from swarm activation.
+    revokeNode('tablet-c', now);
+    const afterRevoke = resolveCommandTargets('all devices work together', loadSwarmNodes(), { now });
+    expect(afterRevoke.targets).not.toContain('tablet-c');
+  });
+
+  it('skips offline/incapable named targets with a reason', () => {
+    const t = 1000000;
+    const a = enroll('phone-a', ['chat'], t);
+    heartbeat('phone-a', { token: a.token }, t + 1000);
+    const nodes = loadSwarmNodes();
+    const offline = resolveCommandTargets('run on phone-a', nodes, { now: t + 100000 });
+    expect(offline.targets).toEqual([]);
+    expect(offline.reason).toMatch(/offline/);
+
+    const incapable = resolveCommandTargets('run on phone-a', nodes, { now: t + 2000, requiredCapability: 'code' });
+    expect(incapable.targets).toEqual([]);
+    expect(incapable.reason).toMatch(/missing capability code/);
+  });
+
+  it('dispatches tasks only to selected targets and validates assignTaskToNode', () => {
+    const t = 1000000;
+    onlineNodes(t + 1000);
+    const now = t + 2000;
+
+    const targeted = dispatchSwarmCommand('phone-a please summarize the report', { title: 'Summarize report' }, now);
+    expect(targeted.plan.mode).toBe('targeted');
+    expect(targeted.tasks).toHaveLength(1);
+    expect(targeted.tasks[0].assignedTo).toBe('phone-a');
+    expect(loadSwarmTasks().filter((x) => x.status === 'running')).toHaveLength(1);
+
+    const swarm = dispatchSwarmCommand('all agents work together on this', { title: 'Research topic', requiredCapability: 'chat' }, now + 10);
+    expect(swarm.plan.mode).toBe('swarm');
+    expect(swarm.tasks.map((x) => x.assignedTo).sort()).toEqual(['laptop-b', 'phone-a', 'tablet-c']);
+
+    const none = dispatchSwarmCommand('do something', { title: 'No target' }, now + 20);
+    expect(none.tasks).toEqual([]);
+
+    const fresh = createTask({ title: 'manual', requiredCapability: 'code' }, now);
+    expect(() => assignTaskToNode(fresh.id, 'phone-a', now + 30)).toThrow(/lacks capability code/);
+    expect(() => assignTaskToNode(fresh.id, 'unknown', now + 30)).toThrow(/not enrolled/);
+    expect(assignTaskToNode(fresh.id, 'laptop-b', now + 30)?.assignedTo).toBe('laptop-b');
+    expect(loadSwarmAudit().some((a) => a.action === 'command.targeted')).toBe(true);
+    expect(loadSwarmAudit().some((a) => a.action === 'command.swarm')).toBe(true);
   });
 });

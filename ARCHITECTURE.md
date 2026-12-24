@@ -54,6 +54,11 @@ helpers so it can be unit-tested in Node without Android.
 | `lib/local/engine.ts` | Local model catalog + device fit + lightweight mode | (stateless) |
 | `lib/personal/sentiment.ts` | Text sentiment + voice stress signal (optional, confidence-scored) | `jarvis.sentiment.enabled.v1` |
 | `lib/agents/*` | 9 agents, DAG queue, handoff pipeline, memory, war room | `jarvis.ultra.taskQueue.v1` etc. |
+| `lib/repos/githubRegistry.ts` | Zero-bloat GitHub ingestion (README + top-level tree), token auth, registry search, raw fetch, confirmation-gated writes | `jarvis.repo_registry.v1` |
+| `lib/repos/catalogParsers.ts` + `catalogStore.ts` | Parse/store public-apis, awesome-chatgpt-prompts, free-for-dev catalogs; API/prompt/service search | `jarvis.api_catalog.v1`, `jarvis.prompt_catalog.v1`, `jarvis.free_services.v1` |
+| `lib/ai/threeTier.ts` | Sequential Tier 1 → Tier 2 → Tier 3 resolver with trace + sources | (stateless) |
+| `lib/social/accountGuard.ts` | Publish identity verification, manual switch steps, WhatsApp phone normalization + wa.me drafts | (stateless) |
+| `lib/social/scheduling.ts` | Peak posting-window advisory from supplied engagement history | (stateless) |
 
 ## 3. Security rules
 

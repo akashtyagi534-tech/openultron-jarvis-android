@@ -19,7 +19,9 @@ import {
   CheckCircle2,
   Database,
   Gauge,
+  GitBranch,
   HeartPulse,
+  Layers,
   Network,
   RefreshCw,
   Search,
@@ -60,6 +62,7 @@ import {
   completeTask,
   createEnrollment,
   createTask,
+  dispatchSwarmCommand,
   failTask,
   heartbeat,
   loadPendingEnrollment,
@@ -87,8 +90,17 @@ import {
   setSentimentEnabled,
   type SentimentResult,
 } from '../lib/personal/sentiment';
+import {
+  clearRepoRegistry,
+  ingestGitHubRepo,
+  loadRepoRegistry,
+  removeRepoFromRegistry,
+  type RepoRegistryEntry,
+} from '../lib/repos/githubRegistry';
+import { indexCatalogFromRepo, type CatalogKind } from '../lib/repos/catalogStore';
+import { resolveWithThreeTiers, tier1Inventory, type ResolutionResult } from '../lib/ai/threeTier';
 
-type TabId = 'saver' | 'trends' | 'swarm' | 'local' | 'sentiment';
+type TabId = 'saver' | 'trends' | 'swarm' | 'local' | 'sentiment' | 'repos' | 'resolver';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'saver', label: 'Data Saver', icon: <Gauge size={13} /> },
@@ -96,6 +108,8 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'swarm', label: 'Swarm', icon: <Network size={13} /> },
   { id: 'local', label: 'Local AI', icon: <Brain size={13} /> },
   { id: 'sentiment', label: 'Sentiment', icon: <HeartPulse size={13} /> },
+  { id: 'repos', label: 'Repos', icon: <GitBranch size={13} /> },
+  { id: 'resolver', label: '3-Tier', icon: <Layers size={13} /> },
 ];
 
 const inputStyle: React.CSSProperties = {
@@ -523,6 +537,9 @@ function SwarmTab() {
   const [tokenReveal, setTokenReveal] = useState('');
   const [taskTitle, setTaskTitle] = useState('');
   const [taskCap, setTaskCap] = useState<SwarmCapability>('chat');
+  const [cmdText, setCmdText] = useState('');
+  const [cmdTitle, setCmdTitle] = useState('');
+  const [cmdResult, setCmdResult] = useState<{ mode: string; targets: string[]; reason: string; tasks: SwarmTask[] } | null>(null);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [now, setNow] = useState(() => Date.now());
@@ -821,6 +838,60 @@ function SwarmTab() {
         ))}
       </div>
 
+      <div style={cardStyle} className="space-y-2">
+        <div className="text-xs font-medium" style={{ color: 'var(--color-text)' }}>Command router — targeted by default</div>
+        <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+          A command runs only on an explicitly named node. The full online swarm is engaged only when the command explicitly says
+          e.g. “all devices work together on this task”.
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label style={labelStyle}>Command (name a node, or explicit swarm phrase)</label>
+            <input
+              style={inputStyle}
+              value={cmdText}
+              onChange={(e) => setCmdText(e.target.value)}
+              placeholder="phone-1 summarize this  ·  all devices work together"
+            />
+          </div>
+          <div>
+            <label style={labelStyle}>Task title</label>
+            <input style={inputStyle} value={cmdTitle} onChange={(e) => setCmdTitle(e.target.value)} placeholder="Summarize notes" />
+          </div>
+        </div>
+        <button
+          style={btnStyle(true)}
+          onClick={() => {
+            setError('');
+            setNote('');
+            try {
+              if (!cmdText.trim() || !cmdTitle.trim()) throw new Error('Enter both command and task title.');
+              const res = dispatchSwarmCommand(cmdText, { title: cmdTitle, requiredCapability: taskCap }, Date.now());
+              setCmdResult({ mode: res.plan.mode, targets: res.plan.targets, reason: res.plan.reason, tasks: res.tasks });
+              setNote(res.tasks.length ? `${res.tasks.length} task(s) dispatched.` : 'No task dispatched.');
+              refresh();
+            } catch (e) {
+              setError(errText(e));
+            }
+          }}
+        >
+          Dispatch command
+        </button>
+        {cmdResult && (
+          <div className="text-xs rounded-lg p-2" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}>
+            <div>
+              mode: <strong style={{ color: 'var(--color-text)' }}>{cmdResult.mode}</strong> · targets: {cmdResult.targets.join(', ') || 'none'}
+            </div>
+            <div className="text-[11px] mt-1" style={{ color: 'var(--color-text-tertiary)' }}>{cmdResult.reason}</div>
+            {cmdResult.tasks.map((t) => (
+              <div key={t.id} className="text-[11px] mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+                {t.id} → {t.assignedTo} ({t.status})
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div style={cardStyle} className="space-y-1">
         <div className="flex items-center justify-between">
           <div className="text-xs font-medium" style={{ color: 'var(--color-text)' }}>Audit log (latest {Math.min(10, audit.length)})</div>
@@ -1045,6 +1116,260 @@ function SentimentTab() {
 }
 
 /* ------------------------------------------------------------------ */
+/* GitHub Repo Registry + catalog indexing (zero-bloat, read-only)     */
+/* ------------------------------------------------------------------ */
+
+const CATALOG_KINDS: Array<{ kind: CatalogKind; label: string; hint: string }> = [
+  { kind: 'public-apis', label: 'public-apis', hint: 'Indexes api-list.json or README.md tables' },
+  { kind: 'awesome-prompts', label: 'awesome-chatgpt-prompts', hint: 'Indexes README.md prompt sections' },
+  { kind: 'free-for-dev', label: 'free-for-dev', hint: 'Indexes README.md free service bullets' },
+];
+
+function ReposTab() {
+  const [entries, setEntries] = useState<RepoRegistryEntry[]>(() => loadRepoRegistry());
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState<string>('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [inventory, setInventory] = useState(() => tier1Inventory());
+
+  const refresh = () => {
+    setEntries(loadRepoRegistry());
+    setInventory(tier1Inventory());
+  };
+
+  const ingest = async () => {
+    if (!url.trim() || busy) return;
+    setBusy('ingest');
+    setError('');
+    setNote('');
+    try {
+      const entry = await ingestGitHubRepo(url.trim());
+      setNote(`Indexed ${entry.name} (README ${entry.readme_chars ?? 0} chars, ${entry.top_level?.length ?? 0} top-level items). Read-only.`);
+      setUrl('');
+      refresh();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const indexCatalog = async (kind: CatalogKind) => {
+    if (busy) return;
+    setBusy(kind);
+    setError('');
+    setNote('');
+    try {
+      const res = await indexCatalogFromRepo(kind);
+      setNote(`Indexed ${res.count} entries from ${res.repo}/${res.file}.`);
+      refresh();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="text-xs rounded-lg p-2.5" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}>
+        Zero-bloat ingestion: only README + top-level tree are fetched through the GitHub API/raw URLs (Bearer token from
+        GITHUB_TOKEN env where available, or your saved Settings GitHub token). Nothing is cloned and no repo files are modified —
+        writes require explicit confirmation and are not exposed here.
+      </div>
+
+      <div>
+        <label style={labelStyle}>GitHub repository URL</label>
+        <div className="flex flex-wrap gap-2">
+          <input
+            style={{ ...inputStyle, flex: 1, minWidth: 200 }}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://github.com/akashtyagi534-tech/public-apis"
+          />
+          <button style={btnStyle(true, busy === 'ingest')} disabled={!!busy} onClick={ingest}>
+            <GitBranch size={12} /> {busy === 'ingest' ? 'Indexing…' : 'Ingest (read-only)'}
+          </button>
+        </div>
+      </div>
+
+      <div style={cardStyle} className="space-y-2">
+        <div className="text-xs font-medium" style={{ color: 'var(--color-text)' }}>Tier 1 catalog index</div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div><span style={{ color: 'var(--color-text-tertiary)' }}>Repos: </span>{inventory.repos}</div>
+          <div><span style={{ color: 'var(--color-text-tertiary)' }}>APIs: </span>{inventory.apis}</div>
+          <div><span style={{ color: 'var(--color-text-tertiary)' }}>Prompts: </span>{inventory.prompts}</div>
+          <div><span style={{ color: 'var(--color-text-tertiary)' }}>Free services: </span>{inventory.services}</div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {CATALOG_KINDS.map((c) => (
+            <button key={c.kind} style={btnStyle(false, !!busy)} disabled={!!busy} onClick={() => indexCatalog(c.kind)} title={c.hint}>
+              <Database size={12} /> {busy === c.kind ? 'Indexing…' : `Index ${c.label}`}
+            </button>
+          ))}
+        </div>
+        <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+          Indexing pulls a catalog file from the matching repo already in the registry (e.g. ingest your fork of public-apis first).
+        </div>
+      </div>
+
+      {error && (
+        <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--color-error)' }}>
+          <XCircle size={13} /> {error}
+        </div>
+      )}
+      {note && (
+        <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--color-accent)' }}>
+          <CheckCircle2 size={13} /> {note}
+        </div>
+      )}
+
+      <div style={cardStyle} className="space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="text-xs font-medium" style={{ color: 'var(--color-text)' }}>repo_registry ({entries.length})</div>
+          <button
+            style={btnStyle()}
+            onClick={() => {
+              if (!window.confirm('Clear the local repository registry? Indexed catalogs are kept.')) return;
+              clearRepoRegistry();
+              refresh();
+            }}
+          >
+            <Trash2 size={12} /> Clear
+          </button>
+        </div>
+        {entries.map((e) => (
+          <div key={e.name} className="rounded-lg p-2" style={{ background: 'var(--color-bg-tertiary)' }}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs">
+                <a href={e.repo_url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>
+                  {e.name}
+                </a>
+                <span style={{ color: 'var(--color-text-tertiary)' }}> · {e.default_branch} · indexed {fmtTime(Date.parse(e.last_indexed))}</span>
+                <div style={{ color: 'var(--color-text-secondary)' }}>{e.purpose}</div>
+                <div style={{ color: 'var(--color-text-tertiary)' }}>tags: {e.tags.join(', ') || 'none'}</div>
+                <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)', wordBreak: 'break-all' }}>raw: {e.raw_base_url}</div>
+              </div>
+              <button
+                style={btnStyle()}
+                onClick={() => {
+                  removeRepoFromRegistry(e.name);
+                  refresh();
+                }}
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          </div>
+        ))}
+        {entries.length === 0 && (
+          <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No repositories indexed yet. Paste a GitHub URL above.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 3-Tier Resolver                                                     */
+/* ------------------------------------------------------------------ */
+
+function ResolverTab() {
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ResolutionResult | null>(null);
+  const [error, setError] = useState('');
+  const inventory = useMemo(() => tier1Inventory(), [result]);
+
+  const run = async () => {
+    if (!query.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    setResult(null);
+    try {
+      const res = await resolveWithThreeTiers(query.trim());
+      setResult(res);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="text-xs rounded-lg p-2.5" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}>
+        Strict order: Tier 1 local registry + catalogs → Tier 2 live search connectors → Tier 3 AI synthesis. Complex/coding/content
+        requests go to synthesis using earlier tiers as context. Tier 2 and Tier 3 use your configured search connectors and AI
+        provider, so they may consume API quota.
+      </div>
+      <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+        Tier 1 inventory — repos {inventory.repos} · APIs {inventory.apis} · prompts {inventory.prompts} · services {inventory.services}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <input
+          style={{ ...inputStyle, flex: 1, minWidth: 200 }}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="e.g. currency exchange rate api · who won yesterday's match · write a reel script on AI agents"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void run();
+          }}
+        />
+        <button style={btnStyle(true, busy)} disabled={busy} onClick={() => void run()}>
+          <Layers size={12} /> {busy ? 'Resolving…' : 'Resolve'}
+        </button>
+      </div>
+      {error && (
+        <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--color-error)' }}>
+          <XCircle size={13} /> {error}
+        </div>
+      )}
+      {result && (
+        <div style={cardStyle} className="space-y-2">
+          <div className="flex items-center gap-2 text-xs">
+            <span
+              className="px-1.5 py-0.5 rounded"
+              style={{
+                background: result.ok ? 'var(--color-accent)' : 'var(--color-error)',
+                color: '#fff',
+              }}
+            >
+              {result.ok ? 'Resolved' : 'Failed'} · Tier {result.tier}
+            </span>
+            <span style={{ color: 'var(--color-text-tertiary)' }}>{result.query}</span>
+          </div>
+          <div className="text-xs whitespace-pre-wrap" style={{ color: 'var(--color-text)' }}>{result.answer}</div>
+          {result.sources.length > 0 && (
+            <div className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>
+              <div className="font-medium mb-1" style={{ color: 'var(--color-text)' }}>Sources</div>
+              {result.sources.map((s, i) => (
+                <div key={i}>
+                  [{s.kind}] {s.url ? (
+                    <a href={s.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>{s.title}</a>
+                  ) : (
+                    s.title
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+            <div className="font-medium mb-1" style={{ color: 'var(--color-text)' }}>Tier trace</div>
+            {result.trace.map((t, i) => (
+              <div key={i}>
+                Tier {t.tier}: {t.ok ? 'ok' : 'failed'} · {t.detail} ({t.ms} ms)
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 
 export function JarvisUltraPanel() {
   const [tab, setTab] = useState<TabId>('saver');
@@ -1079,6 +1404,8 @@ export function JarvisUltraPanel() {
       {tab === 'swarm' && <SwarmTab />}
       {tab === 'local' && <LocalAiTab />}
       {tab === 'sentiment' && <SentimentTab />}
+      {tab === 'repos' && <ReposTab />}
+      {tab === 'resolver' && <ResolverTab />}
       <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
         JARVIS ULTRA modules · defaults kept in <Database size={10} className="inline" /> local storage · no API keys are stored here.
       </div>

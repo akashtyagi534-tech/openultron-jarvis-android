@@ -66,6 +66,29 @@ modular increments; never fake integrations; report limits honestly.
 4. Add native JUnit tests for `PortalSafetyGuard`, `DeepLinkResolver`, wake-word matching.
 5. Evaluate integrating a lightweight on-device inference runtime (e.g. MediaPipe LLM) behind feature flag.
 
+## v3.0 Master Prompt pass (this iteration)
+
+Added with unit tests and wired into **Settings → JARVIS ULTRA** (new `Repos` and `3-Tier` tabs, plus a swarm command router):
+
+1. **Dynamic GitHub Repo Registry** (`lib/repos/githubRegistry.ts`) — zero-clone ingestion of README + top-level tree via GitHub API / raw URLs, Bearer token from `GITHUB_TOKEN` env or Keystore `github.token`, lightweight local `repo_registry`, read-only by default, writes blocked without explicit confirmation.
+2. **Catalog parsers/store** (`lib/repos/catalogParsers.ts`, `catalogStore.ts`) — public-apis (JSON or markdown tables), awesome-chatgpt-prompts, free-for-dev; Auth: No + HTTPS: Yes prioritised.
+3. **3-Tier resolution engine** (`lib/ai/threeTier.ts`) — Tier 1 local catalogs/registry, Tier 2 live configured search connectors, Tier 3 cloud synthesis; every attempt traced with sources; honest failure when all tiers fail.
+4. **Swarm conditional broadcasting** (`lib/ecosystem/swarm.ts`) — targeted-by-default target resolution, explicit swarm activation detector (English + Hinglish), per-node task assignment, command dispatch.
+5. **Publishing identity guard + WhatsApp drafts** (`lib/social/accountGuard.ts`) — blocks publishing on active-account mismatch/unverified identity with manual switch steps; never automates credentials.
+6. **Proactive posting advisory** (`lib/social/scheduling.ts`) — local-history peak-hour calculation with labelled heuristic fallback.
+
+### Still intentionally not implemented / limitations for v3.0
+
+| Prompt item | Status | Honest reason / next step |
+|---|---|---|
+| Auto profile switching on social apps | **Not Implemented** | Security-sensitive & platform-restricted; guard blocks publish and instructs manual switch. |
+| WhatsApp Status/Channel publishing | **Not Implemented** | Only `wa.me` chat-draft links exist; no silent sending / no status automation. |
+| Live swarm TLS transport | **Not Implemented** | Registry/protocol is local; needs a real authenticated relay/server. |
+| Fully unattended multi-platform Reel publish | **Partially Working** | Existing pipeline + approval-gated publishers; live publish requires user OAuth/tokens and explicit authorization. |
+| Self-healing UI automation across app updates | **Partially Working** | Existing `visualAgent` / popup handling / repeatTap; broad autonomous re-layout healing not verified on device. |
+| On-device local LLM fallback | **Not Implemented** | No inference runtime bundled; compatibility + cloud fallback only. |
+| Platform analytics for engagement peaks | **Not Implemented** | Scheduling uses caller-supplied history only. |
+
 ## Acceptance checks per phase
 
 - `node ./node_modules/typescript/bin/tsc -b` clean
