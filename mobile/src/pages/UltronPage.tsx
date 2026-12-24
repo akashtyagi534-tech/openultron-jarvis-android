@@ -26,6 +26,8 @@ import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
 import { voiceLoop } from '../lib/voice/loop';
 import { parseCommand, yesNo } from '../lib/voice/commands';
+import { autocorrectTranscriptText } from '../lib/voice/autocorrect';
+import { VadBargeInController } from '../lib/voice/vad';
 import { splitWake } from '../lib/voice/fuzzy';
 import { answerGroundedToolFollowUp, resolveSettingsAlias, runIntent, type PendingAction } from '../lib/agent/executor';
 import type { SystemSettingsTarget } from '../plugins/device-control';
@@ -944,7 +946,10 @@ export function UltronPage() {
 
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
-    async (text: string, spoken = false) => {
+    async (rawText: string, spoken = false) => {
+      // Levenshtein transcript middleware: normalise STT typos / known entities
+      // before instant commands, pending confirmation and intent parsing.
+      const text = autocorrectTranscriptText(rawText);
       const runId = ++runIdRef.current;
       const abort = new AbortController();
       abortRef.current = abort;
@@ -1904,6 +1909,9 @@ export function UltronPage() {
     let lastT = 0;
     let lastPhase = '';
     let raf = 0;
+    const bargeInController = new VadBargeInController({
+      speechThreshold: Math.max(0.035, THRESHOLDS[settingsRef.current.sensitivity - 1] ?? 0.018),
+    });
 
     const rms = (a: AnalyserNode | null) => {
       if (!a) return 0;
@@ -1918,6 +1926,23 @@ export function UltronPage() {
       raf = requestAnimationFrame(frame);
       const p = phaseRef.current;
       const micLevel = rms(micAnalyserRef.current);
+
+      // Isolated VAD/barge-in state machine: while SPEAKING the mic stays live
+      // and a speech-energy frame immediately cuts the assistant speech stream.
+      if (settingsRef.current.bargeIn) {
+        if (p === 'speaking') {
+          if (bargeInController.state === 'LISTENING') {
+            bargeInController.startSpeaking(() => bargeRef.current());
+          }
+          if (bargeInController.state === 'SPEAKING') {
+            bargeInController.feedEnergy(micLevel);
+          }
+        } else if (bargeInController.state !== 'LISTENING') {
+          bargeInController.startListening();
+        }
+      } else if (bargeInController.state !== 'LISTENING') {
+        bargeInController.startListening();
+      }
 
       if (p === 'listening' && recorderRef.current) {
         const v = vadRef.current;

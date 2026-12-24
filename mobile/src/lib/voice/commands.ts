@@ -16,6 +16,7 @@ import {
   matchAgentSwitchSpeech,
   type AgentId,
 } from '../agents/registry';
+import { autocorrectTranscriptText } from './autocorrect';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -164,7 +165,10 @@ const cleanText = (s: string): string => s.replace(/\s+/g, ' ').replace(/^[\s:,\
 /** Lowercase only for matching; the intent keeps the original text. */
 export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const assistantName = opts.assistantName || DEFAULT_ASSISTANT_NAME;
-  const clean = stripWake(raw, assistantName);
+  // Levenshtein auto-correction middleware runs on the transcript BEFORE intent
+  // matching so STT typos / phonetic mishearings (watsapp, yotube, gemni…) route
+  // to the right command while ordinary words and contact names stay intact.
+  const clean = autocorrectTranscriptText(stripWake(raw, assistantName));
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
 

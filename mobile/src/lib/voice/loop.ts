@@ -26,6 +26,7 @@ import { stripVendorSelfIntro } from '../identity';
 import { speakAsAgent, stopAgentSpeech } from '../elevenlabs';
 import { getActiveAgentId, getAgent, type AgentId } from '../agents/registry';
 import { parseCommand, yesNo } from './commands';
+import { autocorrectTranscriptText } from './autocorrect';
 
 export type LoopStateName = 'off' | 'listening' | 'thinking' | 'confirming';
 
@@ -255,10 +256,10 @@ export class VoiceLoop {
   }
 
   private async process(raw: string): Promise<void> {
-    const text = raw.trim();
-    if (!text) return;
+    const rawText = raw.trim();
+    if (!rawText) return;
     // Bare wake word from native JarvisVoiceService: instant ack + 8s active window.
-    if (text === '__WAKE__') {
+    if (rawText === '__WAKE__') {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       const ack = `Haan bolo, ${owner}`;
       const active = getActiveAgentId();
@@ -267,6 +268,9 @@ export class VoiceLoop {
       await this.say(ack, active);
       return;
     }
+    // Levenshtein transcript middleware: correct STT typos / known entities before
+    // instant-command and intent parsing.
+    const text = autocorrectTranscriptText(rawText);
     // Instant zero-LLM voice commands & interrupts (`stop`, `home`, `back`, `scroll down/up`).
     const instant = matchInstantVoiceCommand(text);
     if (instant) {

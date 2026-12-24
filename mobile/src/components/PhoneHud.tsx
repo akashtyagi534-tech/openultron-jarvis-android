@@ -30,6 +30,7 @@ import type { Theme } from '../lib/themes';
 import { fetchWeather, readCachedWeather, type WeatherInfo } from '../lib/weather';
 import { subscribePipeline, type PipelineEvent } from '../lib/agents/pipeline';
 import { ACTIVE_AGENT_EVENT, getActiveAgentId, getAgent, type AgentDef } from '../lib/agents/registry';
+import { sanitizeAssistantName } from '../lib/voice/fuzzy';
 import { getAutonomousState, stopAutonomousGoal, subscribeAutonomous, type AutonomousState } from '../lib/agents/autonomousRunner';
 import {
   cancelRiskyCountdown,
@@ -213,9 +214,7 @@ export function PhoneHud(p: {
 
   const isDilruba = activeAgent.id === 'dilruba';
   const rawAgentName = (activeAgent.id === 'jarvis' ? p.assistantName : activeAgent.name).trim();
-  const displayAgentName = rawAgentName
-    .replace(/\bdilruba[\s._-]*[il1|]n\b/gi, 'Dilruba')
-    .replace(/^dilruba\s*[il1|]n$/i, 'Dilruba');
+  const displayAgentName = sanitizeAssistantName(rawAgentName);
   const activeAccent = isDilruba ? '#ff5c9c' : activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
   const activeAccent2 = isDilruba ? '#ff80b5' : theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#ff9a2e' : theme.accent2;
   const stateLabel = isDilruba && phase === 'thinking' ? 'Dilruba soch rahi hai...' : state;

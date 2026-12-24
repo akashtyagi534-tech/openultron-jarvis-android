@@ -13,7 +13,7 @@ import { DeviceControl, type SystemSettingsTarget } from '../../plugins/device-c
 import { CallsSms } from '../../plugins/calls-sms';
 import { lookupContactsFuzzy } from '../comms/contactMatch';
 import { setPendingComms } from '../comms/pendingComms';
-import { getLastToolEvent, pushContextTurn, recordLastToolEvent } from '../agents/contextBuffer';
+import { getLastToolEvent, getLastToolSeq, pushContextTurn, recordLastToolEvent } from '../agents/contextBuffer';
 import { summarizeMissedCalls, summarizeSmsInbox } from '../comms/spamCheck';
 import { askAboutImage, askWithMemory, askWithMemoryWithAction, captureScreen, readScreen } from '../orchestrator';
 import { learnRule, recall, remember } from '../memory/brain';
@@ -251,13 +251,14 @@ export function answerGroundedToolFollowUp(text: string): string | null {
 }
 
 export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<AgentReply> {
-  const beforeToolAt = getLastToolEvent(0)?.at ?? 0;
+  const beforeSeq = getLastToolSeq();
   const reply = await runIntentInner(intent, deps);
   // Record grounded tool outcome for every non-chat command so follow-ups stay
   // anchored to the latest real action instead of older errors (like "settings").
   if (intent.kind !== 'chat') {
-    const afterTool = getLastToolEvent(0);
-    const handlerAlreadyRecorded = !!afterTool && afterTool.at > beforeToolAt;
+    // Use the monotonic sequence (not timestamps) so a handler recording within
+    // the same millisecond is still recognized as already recorded.
+    const handlerAlreadyRecorded = getLastToolSeq() > beforeSeq;
     if (!handlerAlreadyRecorded) {
       const ok = !/(fail|nahi hua|nahi mila|nahi khul|nahi khula|nahi khuli|nahi paya|error|unknown app)/i.test(reply.text);
       recordLastToolEvent({

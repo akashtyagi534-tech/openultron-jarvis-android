@@ -39,6 +39,7 @@ import {
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
+import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs } from '../lib/jarvis-prefs';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
@@ -310,6 +311,19 @@ export function SettingsPage() {
   const [speechBackendAvailable, setSpeechBackendAvailable] = useState<boolean | null>(null);
   const [ttsBackend, setTtsBackend] = useState<{ available: boolean; backend?: string; voice_id?: string } | null>(null);
   const [saved, setSaved] = useState(false);
+  const [honestCritic, setHonestCritic] = useState<boolean>(() => loadExtendedPrefs().honestCritic !== false);
+
+  useEffect(() => {
+    const sync = () => setHonestCritic(loadExtendedPrefs().honestCritic !== false);
+    window.addEventListener(EXTENDED_PREFS_EVENT, sync);
+    return () => window.removeEventListener(EXTENDED_PREFS_EVENT, sync);
+  }, []);
+
+  const toggleHonestCritic = useCallback((on: boolean) => {
+    const next = saveExtendedPrefs({ honestCritic: on });
+    setHonestCritic(next.honestCritic !== false);
+    showSaved();
+  }, []);
 
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
   const [updateCheckState, setUpdateCheckState] = useState<'idle' | 'checking' | 'available' | 'latest'>('idle');
@@ -834,6 +848,33 @@ export function SettingsPage() {
                 onChange={(e) => { updateSettings({ maxTokens: parseInt(e.target.value) }); showSaved(); }}
                 className="w-32 cursor-pointer accent-[var(--color-accent)]"
               />
+            </SettingRow>
+          </Section>
+
+          {/* Personality / AI Behavior */}
+          <Section title="Personality / AI Behavior">
+            <SettingRow
+              label="Honest Critic / No-Yes-Man"
+              description="Never opens with empty flattery or blind agreement; politely pushes back with reasons and concrete trade-offs when an idea, plan, calculation, or assumption has a flaw. Works across Hindi, Hinglish, and English."
+            >
+              <button
+                role="switch"
+                aria-checked={honestCritic}
+                aria-label="Honest Critic / No-Yes-Man"
+                onClick={() => toggleHonestCritic(!honestCritic)}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: honestCritic ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: honestCritic ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
             </SettingRow>
           </Section>
 

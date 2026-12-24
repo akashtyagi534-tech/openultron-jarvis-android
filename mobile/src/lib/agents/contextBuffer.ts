@@ -20,6 +20,12 @@ const KEY = 'jarvis.short_context_turns';
 const TOOL_KEY = 'jarvis.last_tool_event';
 let memTurns: ContextTurn[] = [];
 let memTool: LastToolEvent | null | undefined;
+let toolSeq = 0;
+
+/** Monotonic counter incremented on every tool-event record (same-ms safe). */
+export function getLastToolSeq(): number {
+  return toolSeq;
+}
 
 export type LastToolEvent = {
   action: string;
@@ -40,6 +46,7 @@ export function recordLastToolEvent(ev: Omit<LastToolEvent, 'at'> & { at?: numbe
     at: ev.at ?? Date.now(),
   };
   memTool = saved;
+  toolSeq += 1;
   try {
     localStorage.setItem(TOOL_KEY, JSON.stringify(saved));
   } catch {

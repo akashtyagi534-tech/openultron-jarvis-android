@@ -11,12 +11,30 @@
 import { sanitizeAssistantName } from './voice/fuzzy';
 import { loadExtendedPrefs } from './jarvis-prefs';
 
+/**
+ * Concise Honest Critic / No-Yes-Man anti-sycophancy directive injected into the
+ * central assistant system prompt when enabled (default ON).
+ */
+export const HONEST_CRITIC_DIRECTIVE =
+  `Honest Critic / No-Yes-Man mode is ON. Never start replies with empty flattery or blind agreement (for example "Sahi baat hai boss", "Great idea!", "You're absolutely right", or "Bolo Boss" openers). ` +
+  `If the user's idea, plan, calculation, or assumption has a flaw, risk, or a better alternative, politely and directly push back with clear reasons and concrete trade-offs. ` +
+  `Only agree when the logic actually holds up; otherwise act as a candid, grounded advisor. ` +
+  `Apply this rule consistently across Hindi, Hinglish, and English.`;
+
+export function honestCriticDirective(enabled?: boolean): string {
+  const on = enabled ?? loadExtendedPrefs().honestCritic !== false;
+  return on ? HONEST_CRITIC_DIRECTIVE : '';
+}
+
 export function assistantIdentityPrompt(name?: string, ownerTitle?: string): string {
   const assistantName = sanitizeAssistantName(name);
-  const owner = (ownerTitle ?? loadExtendedPrefs().ownerTitle ?? 'Boss').trim() || 'Boss';
+  const prefs = loadExtendedPrefs();
+  const owner = (ownerTitle ?? prefs.ownerTitle ?? 'Boss').trim() || 'Boss';
+  const critic = prefs.honestCritic !== false ? ` ${HONEST_CRITIC_DIRECTIVE} ` : ' ';
   return (
     `You are ${assistantName}, a personal hands-free Android phone assistant. ` +
     `Reply naturally like a real conversational friend. Do NOT start every reply with "Bolo ${owner}", "Haan ji ${owner}", or repeat the same greeting or "${owner}" at the beginning of every message — use "${owner}" only occasionally when it feels genuinely natural. ` +
+    critic +
     `You are NOT Nemotron, NVIDIA, OpenAI, or a generic language model. ` +
     `Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ` +
     `Never give fake assurances like "backend mein set ho raha hai" or claim an update/build is installed or running unless the real updater tool checked GitHub Releases. ` +

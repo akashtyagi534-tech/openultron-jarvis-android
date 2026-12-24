@@ -1239,6 +1239,7 @@ function SettingsTab() {
         <OnboardingChecklist />
       </Section>
       <DualBrainSection />
+      <PersonalitySection />
       <AiModelManagerCard />
       <KeyPoolSection />
       <SearchSection />
@@ -1246,6 +1247,39 @@ function SettingsTab() {
       <LanguageSection />
       <SafetySection />
     </div>
+  );
+}
+
+function PersonalitySection() {
+  useLang();
+  const [ext, setExt] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
+  useEffect(() => {
+    const sync = () => setExt(loadExtendedPrefs());
+    window.addEventListener(EXTENDED_PREFS_EVENT, sync);
+    return () => window.removeEventListener(EXTENDED_PREFS_EVENT, sync);
+  }, []);
+  return (
+    <Section
+      title={bi('Personality / AI Behavior', 'Personality / AI Behavior', 'व्यक्तित्व / AI व्यवहार')}
+      hint={bi(
+        'Honest Critic / No-Yes-Man mode (default ON): no empty flattery or blind agreement; pushes back with clear reasons and trade-offs across Hindi, Hinglish, and English.',
+        'Honest Critic / No-Yes-Man mode (default ON): khaali tareef ya blind agreement nahi; flaw hone par reason aur trade-off ke saath seedha pushback — Hindi / Hinglish / English.',
+        'ईमानदार आलोचक / No-Yes-Man मोड (डिफ़ॉल्ट ON): खोखली तारीफ़ या अंधी सहमति नहीं; गलती होने पर कारण और ट्रेड-ऑफ़ के साथ स्पष्ट प्रतिक्रिया।',
+      )}
+    >
+      <div className="sa-card hot">
+        <Toggle
+          checked={ext.honestCritic !== false}
+          onChange={(honestCritic) => setExt(saveExtendedPrefs({ honestCritic }))}
+          label={bi('Honest Critic / No-Yes-Man (Anti-Sycophancy)', 'Honest Critic / No-Yes-Man (Anti-Sycophancy)', 'ईमानदार आलोचक / No-Yes-Man')}
+          hint={bi(
+            'Only agrees when the logic holds; flags flaws, risks, and better alternatives directly.',
+            'Sirf tab agree karta hai jab logic sahi ho; flaw, risk aur better option seedha batata hai.',
+            'सिर्फ़ तब सहमत होता है जब तर्क सही हो; कमी, जोखिम और बेहतर विकल्प सीधे बताता है।',
+          )}
+        />
+      </div>
+    </Section>
   );
 }
 

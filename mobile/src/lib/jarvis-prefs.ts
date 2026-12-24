@@ -15,6 +15,8 @@ export type ExtendedJarvisPrefs = {
   brainMode: BrainMode;
   aiRoutingMode: AiRoutingMode;
   verifyClaims: boolean;
+  /** Honest Critic / No-Yes-Man anti-sycophancy directive (default ON). */
+  honestCritic: boolean;
   appearance: AppearanceMode;
   localEndpoint: string;
   localModel: string;
@@ -43,6 +45,7 @@ export const DEFAULT_EXTENDED_PREFS: ExtendedJarvisPrefs = {
   brainMode: 'cloud',
   aiRoutingMode: 'auto',
   verifyClaims: false,
+  honestCritic: true,
   appearance: 'dark',
   localEndpoint: 'http://127.0.0.1:11434',
   localModel: 'qwen2.5:3b',
@@ -82,6 +85,7 @@ export function loadExtendedPrefs(): ExtendedJarvisPrefs {
       brainMode: raw.brainMode === 'privacy' ? 'privacy' : 'cloud',
       aiRoutingMode: raw.aiRoutingMode === 'fast' || raw.aiRoutingMode === 'powerful' ? raw.aiRoutingMode : 'auto',
       verifyClaims: raw.verifyClaims === true,
+      honestCritic: raw.honestCritic !== false,
       appearance: raw.appearance === 'light' ? 'light' : 'dark',
       localEndpoint: sanitizeEndpoint(raw.localEndpoint),
       localModel: typeof raw.localModel === 'string' && raw.localModel.trim() ? raw.localModel.trim() : DEFAULT_EXTENDED_PREFS.localModel,
@@ -122,6 +126,7 @@ export function saveExtendedPrefs(patch: Partial<ExtendedJarvisPrefs>): Extended
   next.brainMode = next.brainMode === 'privacy' ? 'privacy' : 'cloud';
   next.aiRoutingMode = next.aiRoutingMode === 'fast' || next.aiRoutingMode === 'powerful' ? next.aiRoutingMode : 'auto';
   next.verifyClaims = next.verifyClaims === true;
+  next.honestCritic = next.honestCritic !== false;
   next.appearance = next.appearance === 'light' ? 'light' : 'dark';
   next.shakeSensitivity =
     next.shakeSensitivity === 'low' || next.shakeSensitivity === 'high' ? next.shakeSensitivity : 'medium';
