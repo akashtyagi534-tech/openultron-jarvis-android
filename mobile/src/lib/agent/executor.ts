@@ -51,6 +51,26 @@ import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
 import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, triggerUpdateCheck } from '../updater';
 import { runVisualAgentLoop } from './visualAgent';
+import {
+  finalizePendingFulfillment,
+  getPendingFulfillment,
+  isExplicitOk,
+  runFulfillmentRequest,
+  setPendingFulfillment,
+  strictConfirmation,
+} from './fulfillment';
+import {
+  buildRepeatTapPlan,
+  formatRepeatTapPlan,
+  getPendingRepeatTap,
+  isRepeatTapRunning,
+  parseRepeatTapPhrase,
+  setPendingRepeatTap,
+  startPendingRepeatTap,
+  stopRepeatTapAutomation,
+} from './repeatTap';
+import { formatRepoReview, reviewRepository } from './repoCopilot';
+import { PLAYSTORE_DEFAULT_REPO, runPlayStoreReview } from './playStoreAdvisor';
 import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
@@ -60,7 +80,16 @@ import { runGeminiWebFallback } from './fallback';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { getLang } from '../i18n';
 
-export type PendingAction = 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation' | 'placeCall' | 'sendSms';
+export type PendingAction =
+  | 'sendWhatsApp'
+  | 'sendInstagram'
+  | 'postInstagram'
+  | 'publishReel'
+  | 'sendDelegation'
+  | 'placeCall'
+  | 'sendSms'
+  | 'fulfillmentOrder'
+  | 'startRepeatTap';
 
 export type AgentReply = {
   text: string;
@@ -274,6 +303,34 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
 
 async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<AgentReply> {
   const activeAgent = getActiveAgentId();
+
+  // Strict "OK" follow-up for the two new confirmation-gated flows (also works in
+  // plain text chat when no UI/voice-loop pending ref is active).
+  if (intent.kind === 'chat') {
+    if (getPendingFulfillment()) {
+      const gate = strictConfirmation(intent.text);
+      if (gate === 'ok') {
+        const res = await finalizePendingFulfillment();
+        return { text: res.text, agent: res.ok ? 'sentinel' : activeAgent };
+      }
+      if (gate === 'no') {
+        setPendingFulfillment(null);
+        return { text: 'Theek hai, order/booking finalize nahi kiya.', agent: 'sentinel' };
+      }
+    }
+    const pendingRepeat = getPendingRepeatTap();
+    if (pendingRepeat) {
+      if (isExplicitOk(intent.text)) {
+        const res = await startPendingRepeatTap();
+        return { text: res.summary, agent: 'sentinel' };
+      }
+      if (/^(?:nahi|na|no|nope|cancel|mat|ruko|band\s*karo|abort|stop)\b/i.test(intent.text.trim())) {
+        setPendingRepeatTap(null);
+        return { text: 'Theek hai, auto-tap start nahi kiya.', agent: 'sentinel' };
+      }
+    }
+  }
+
   switch (intent.kind) {
     case 'switchAgent': {
       stopAgentSpeech();
@@ -708,6 +765,58 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         text: `${owner}, ${res.summary}`,
         agent: res.pausedForSafety ? 'sentinel' : 'vision',
       };
+    }
+    case 'fulfillment': {
+      const res = await runFulfillmentRequest(
+        { domain: intent.domain, request: intent.request },
+        {
+          openAppByName: (name) => UltronAutomation.openAppByName({ name }),
+          openUrl: (url) => UltronAutomation.openUrl({ url }),
+          readScreenText: () => UltronAutomation.screenText(),
+          tapText: (label) => UltronAutomation.tap({ text: label }),
+          onStatus: deps.onStatus,
+        },
+      );
+      if (res.stage === 'awaiting_ok') {
+        return { text: res.text, pending: 'fulfillmentOrder', agent: 'sentinel' };
+      }
+      return { text: res.text, agent: res.stage === 'error' ? activeAgent : 'sentinel' };
+    }
+    case 'repeatTap': {
+      const parsed = parseRepeatTapPhrase(intent.raw);
+      if (!parsed || parsed.action === 'stop') {
+        stopRepeatTapAutomation();
+        setPendingRepeatTap(null);
+        return {
+          text: isRepeatTapRunning() ? 'Auto-tap ko stop signal bhej diya.' : 'Auto-tap band kar diya.',
+          agent: 'sentinel',
+        };
+      }
+      const plan = buildRepeatTapPlan(parsed);
+      setPendingRepeatTap(plan);
+      return {
+        text: `${formatRepeatTapPlan(plan)} ${plan.tosNotice} Start karne ke liye sirf exact "OK" bolo (haan/yes nahi chalega).`,
+        pending: 'startRepeatTap',
+        agent: 'sentinel',
+      };
+    }
+    case 'repoReview': {
+      deps.onStatus?.('Repository structure aur code review kar raha hoon…');
+      const review = await reviewRepository({
+        ...(intent.slug ? { slug: intent.slug } : {}),
+        ...(intent.alias ? { alias: intent.alias } : {}),
+        ...(intent.focus ? { focus: intent.focus } : {}),
+        raw: intent.raw,
+      });
+      return { text: formatRepoReview(review), agent: 'ultron' };
+    }
+    case 'playstoreReview': {
+      deps.onStatus?.('Google Play deployment blockers analyze kar raha hoon…');
+      const out = await runPlayStoreReview({
+        repoSlug: intent.repoSlug ?? PLAYSTORE_DEFAULT_REPO,
+        ...(intent.notes ? { notes: intent.notes } : {}),
+      });
+      return { text: out.text, agent: 'ultron' };
     }
     case 'geminiUpgrade': {
       const res = await runGeminiUpgradeResearch(intent.topic, deps.onStatus);

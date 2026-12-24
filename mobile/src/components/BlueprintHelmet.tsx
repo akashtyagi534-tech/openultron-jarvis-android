@@ -1,4 +1,6 @@
 import type { CSSProperties } from 'react';
+import type { AgentId } from '../lib/agents/registry';
+import { useSpeechLipSync } from '../lib/tts/useSpeechLipSync';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -12,15 +14,21 @@ export function BlueprintHelmet({
   phase,
   accent = '#22e6ff',
   accent2 = '#ff9a2e',
+  agentId,
 }: {
   phase: Phase;
   accent?: string;
   accent2?: string;
+  /** Whose speech stream drives the mouth/visor audio sync (any of the 9 agents). */
+  agentId?: AgentId;
 }) {
+  const rootRef = useSpeechLipSync<HTMLDivElement>(agentId);
   return (
     <div
+      ref={rootRef}
       className={`bp-wrap bp-${phase}`}
       style={{ '--bp-c': accent, '--bp-a': accent2 } as CSSProperties}
+      data-lip-sync="mouth"
       aria-hidden
     >
       <svg className="bp-svg" viewBox="0 0 360 360" fill="none">
@@ -123,6 +131,12 @@ export function BlueprintHelmet({
           <path d="M240 102 L247 108 L247 130 L238 136" strokeOpacity="0.7" />
         </g>
 
+        {/* Audio-synced mouth: opens/closes with the shared real-time speech amplitude */}
+        <g className="bp-mouth" filter="url(#bp-neon)">
+          <ellipse cx="180" cy="154" rx="16" ry="4.2" fill="#041018" stroke={accent} strokeWidth="1.2" strokeOpacity="0.88" />
+          <ellipse className="bp-mouth-inner" cx="180" cy="154" rx="11.5" ry="3.6" fill="url(#bp-eye-glow)" />
+        </g>
+
         {/* Glowing visor eyes */}
         <g className="bp-eyes" filter="url(#bp-neon)">
           <polygon points="141,105 170,111 167,118 144,114" fill="url(#bp-eye-glow)" stroke="#e6ffff" strokeWidth="1" />
@@ -146,7 +160,12 @@ export function BlueprintHelmet({
 }
 
 const CSS = `
-.bp-wrap{position:relative;width:100%;height:100%;display:grid;place-items:center;pointer-events:none}
+.bp-wrap{--lip:0;--lip-open:.18;--lip-glow:.2;--lip-active:0;position:relative;width:100%;height:100%;display:grid;place-items:center;pointer-events:none}
+.bp-mouth{transform-box:view-box;transform-origin:180px 154px;transform:scaleY(calc(.22 + var(--lip-open) * .95))}
+.bp-mouth-inner{opacity:calc(.25 + var(--lip) * .75)}
+.bp-wrap[data-lip-active="true"] .bp-glow{filter:drop-shadow(0 0 calc(8px + var(--lip) * 20px) var(--bp-c))}
+.bp-wrap[data-lip-active="true"] .bp-eyes{filter:drop-shadow(0 0 calc(6px + var(--lip) * 10px) var(--bp-c))}
+.bp-wrap[data-lip-active="true"] .bp-reticle{animation-duration:calc(34s - var(--lip) * 22s)}
 .bp-svg{width:100%;height:100%;max-width:340px;max-height:340px;overflow:visible}
 .bp-reticle{transform-origin:180px 180px;animation:bp-rot 34s linear infinite}
 .bp-spin-slow{transform-origin:0 0;animation:bp-rot 18s linear infinite}

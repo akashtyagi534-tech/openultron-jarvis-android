@@ -101,7 +101,17 @@ export function PhoneHud(p: {
   onToggleAutonomous?: () => void;
   lang: string;
   brainMode?: 'cloud' | 'privacy';
-  pendingAction?: 'sendWhatsApp' | 'sendInstagram' | 'postInstagram' | 'publishReel' | 'sendDelegation' | 'placeCall' | 'sendSms' | null;
+  pendingAction?:
+    | 'sendWhatsApp'
+    | 'sendInstagram'
+    | 'postInstagram'
+    | 'publishReel'
+    | 'sendDelegation'
+    | 'placeCall'
+    | 'sendSms'
+    | 'fulfillmentOrder'
+    | 'startRepeatTap'
+    | null;
   pendingWhatsApp?: boolean;
   onConfirmSend?: (ok: boolean) => void;
   onSheet: (s: Sheet | null) => void;
@@ -375,11 +385,11 @@ export function PhoneHud(p: {
         aria-label={phase === 'idle' ? 'Start talking' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}
       >
         {isDilruba ? (
-          <DilrubaAvatar phase={phase} variant="core" accent={activeAccent} accent2={activeAccent2} />
+          <DilrubaAvatar phase={phase} variant="core" accent={activeAccent} accent2={activeAccent2} agentId={activeAgent.id} />
         ) : p.look === 'blueprint' ? (
-          <BlueprintHelmet phase={phase} accent={activeAccent} accent2={activeAccent2} />
+          <BlueprintHelmet phase={phase} accent={activeAccent} accent2={activeAccent2} agentId={activeAgent.id} />
         ) : p.look === 'orb' ? (
-          <EraCoreOrb phase={phase} accent={activeAccent} accent2={activeAccent2} label={activeAgent.shortName} />
+          <EraCoreOrb phase={phase} accent={activeAccent} accent2={activeAccent2} label={activeAgent.shortName} agentId={activeAgent.id} />
         ) : (
           p.orb
         )}
@@ -422,11 +432,19 @@ export function PhoneHud(p: {
                       ? 'Call laga doon?'
                       : pendingKind === 'sendSms'
                         ? 'SMS bhej doon?'
-                        : 'Instagram post share kar doon?'}
+                        : pendingKind === 'fulfillmentOrder'
+                          ? 'Order / booking finalize karne ke liye exact OK tap karo'
+                          : pendingKind === 'startRepeatTap'
+                            ? 'Bounded auto-tap start karne ke liye exact OK tap karo'
+                            : 'Instagram post share kar doon?'}
           </b>
           <div>
-            <button type="button" className="ph-confirm-yes" onClick={() => p.onConfirmSend?.(true)}>Haan</button>
-            <button type="button" className="ph-confirm-no" onClick={() => p.onConfirmSend?.(false)}>Nahi</button>
+            <button type="button" className="ph-confirm-yes" onClick={() => p.onConfirmSend?.(true)}>
+              {pendingKind === 'fulfillmentOrder' || pendingKind === 'startRepeatTap' ? 'OK' : 'Haan'}
+            </button>
+            <button type="button" className="ph-confirm-no" onClick={() => p.onConfirmSend?.(false)}>
+              {pendingKind === 'fulfillmentOrder' || pendingKind === 'startRepeatTap' ? 'Cancel' : 'Nahi'}
+            </button>
           </div>
         </div>
       )}

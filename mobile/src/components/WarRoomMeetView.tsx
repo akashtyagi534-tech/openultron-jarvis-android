@@ -40,6 +40,7 @@ import {
 import { onPhone } from '../lib/phone';
 import { UltronAutomation } from '../plugins/automation';
 import { DilrubaAvatar } from './DilrubaAvatar';
+import { AgentLipSyncAvatar } from './AgentLipSyncAvatar';
 import { Section, msg } from './superagent/ui';
 
 function pad2(n: number) {
@@ -328,11 +329,10 @@ export function WarRoomMeetView({
                       phase={speaking ? 'speaking' : 'idle'}
                       accent="#ff5c9c"
                       accent2="#ff80b5"
+                      agentId="dilruba"
                     />
                   ) : (
-                    <div className="wr-ava" style={{ background: a.accent }}>
-                      {a.name.slice(0, 1).toUpperCase()}
-                    </div>
+                    <AgentLipSyncAvatar agentId={a.id} name={a.name} accent={a.accent} size={34} />
                   )}
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="wr-name">{a.name}</div>

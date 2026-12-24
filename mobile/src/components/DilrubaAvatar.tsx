@@ -28,11 +28,14 @@ export function DilrubaAvatar({
   variant = 'core',
   accent = '#ff5c9c',
   accent2 = '#ff80b5',
+  agentId = 'dilruba',
 }: {
   phase: Phase;
   variant?: 'core' | 'tile';
   accent?: string;
   accent2?: string;
+  /** Which agent's speech stream drives the lip/audio motion (Dilruba by default). */
+  agentId?: import('../lib/agents/registry').AgentId;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const phaseRef = useRef<Phase>(phase);
@@ -84,7 +87,7 @@ export function DilrubaAvatar({
 
     const unsub = subscribeSpeechLevel((lv, isActive, ag) => {
       level = lv;
-      active = isActive && (ag === 'dilruba' || ag === null);
+      active = isActive && (ag === agentId || ag === null);
       speakingNow = active;
       if ((phaseRef.current === 'speaking' || speakingNow) && !rafId) {
         rafId = requestAnimationFrame(apply);
@@ -101,7 +104,7 @@ export function DilrubaAvatar({
       unsub();
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [phase, variant]);
+  }, [phase, variant, agentId]);
 
   const statusLabel =
     phase === 'thinking'

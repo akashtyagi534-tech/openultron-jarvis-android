@@ -88,6 +88,10 @@ export type Intent =
   | { kind: 'geminiUpgrade'; topic: string }
   | { kind: 'checkUpdate' }
   | { kind: 'visualPlay'; app?: string; goal: string }
+  | { kind: 'fulfillment'; domain: 'flight' | 'ride' | 'shopping'; request: string }
+  | { kind: 'repeatTap'; raw: string }
+  | { kind: 'repoReview'; raw: string; slug?: string; alias?: string; focus?: string }
+  | { kind: 'playstoreReview'; raw: string; repoSlug?: string; notes?: string }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'pressSend' }
@@ -276,6 +280,102 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       ...(projMatch?.[1] ? { project: cleanText(projMatch[1]) } : {}),
       syncNotebook,
     };
+  }
+
+  // 2g0. Master Prompt domains 1–4: fulfillment, bounded repeat-tap, repo review, Play deployment.
+  // Guarded so note/remember/search commands are never hijacked.
+  const notBookkeeping = !/\b(note|notes|yaad\s+(?:rakh|kar)|remember)\b/i.test(low);
+
+  // Domain 4 — Google Play deployment diagnostics (checked before repo review).
+  const playStoreCue = /\b(play\s*store|google\s*play|play\s*console|app\s*bundle|bundle\s*release|\.aab\b|aab\s*(?:build|upload|ban)|publish(?:ing)?\s*(?:karo|kaise|blocker|issue|problem|error|fail|ready|check)?|deploy(?:ment)?\s*(?:check|issue|blocker|problem|error|ready|kaise)?)\b/i.test(
+    low,
+  );
+  const deployContext = /\b(play\s*store|google\s*play|play\s*console|deploy(?:ment)?|publish(?:ing)?|release|aab|app\s*bundle|blocker|readiness|reject|upload|signing|keystore|target\s*sdk|version\s*code|manifest|permission)\b/i.test(
+    low,
+  );
+  if (notBookkeeping && deployContext && (playStoreCue || /\b(blocker|readiness|reject|upload\s+fail|build\s+fail|publish\s+karo|publish\s+kaise|deploy\s+kaise)\b/i.test(low))) {
+    const urlSlug = clean.match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
+    const bareSlug = clean.match(/\b(?:repo|repository|project)\s*[:=]?\s*([a-z0-9][\w.-]*\/[\w.-]+)/i);
+    const repoSlug = urlSlug
+      ? `${urlSlug[1]}/${urlSlug[2].replace(/\.git$/i, '')}`
+      : bareSlug
+        ? bareSlug[1].replace(/\.git$/i, '')
+        : undefined;
+    return {
+      kind: 'playstoreReview',
+      raw: clean,
+      ...(repoSlug ? { repoSlug } : {}),
+    };
+  }
+
+  // Domain 3 — Repository / code-structure review & prompt suggestions (Jhatpat Compare et al).
+  const repoSubject = /\b(repo(?:sitory)?|code\s*base|project\s+structure|code\s+structure|jhatpat(?:\s*compare)?|github)\b/i.test(
+    low,
+  );
+  const reviewCue = /\b(review|audit|analy[sz]e|inspect|structure|refactor|improve|suggest(?:ion)?s?|code\s*review|check\s+kar(?:o|ke\s+dekho))\b/i.test(
+    low,
+  );
+  if (notBookkeeping && repoSubject && reviewCue && !/\b(kholo|open\s+karo|download|clone)\b/i.test(low)) {
+    const urlSlug = clean.match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
+    const bareSlug = clean.match(/\b([a-z0-9][\w.-]*\/[\w.-]+)\b/i);
+    const slug = urlSlug
+      ? `${urlSlug[1]}/${urlSlug[2].replace(/\.git$/i, '')}`
+      : bareSlug && !/^(?:and|or|the)\//i.test(bareSlug[1])
+        ? bareSlug[1].replace(/\.git$/i, '')
+        : undefined;
+    const alias = /jhatpat/i.test(low) ? 'jhatpat' : undefined;
+    const focus = clean.match(/\b(?:focus|for|ke\s+liye)\s*[:\-]?\s*(.+)$/i)?.[1];
+    return {
+      kind: 'repoReview',
+      raw: clean,
+      ...(slug ? { slug } : {}),
+      ...(alias ? { alias } : {}),
+      ...(focus ? { focus: cleanText(focus) } : {}),
+    };
+  }
+
+  // Domain 2 — Bounded repeat-tap / auto-spin automation (trigger parameters).
+  const repeatLoopCue = /\b(?:auto\s*(?:tap|click|spins?)|repeat\s*(?:tap|click)|continuous\s*(?:tap|click)|tap\s*loop|click\s*loop|spin\s*loop|auto[-\s]?spin)\b/i.test(
+    low,
+  );
+  const coinSpins = /\bcoin\s*master\b/i.test(low) && /\bspins?\b/i.test(low);
+  const countedTaps =
+    /\b(?:tap|click|spins?)\b/i.test(low) && /\b\d{1,4}\s*(?:times?|baar|baaar|taps?|clicks?|spins?)\b/i.test(low);
+  const repeatedTaps =
+    /\b(?:baar\s*baar|baaar\s*baaar|continuously|non[-\s]?stop|lagataar)\b/i.test(low) && /\b(?:tap|click|spin)\b/i.test(low);
+  const stopRepeatCue = /\b(?:stop|band|ruko|rok\s*do|band\s*karo|abort|cancel)\b/i.test(low);
+  const repeatSubject = repeatLoopCue || coinSpins || countedTaps || repeatedTaps || (/\bspins?\b/i.test(low) && /\bcoin\s*master\b/i.test(low));
+  if (notBookkeeping && repeatSubject) {
+    if (stopRepeatCue || !/\b(?:band|stop)\b/i.test(low)) return { kind: 'repeatTap', raw: clean };
+  }
+
+  // Domain 1 — Fulfillment orchestration: flights, Rapido/ride bookings, e-commerce orders.
+  const bookingAction = /\b(?:book|booking|order|buy|reserve|khareed\w*|kharid\w*|mangao|manga\s*do)\b/i.test(
+    low,
+  );
+  const bookingNoise = /\b(?:status|track(?:ing)?|cancel|return|refund|kahan\s+pahunch|kab\s+aayega|delivery\s+check|order\s+history|book\s+list|my\s+orders?|orders?\s+history)\b/i.test(
+    low,
+  );
+  const flightCue = /\b(?:flight|flights|air\s*ticket|flight\s*ticket|plane\s*ticket|hawai\s*jahaz|udaan|makemytrip|make\s*my\s*trip|ixigo|goibibo|skyscanner|easemytrip)\b/i.test(
+    low,
+  );
+  const rideCue = /\b(?:rapido|ride|cab|taxi|ola|uber|auto\s+book|bike\s*taxi|ola\s+cab|uber\s+cab)\b/i.test(low);
+  const shoppingCue = /\b(?:amazon|flipkart|myntra|meesho|ajio|jio\s*mart|shopping|cart|checkout|sneakers|shoes|headphones|earphones|phone|mobile|laptop|tshirt|shirt|kurta|kurti|watch|perfume|grocer(?:y|ies)|order)\b/i.test(
+    low,
+  );
+  if (notBookkeeping && bookingAction && !bookingNoise) {
+    const hasVerbPattern =
+      /\b(?:book|order|buy|reserve|khareed\w*|kharid\w*|mangao|manga\s*do)\b(?:\s+\w+){0,4}\s*(?:karo|kar\s*do|kar\s*dena|dena|do|please|jaldi)?\s*$/i.test(
+        clean,
+      ) ||
+      /^(?:please\s+|mujhe\s+|mere\s+liye\s+)?(?:book|order|buy|reserve|khareed\w*|kharid\w*|mangao)\b/i.test(clean) ||
+      /\b(?:book|order|buy|reserve|khareed\w*|kharid\w*|mangao)\s+karo\b/i.test(clean) ||
+      /\b(?:book|order|buy|reserve|khareed\w*|kharid\w*|mangao)\b.*\b(?:karna\s+hai|karni\s+hai|kar\s*do|kar\s*dena)\b/i.test(clean);
+    if (hasVerbPattern) {
+      if (flightCue) return { kind: 'fulfillment', domain: 'flight', request: clean };
+      if (rideCue) return { kind: 'fulfillment', domain: 'ride', request: clean };
+      if (shoppingCue) return { kind: 'fulfillment', domain: 'shopping', request: clean };
+    }
   }
 
   // 0a0a5. Daily Content Pipeline & Exact `J.A.R.V.I.S` Gemini Notebook launcher.

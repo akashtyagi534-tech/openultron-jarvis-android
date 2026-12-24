@@ -30,6 +30,8 @@ import { autocorrectTranscriptText } from '../lib/voice/autocorrect';
 import { VadBargeInController } from '../lib/voice/vad';
 import { splitWake } from '../lib/voice/fuzzy';
 import { answerGroundedToolFollowUp, resolveSettingsAlias, runIntent, type PendingAction } from '../lib/agent/executor';
+import { finalizePendingFulfillment, setPendingFulfillment, strictConfirmation } from '../lib/agent/fulfillment';
+import { setPendingRepeatTap, startPendingRepeatTap } from '../lib/agent/repeatTap';
 import type { SystemSettingsTarget } from '../plugins/device-control';
 import { stopVisualAgent } from '../lib/agent/visualAgent';
 import { cancelRiskyCountdown } from '../lib/agent/stardiveControls';
@@ -998,22 +1000,46 @@ export function UltronPage() {
         resume();
       };
 
-      // Pending outbound confirmation (WhatsApp / Instagram DM / Instagram post).
+      // Pending outbound confirmation (WhatsApp / Instagram DM / Instagram post)
+      // plus strict "OK"-only gates for order finalization and bounded auto-tap.
       if (pendingActionRef.current) {
         const currentPending = pendingActionRef.current;
-        const yn = yesNo(text, jpRef.current.assistantName);
+        const isStrictPending = currentPending === 'fulfillmentOrder' || currentPending === 'startRepeatTap';
+        const gate = isStrictPending ? strictConfirmation(text) : null;
+        const yn = isStrictPending ? (gate === 'ok' ? 'yes' : gate === 'no' ? 'no' : 'unknown') : yesNo(text, jpRef.current.assistantName);
         if (yn === 'unknown') {
-          await localReply('Haan ya nahi?', currentPending);
+          await localReply(
+            isStrictPending
+              ? 'Finalize karne ke liye sirf exact "OK" bolo, ya cancel ke liye "nahi" bolo.'
+              : 'Haan ya nahi?',
+            currentPending,
+          );
           return;
         }
         setPendingBoth(null);
         if (yn === 'no') {
+          if (currentPending === 'fulfillmentOrder') {
+            setPendingFulfillment(null);
+            await localReply('Theek hai, order/booking finalize nahi kiya.');
+            return;
+          }
+          if (currentPending === 'startRepeatTap') {
+            setPendingRepeatTap(null);
+            await localReply('Theek hai, auto-tap start nahi kiya.');
+            return;
+          }
           const where = currentPending === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
           await localReply(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`);
           return;
         }
         try {
-          if (currentPending === 'sendWhatsApp') {
+          if (currentPending === 'fulfillmentOrder') {
+            const res = await finalizePendingFulfillment();
+            await localReply(res.text);
+          } else if (currentPending === 'startRepeatTap') {
+            const res = await startPendingRepeatTap();
+            await localReply(res.summary);
+          } else if (currentPending === 'sendWhatsApp') {
             await UltronAutomation.whatsappSend();
             await localReply('Bhej diya.');
           } else if (currentPending === 'sendInstagram') {
@@ -1413,12 +1439,28 @@ export function UltronPage() {
       if (!action && !ok) return;
       setPendingBoth(null);
       if (!ok) {
+        if (action === 'fulfillmentOrder') {
+          setPendingFulfillment(null);
+          void announce('Theek hai, order/booking finalize nahi kiya.');
+          return;
+        }
+        if (action === 'startRepeatTap') {
+          setPendingRepeatTap(null);
+          void announce('Theek hai, auto-tap start nahi kiya.');
+          return;
+        }
         const where = action === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
         void announce(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`);
         return;
       }
       try {
-        if (action === 'sendWhatsApp') {
+        if (action === 'fulfillmentOrder') {
+          const res = await finalizePendingFulfillment();
+          void announce(res.text);
+        } else if (action === 'startRepeatTap') {
+          const res = await startPendingRepeatTap();
+          void announce(res.summary);
+        } else if (action === 'sendWhatsApp') {
           await UltronAutomation.whatsappSend();
           void announce('Bhej diya.');
         } else if (action === 'sendInstagram') {

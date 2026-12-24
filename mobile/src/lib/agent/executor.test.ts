@@ -3,6 +3,8 @@ import { runIntent } from './executor';
 import { UltronAutomation } from '../../plugins/automation';
 import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
 import { parseCommand } from '../voice/commands';
+import { setPendingFulfillment } from './fulfillment';
+import { setPendingRepeatTap } from './repeatTap';
 
 vi.mock('../../plugins/automation', () => ({
   UltronAutomation: {
@@ -23,6 +25,12 @@ vi.mock('../../plugins/automation', () => ({
     askApp: vi.fn(),
     setAssistantName: vi.fn(async () => undefined),
     updateOverlay: vi.fn(async () => undefined),
+    openAppByName: vi.fn(async () => {
+      throw new Error('Installed app nahi mila: Test App');
+    }),
+    screenText: vi.fn(async () => ({ text: '', pkg: 'com.test.app' })),
+    tap: vi.fn(async () => undefined),
+    actionSignature: vi.fn(async () => ({ pkg: 'com.test.app', sig: 'sig', text: '' })),
   },
 }));
 
@@ -305,5 +313,92 @@ describe('executor — honest real-tool behaviour', () => {
     expect(mocked.doubleTapCenter).toHaveBeenCalledTimes(1);
     await runIntent(parseCommand('pause karo'));
     expect(mocked.tapCenter).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('executor — Master Prompt domains 1–4', () => {
+  afterEach(() => {
+    setPendingFulfillment(null);
+    setPendingRepeatTap(null);
+  });
+
+  it('opens the fulfillment app, computes total, and finalizes only on explicit OK', async () => {
+    mocked.openAppByName.mockResolvedValueOnce({ app: 'Flipkart', pkg: 'com.flipkart.android' });
+    mocked.openAppByName.mockResolvedValueOnce({ app: 'Flipkart', pkg: 'com.flipkart.android' });
+    mocked.screenText.mockResolvedValueOnce({ text: 'Flipkart checkout ready', pkg: 'com.flipkart.android' });
+    mocked.screenText.mockResolvedValueOnce({ text: 'Flipkart checkout ready', pkg: 'com.flipkart.android' });
+    const reply = await runIntent({
+      kind: 'fulfillment',
+      domain: 'shopping',
+      request: 'Flipkart par shoes order karo ₹1499 plus ₹99 delivery',
+    });
+    expect(mocked.openAppByName).toHaveBeenCalledWith({ name: 'Flipkart' });
+    expect(reply.pending).toBe('fulfillmentOrder');
+    expect(reply.text).toContain('₹1,499');
+    expect(reply.text).toContain('₹99');
+    expect(reply.text).toContain('₹1,598');
+    expect(reply.text).toContain('"OK"');
+
+    // "haan" is NOT accepted by the strict purchase gate.
+    await runIntent({ kind: 'chat', text: 'haan' });
+    expect(mocked.tap).not.toHaveBeenCalled();
+
+    const fin = await runIntent({ kind: 'chat', text: 'OK' });
+    expect(mocked.tap).toHaveBeenCalledWith({ text: 'Place Order' });
+    expect(fin.text).toContain('Explicit OK');
+    expect(fin.pending).toBeUndefined();
+  });
+
+  it('routes a missing fulfillment app to its official Play Store listing instead of pretending', async () => {
+    mocked.openAppByName.mockRejectedValueOnce(new Error('Installed app nahi mila: MakeMyTrip'));
+    mocked.openUrl.mockResolvedValueOnce({ opened: 'url' });
+    const reply = await runIntent({
+      kind: 'fulfillment',
+      domain: 'flight',
+      request: 'MakeMyTrip par Delhi se Mumbai flight book karo ₹5499',
+    });
+    expect(mocked.openUrl).toHaveBeenCalledWith({
+      url: 'https://play.google.com/store/apps/details?id=com.makemytrip',
+    });
+    expect(reply.pending).toBeUndefined();
+    expect(reply.text).toContain('install');
+    expect(reply.text).toContain('play.google.com');
+  });
+
+  it('stops fulfillment at payment/OTP screens without tapping or typing secrets', async () => {
+    mocked.openAppByName.mockResolvedValueOnce({ app: 'Rapido', pkg: 'com.rapido.passenger' });
+    mocked.openAppByName.mockResolvedValueOnce({ app: 'Rapido', pkg: 'com.rapido.passenger' });
+    mocked.screenText.mockResolvedValueOnce({ text: 'Enter UPI PIN to pay now', pkg: 'com.phonepe.app' });
+    mocked.screenText.mockResolvedValueOnce({ text: 'Enter UPI PIN to pay now', pkg: 'com.phonepe.app' });
+    const reply = await runIntent({
+      kind: 'fulfillment',
+      domain: 'ride',
+      request: 'Rapido se office ride book karo ₹120',
+    });
+    expect(reply.pending).toBe('fulfillmentOrder');
+    const fin = await runIntent({ kind: 'chat', text: 'OK' });
+    expect(fin.text).toContain('Payment/OTP');
+    expect(mocked.tap).not.toHaveBeenCalled();
+  });
+
+  it('asks for strict OK for bounded repeat-tap and starts only once', async () => {
+    mocked.actionSignature.mockResolvedValue({ pkg: 'com.test.app', sig: 'same', text: 'Play' });
+    const reply = await runIntent({ kind: 'repeatTap', raw: 'auto tap karo 1 time every 250ms' });
+    expect(reply.pending).toBe('startRepeatTap');
+    expect(reply.text).toContain('exact "OK"');
+    await runIntent({ kind: 'chat', text: 'yes' });
+    expect(mocked.tapCenter).not.toHaveBeenCalled();
+    const done = await runIntent({ kind: 'chat', text: 'OK' });
+    expect(mocked.tapCenter).toHaveBeenCalledTimes(1);
+    expect(done.text).toContain('1/1 taps complete');
+    expect(done.pending).toBeUndefined();
+  });
+
+  it('reviews the in-app Jhatpat Compare architecture with structural and prompt suggestions', async () => {
+    const reply = await runIntent({ kind: 'repoReview', raw: 'Jhatpat Compare review karo', alias: 'jhatpat' });
+    expect(reply.agent).toBe('ultron');
+    expect(reply.text).toContain('JhatpatCompare');
+    expect(reply.text).toContain('Suggested improvements');
+    expect(reply.text).toContain('Ready-to-use prompts');
   });
 });

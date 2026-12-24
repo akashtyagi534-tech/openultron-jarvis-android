@@ -14,6 +14,8 @@ import type { PluginListenerHandle } from '@capacitor/core';
 import { UltronAutomation, type TargetApp } from '../../plugins/automation';
 import { runIntent, type PendingAction } from '../agent/executor';
 import { stopVisualAgent } from '../agent/visualAgent';
+import { finalizePendingFulfillment, setPendingFulfillment, strictConfirmation } from '../agent/fulfillment';
+import { setPendingRepeatTap, startPendingRepeatTap, stopRepeatTapAutomation } from '../agent/repeatTap';
 import {
   cancelRiskyCountdown,
   matchEarlyStartSafeOpen,
@@ -278,6 +280,9 @@ export class VoiceLoop {
       if (instant === 'stop') {
         cancelRiskyCountdown();
         stopVisualAgent();
+        stopRepeatTapAutomation();
+        setPendingFulfillment(null);
+        setPendingRepeatTap(null);
         stopAgentSpeech();
         if (this.pending === 'placeCall' || this.pending === 'sendSms') {
           const { consumePendingComms } = await import('../comms/pendingComms');
@@ -321,6 +326,17 @@ export class VoiceLoop {
     try {
       const prefs = loadJarvisSettings();
       if (this.pending) {
+        if (this.pending === 'fulfillmentOrder' || this.pending === 'startRepeatTap') {
+          const gate = strictConfirmation(text);
+          if (gate === 'ask') {
+            const ask = 'Finalize karne ke liye sirf exact "OK" bolo, ya cancel ke liye "nahi" bolo.';
+            await this.say(ask);
+            this.set({ state: 'confirming', heard: text, reply: ask });
+            return;
+          }
+          await this.confirmPending(gate === 'ok', true);
+          return;
+        }
         const yn = yesNo(text, prefs.assistantName);
         if (yn === 'unknown') {
           const ask = 'Haan ya nahi? Bhejna hai?';
@@ -390,6 +406,24 @@ export class VoiceLoop {
     this.pending = undefined;
     const doneState: LoopStateName = this.running ? 'listening' : 'off';
     if (!ok) {
+      if (action === 'fulfillmentOrder') {
+        setPendingFulfillment(null);
+        const msg = 'Theek hai, order/booking finalize nahi kiya.';
+        this.turn('jarvis', msg);
+        this.overlay(msg);
+        await this.say(msg, getActiveAgentId());
+        this.set({ state: doneState, pending: undefined, reply: msg });
+        return;
+      }
+      if (action === 'startRepeatTap') {
+        setPendingRepeatTap(null);
+        const msg = 'Theek hai, auto-tap start nahi kiya.';
+        this.turn('jarvis', msg);
+        this.overlay(msg);
+        await this.say(msg, getActiveAgentId());
+        this.set({ state: doneState, pending: undefined, reply: msg });
+        return;
+      }
       if (action === 'placeCall' || action === 'sendSms') {
         const { consumePendingComms } = await import('../comms/pendingComms');
         consumePendingComms();
@@ -418,17 +452,23 @@ export class VoiceLoop {
             ? 'Publish Reel'
             : action === 'postInstagram'
               ? 'Instagram post'
-              : action === 'placeCall'
-                ? 'Place call'
-                : action === 'sendSms'
-                  ? 'Send SMS'
-                  : 'Send instruction';
+              : action === 'fulfillmentOrder'
+                ? 'Order/booking finalize'
+                : action === 'startRepeatTap'
+                  ? 'Auto-tap start'
+                  : action === 'placeCall'
+                    ? 'Place call'
+                    : action === 'sendSms'
+                      ? 'Send SMS'
+                      : 'Send instruction';
     const proceed = await runRiskyCountdown(actionLabel, {
       onOverlay: (active, label) => {
         void UltronAutomation.setVisualLoopActive?.({ active, label })?.catch(() => undefined);
       },
     });
     if (!proceed) {
+      if (action === 'fulfillmentOrder') setPendingFulfillment(null);
+      if (action === 'startRepeatTap') setPendingRepeatTap(null);
       if (action === 'placeCall' || action === 'sendSms') {
         const { consumePendingComms } = await import('../comms/pendingComms');
         consumePendingComms();
@@ -456,6 +496,12 @@ export class VoiceLoop {
           .catch(() => UltronAutomation.tap({ text: 'Share' }))
           .catch(() => UltronAutomation.tap({ text: 'Post' }));
         msg = 'Publish / Share tap kar diya.';
+      } else if (action === 'fulfillmentOrder') {
+        const res = await finalizePendingFulfillment();
+        msg = res.text;
+      } else if (action === 'startRepeatTap') {
+        const res = await startPendingRepeatTap();
+        msg = res.summary;
       } else if (action === 'placeCall') {
         const { consumePendingComms } = await import('../comms/pendingComms');
         const { CallsSms } = await import('../../plugins/calls-sms');
