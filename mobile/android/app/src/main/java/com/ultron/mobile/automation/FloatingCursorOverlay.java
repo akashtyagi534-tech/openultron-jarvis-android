@@ -18,8 +18,8 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
-import android.view.animation.FastOutSlowInInterpolator;
 import android.view.animation.LinearInterpolator;
+import android.view.animation.PathInterpolator;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -185,7 +185,8 @@ public class FloatingCursorOverlay {
 
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(duration);
-        anim.setInterpolator(new FastOutSlowInInterpolator());
+        // Material fast-out-slow-in cubic bezier (0.4, 0, 0.2, 1).
+        anim.setInterpolator(new PathInterpolator(0.4f, 0f, 0.2f, 1f));
         anim.addUpdateListener(a -> {
             if (view == null || destroyed) return;
             float f = (Float) a.getAnimatedValue();
