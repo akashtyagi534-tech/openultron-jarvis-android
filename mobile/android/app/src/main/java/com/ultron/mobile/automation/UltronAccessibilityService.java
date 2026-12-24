@@ -34,6 +34,7 @@ import java.util.List;
 public class UltronAccessibilityService extends AccessibilityService {
 
     private static volatile UltronAccessibilityService instance = null;
+    private FloatingCursorOverlay cursorOverlay = null;
 
     public static UltronAccessibilityService get() {
         return instance;
@@ -43,12 +44,40 @@ public class UltronAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        cursorOverlay = new FloatingCursorOverlay(this);
+        cursorOverlay.attach();
     }
 
     @Override
     public void onDestroy() {
+        if (cursorOverlay != null) {
+            cursorOverlay.destroy();
+            cursorOverlay = null;
+        }
         if (instance == this) instance = null;
         super.onDestroy();
+    }
+
+    /** Smooth pointer overlay gliding to the target node's bounds center. */
+    private void glideCursorTo(int x, int y) {
+        if (cursorOverlay != null) cursorOverlay.glideToSync(x, y);
+    }
+
+    private void glideCursorToNode(AccessibilityNodeInfo node) {
+        if (node == null || cursorOverlay == null) return;
+        Rect r = new Rect();
+        try {
+            node.getBoundsInScreen(r);
+            if (r.width() > 0 && r.height() > 0) {
+                cursorOverlay.glideToSync(r.centerX(), r.centerY());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Subtle scale/ripple pulse at the pointer tip exactly when a tap is sent. */
+    private void pulseCursor() {
+        if (cursorOverlay != null) cursorOverlay.tapPulse();
     }
 
     @Override
@@ -152,13 +181,97 @@ public class UltronAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    /**
+     * Smart node tap: find the clickable node (self or ancestor), glide the
+     * floating cursor to the target node's bounds center, pulse, then try
+     * ACTION_CLICK and fall back to a coordinate dispatchGesture at the cursor.
+     */
     private boolean clickSelfOrParent(AccessibilityNodeInfo n) {
-        for (int i = 0; n != null && i < 8; i++, n = n.getParent()) {
-            if (n.isClickable() && n.isEnabled()) {
-                return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        if (n == null) return false;
+        AccessibilityNodeInfo clickable = null;
+        AccessibilityNodeInfo p = n;
+        for (int i = 0; p != null && i < 8; i++, p = p.getParent()) {
+            if (p.isClickable() && p.isEnabled()) {
+                clickable = p;
+                break;
             }
         }
+        Rect target = new Rect();
+        try {
+            n.getBoundsInScreen(target);
+        } catch (Exception ignored) {
+        }
+        if ((target.width() <= 0 || target.height() <= 0) && clickable != null) {
+            target = new Rect();
+            try {
+                clickable.getBoundsInScreen(target);
+            } catch (Exception ignored) {
+            }
+        }
+        if (target.width() > 0 && target.height() > 0) {
+            int cx = target.centerX();
+            int cy = target.centerY();
+            glideCursorTo(cx, cy);
+            pulseCursor();
+            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true;
+            }
+            return dispatchTapGesture(cx, cy);
+        }
+        if (clickable != null) {
+            return clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }
         return false;
+    }
+
+    /** Raw single-finger tap gesture at the given screen coordinates. */
+    private boolean dispatchTapGesture(int x, int y) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 80))
+                .build();
+        return dispatchGesture(g, null, null);
+    }
+
+    private static float easeInOutCubic(float t) {
+        return t < 0.5f
+                ? 4f * t * t * t
+                : 1f - (float) Math.pow(-2f * t + 2f, 3f) / 2f;
+    }
+
+    /**
+     * Smooth eased swipe: glides the cursor to the start point, samples a
+     * natural ease-in-out cubic path (so the finger/pointer accelerates and
+     * decelerates), dispatches GestureDescription.StrokeDescription and animates
+     * the floating cursor along the exact same path for the full duration.
+     */
+    private boolean smoothSwipe(int x1, int y1, int x2, int y2, int ms) {
+        if (x1 == x2 && y1 == y2) return false;
+        int duration = Math.max(50, ms);
+        glideCursorTo(x1, y1);
+        int steps = 24;
+        float[] xs = new float[steps + 1];
+        float[] ys = new float[steps + 1];
+        Path path = new Path();
+        for (int i = 0; i <= steps; i++) {
+            float t = i / (float) steps;
+            float e = easeInOutCubic(t);
+            float px = x1 + (x2 - x1) * e;
+            float py = y1 + (y2 - y1) * e;
+            xs[i] = px;
+            ys[i] = py;
+            if (i == 0) path.moveTo(px, py);
+            else path.lineTo(px, py);
+        }
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, duration))
+                .build();
+        boolean ok = dispatchGesture(g, null, null);
+        if (ok && cursorOverlay != null) {
+            cursorOverlay.animateAlongPath(xs, ys, duration);
+        }
+        return ok;
     }
 
     public boolean tapText(String text) {
@@ -209,22 +322,13 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     public boolean tap(int x, int y) {
-        Path path = new Path();
-        path.moveTo(x, y);
-        GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 80))
-                .build();
-        return dispatchGesture(g, null, null);
+        glideCursorTo(x, y);
+        pulseCursor();
+        return dispatchTapGesture(x, y);
     }
 
     public boolean swipe(int x1, int y1, int x2, int y2, int ms) {
-        Path path = new Path();
-        path.moveTo(x1, y1);
-        path.lineTo(x2, y2);
-        GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, Math.max(50, ms)))
-                .build();
-        return dispatchGesture(g, null, null);
+        return smoothSwipe(x1, y1, x2, y2, Math.max(80, Math.min(1800, ms)));
     }
 
     private AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo n, int depth) {
@@ -238,35 +342,56 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     public boolean scroll(String direction) {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        boolean back = "back".equals(direction);
         AccessibilityNodeInfo root = getRootInActiveWindow();
         AccessibilityNodeInfo target = findScrollable(root, 0);
+        int x = w / 2;
+        int top = Math.round(h * 0.30f);
+        int bottom = Math.round(h * 0.70f);
         if (target != null) {
-            int action = "back".equals(direction)
+            Rect r = new Rect();
+            try {
+                target.getBoundsInScreen(r);
+                if (r.width() > w / 4 && r.height() > h / 4) {
+                    int inset = Math.max(48, r.height() / 8);
+                    if (r.bottom - inset > r.top + inset + 80) {
+                        x = r.centerX();
+                        top = r.top + inset;
+                        bottom = r.bottom - inset;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        int y1 = back ? top : bottom;
+        int y2 = back ? bottom : top;
+        // Smooth cursor-following swipe gesture (400ms ease-in-out curve) for feeds/lists.
+        if (smoothSwipe(x, y1, x, y2, 400)) return true;
+        if (target != null) {
+            int action = back
                     ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                     : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
             if (target.performAction(action)) return true;
         }
-        // Gesture fallback: swipe up is "forward" (content moves down).
-        int h = getResources().getDisplayMetrics().heightPixels;
-        int w = getResources().getDisplayMetrics().widthPixels;
-        return "back".equals(direction)
-                ? swipe(w / 2, h / 3, w / 2, (h * 2) / 3, 300)
-                : swipe(w / 2, (h * 2) / 3, w / 2, h / 3, 300);
+        return false;
     }
 
     /**
      * Smooth vertical GestureDescription swipe for Instagram Reels / YouTube Shorts / TikTok:
-     *  - "down" / "next": finger swipes UP (y = 78% -> 22% at x = 50%, 280ms)
-     *  - "up" / "prev":   finger swipes DOWN (y = 22% -> 78% at x = 50%, 280ms)
+     *  - "down" / "next": finger swipes UP (y = 78% -> 22% at x = 50%, 380ms)
+     *  - "up" / "prev":   finger swipes DOWN (y = 22% -> 78% at x = 50%, 380ms)
+     * The floating cursor glides along the same eased path.
      */
     public boolean reelSwipe(String direction) {
         int h = getResources().getDisplayMetrics().heightPixels;
         int w = getResources().getDisplayMetrics().widthPixels;
         int x = w / 2;
         if ("up".equalsIgnoreCase(direction) || "prev".equalsIgnoreCase(direction) || "back".equalsIgnoreCase(direction)) {
-            return swipe(x, Math.round(h * 0.22f), x, Math.round(h * 0.78f), 280);
+            return smoothSwipe(x, Math.round(h * 0.22f), x, Math.round(h * 0.78f), 380);
         }
-        return swipe(x, Math.round(h * 0.78f), x, Math.round(h * 0.22f), 280);
+        return smoothSwipe(x, Math.round(h * 0.78f), x, Math.round(h * 0.22f), 380);
     }
 
     /** Single center tap (play/pause toggle on Reels/Shorts). */
@@ -276,12 +401,18 @@ public class UltronAccessibilityService extends AccessibilityService {
         return tap(w / 2, h / 2);
     }
 
-    /** Double tap center (like gesture on Reels/Shorts). */
+    /** Double tap center (like gesture on Reels/Shorts) with cursor glide + double pulse. */
     public boolean doubleTapCenter() {
         int h = getResources().getDisplayMetrics().heightPixels;
         int w = getResources().getDisplayMetrics().widthPixels;
         int x = w / 2;
         int y = h / 2;
+        glideCursorTo(x, y);
+        pulseCursor();
+        final FloatingCursorOverlay cursor = cursorOverlay;
+        if (cursor != null) {
+            new Handler(Looper.getMainLooper()).postDelayed(cursor::tapPulse, 110);
+        }
         Path p1 = new Path();
         p1.moveTo(x, y);
         Path p2 = new Path();
@@ -333,6 +464,7 @@ public class UltronAccessibilityService extends AccessibilityService {
             return false;
         }
         if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
+        glideCursorToNode(edit);
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
@@ -363,6 +495,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
         if (edit == null) return false;
         if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
+        glideCursorToNode(edit);
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return typeText(text);
@@ -427,6 +560,7 @@ public class UltronAccessibilityService extends AccessibilityService {
             return false;
         }
         if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
+        glideCursorToNode(edit);
         Bundle clearArgs = new Bundle();
         clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
         edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);
@@ -606,6 +740,8 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         if (box == null) return false;
         if (PortalSafetyGuard.isSensitiveNode(box)) return false;
+        glideCursorToNode(box);
+        pulseCursor();
         box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         box.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle args = new Bundle();
