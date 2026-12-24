@@ -11,7 +11,7 @@
  *   Edge Neural TTS -> Android native TTS.
  */
 import { attachElementAnalyser, stopSpeechLevel } from '../tts/audioLevel';
-import { getActiveAgentId, normalizeAgentId, type AgentId } from '../agents/registry';
+import { getActiveAgentId, getAgent, normalizeAgentId, type AgentId } from '../agents/registry';
 
 export const DEFAULT_VELVET_BACKEND_URL = 'https://velvetvoice-api.onrender.com';
 export const VELVET_VOICE_CHANGED_EVENT = 'ultron:velvet-voice-changed';
@@ -24,7 +24,20 @@ const CONSENT_KEY = 'ultron.velvet.consent';
 
 export const VELVET_MIN_SECONDS = 3;
 export const VELVET_MAX_SECONDS = 180;
-export const VELVET_ALLOWED_UPLOAD_EXTS = ['.wav', '.mp3', '.m4a'] as const;
+export const VELVET_ALLOWED_UPLOAD_EXTS = [
+  '.wav',
+  '.mp3',
+  '.m4a',
+  '.webm',
+  '.ogg',
+  '.oga',
+  '.opus',
+  '.flac',
+  '.aac',
+  '.mp4',
+] as const;
+/** Backoff between clone attempts when Render is warming up / restarting. */
+export const VELVET_CLONE_RETRY_DELAYS_MS = [1500, 3500, 7000] as const;
 export const VELVET_DEFAULT_TEST_TEXT = 'Namaste! Ab main aapki nayi awaaz mein baat kar raha hoon.';
 export const VELVET_TEST_SAMPLES: Array<{ label: string; lang: 'hi' | 'hinglish' | 'en'; text: string }> = [
   { label: 'हिंदी', lang: 'hi', text: 'नमस्ते! अब मैं आपकी नई आवाज़ में बात कर रहा हूँ।' },
@@ -274,7 +287,27 @@ export function isAllowedReferenceUpload(file: { name: string; type?: string }):
   const ext = extensionOf(file.name);
   if ((VELVET_ALLOWED_UPLOAD_EXTS as readonly string[]).includes(ext)) return true;
   const type = (file.type || '').toLowerCase();
-  return type === 'audio/wav' || type === 'audio/x-wav' || type === 'audio/mpeg' || type === 'audio/mp3' || type === 'audio/mp4' || type === 'audio/x-m4a' || type === 'audio/m4a';
+  return (
+    type.startsWith('audio/') ||
+    type === 'video/webm' ||
+    type === 'video/mp4' ||
+    type === 'video/ogg'
+  );
+}
+
+export function audioUploadFileName(blob: Blob, hint = ''): string {
+  const mime = (blob.type || '').toLowerCase();
+  const extFromMime =
+    mime.includes('wav') ? '.wav'
+      : mime.includes('mpeg') || mime.includes('mp3') ? '.mp3'
+        : mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac') ? '.m4a'
+          : mime.includes('webm') ? '.webm'
+            : mime.includes('ogg') || mime.includes('opus') ? '.ogg'
+              : mime.includes('flac') ? '.flac'
+                : '';
+  const ext = extensionOf(hint) || extFromMime || '.wav';
+  const base = (hint || 'reference').replace(/\.[^.]+$/, '').trim().replace(/[^\w .()-]+/g, '_').slice(0, 60) || 'reference';
+  return `${base}${ext}`;
 }
 
 /** Decode duration client-side; returns 0 when browser metadata is unavailable. */
@@ -349,24 +382,6 @@ export function validateClipDuration(measuredSeconds: number, hintSeconds = 0): 
   return { ok: true, durationSeconds: duration };
 }
 
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  if (typeof FileReader !== 'undefined') {
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('Could not read audio clip'));
-      reader.readAsDataURL(blob);
-    });
-  }
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  const type = blob.type || 'audio/wav';
-  return `data:${type};base64,${typeof btoa === 'function' ? btoa(binary) : ''}`;
-}
-
 function base64ToBlob(b64: string, mime = 'audio/wav'): Blob {
   const clean = b64.replace(/\s+/g, '');
   const binary = typeof atob === 'function' ? atob(clean) : '';
@@ -385,22 +400,125 @@ async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs: num
   }
 }
 
-async function readError(resp: Response): Promise<string> {
-  const fallback = `HTTP ${resp.status}`;
-  try {
-    const text = await resp.text();
-    try {
-      const json = JSON.parse(text) as { detail?: unknown; message?: unknown };
-      const detail = json.detail ?? json.message;
-      if (typeof detail === 'string' && detail.trim()) return detail;
-      if (detail && typeof detail === 'object') return JSON.stringify(detail);
-    } catch {
-      /* not JSON */
-    }
-    return text.trim().slice(0, 240) || fallback;
-  } catch {
-    return fallback;
+type ResponseErrorInfo = { message: string; retryable: boolean; status: number; retryAfterMs?: number };
+
+class VelvetRequestError extends Error {
+  retryable: boolean;
+  status: number;
+  retryAfterMs?: number;
+
+  constructor(info: ResponseErrorInfo) {
+    super(info.message);
+    this.name = 'VelvetRequestError';
+    this.retryable = info.retryable;
+    this.status = info.status;
+    if (info.retryAfterMs !== undefined) this.retryAfterMs = info.retryAfterMs;
   }
+}
+
+function looksLikeHtml(text: string): boolean {
+  return /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<\/html>/i.test(text);
+}
+
+function parseRetryAfterMs(resp: Response): number | undefined {
+  try {
+    const raw = resp.headers?.get?.('Retry-After');
+    if (!raw) return undefined;
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(15000, secs * 1000);
+  } catch {
+    /* headers unavailable in some test mocks */
+  }
+  return undefined;
+}
+
+function htmlErrorSummary(raw: string, status: number): string {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw);
+  const title = titleMatch?.[1]?.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() || '';
+  const base =
+    status === 502
+      ? 'Render returned an HTML 502 page (VelvetVoice service restarting or low on memory)'
+      : status === 503
+        ? 'Render returned an HTML 503 page (VelvetVoice temporarily unavailable or waking up)'
+        : status === 504
+          ? 'Render returned an HTML 504 page (gateway timed out waiting for VelvetVoice)'
+          : `Render returned an HTML ${status} page instead of JSON`;
+  return title && !new RegExp(`^${status}\\b`).test(title) ? `${base} — ${title}` : base;
+}
+
+async function readError(resp: Response): Promise<ResponseErrorInfo> {
+  const status = resp.status || 0;
+  const fallback = `HTTP ${status || 'error'}`;
+  const retryAfterMs = parseRetryAfterMs(resp);
+  let text = '';
+  try {
+    text = await resp.text();
+  } catch {
+    return { message: fallback, retryable: status >= 500 || status === 429, status, ...(retryAfterMs ? { retryAfterMs } : {}) };
+  }
+  const trimmed = text.trim();
+  if (looksLikeHtml(trimmed)) {
+    return {
+      message: htmlErrorSummary(trimmed, status),
+      retryable: status >= 500 || status === 429 || status === 408,
+      status,
+      ...(retryAfterMs ? { retryAfterMs } : {}),
+    };
+  }
+  let message = '';
+  try {
+    const json = JSON.parse(trimmed) as { detail?: unknown; message?: unknown };
+    const detail = json.detail ?? json.message;
+    if (typeof detail === 'string' && detail.trim()) message = detail.trim();
+    else if (detail && typeof detail === 'object') message = JSON.stringify(detail);
+  } catch {
+    /* not JSON */
+  }
+  if (!message) message = trimmed.slice(0, 240) || fallback;
+  const low = message.toLowerCase();
+  const retryable =
+    status === 408 ||
+    status === 425 ||
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    /warming up|model.*warm|busy generating|retry in a few|temporarily unavailable|low on memory|gateway time|timed out|timeout/.test(low);
+  return { message, retryable, status, ...(retryAfterMs ? { retryAfterMs } : {}) };
+}
+
+function errorInfoFromException(e: unknown): ResponseErrorInfo {
+  if (e instanceof VelvetRequestError) {
+    return {
+      message: e.message,
+      retryable: e.retryable,
+      status: e.status,
+      ...(e.retryAfterMs !== undefined ? { retryAfterMs: e.retryAfterMs } : {}),
+    };
+  }
+  const message = errMsg(e);
+  const low = message.toLowerCase();
+  const retryable = /failed to fetch|network|load failed|fetch failed|socket|connection reset|econn|temporarily unavailable/.test(low);
+  return { message, retryable, status: 0 };
+}
+
+function cloneFailureMessage(info: ResponseErrorInfo, attempts: number): string {
+  const tried = attempts > 1 ? ` after ${attempts} attempts` : '';
+  const low = info.message.toLowerCase();
+  if (/warming up|model.*warm/.test(low)) {
+    return `${info.message}${tried}. Render free instance ko warm hone do (~30–50s), phir Upload & Clone Voice dobara tap karo.`;
+  }
+  if (/html 50[234]|502|503|504/.test(low) && /html|gateway|restarting|unavailable/.test(low)) {
+    return `${info.message}${tried}. Render free instance restart ho raha hoga — 10–20s wait karke dobara try karo.`;
+  }
+  if (/timed out|timeout/.test(low)) {
+    return `${info.message}. Render par bada clip process ho raha ho sakta hai — chhoti clip (10–30s) try karo.`;
+  }
+  return `${info.message}${tried}`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
 // ------------------------------------------------------------------ API calls
@@ -441,9 +559,24 @@ type AudioJsonResponse = {
 };
 
 async function parseAudioJson(resp: Response): Promise<AudioJsonResponse> {
-  if (!resp.ok) throw new Error(await readError(resp));
-  const json = (await resp.json()) as AudioJsonResponse;
-  if (!json.voice_id || !json.audio_base64) throw new Error('VelvetVoice returned an incomplete response');
+  if (!resp.ok) throw new VelvetRequestError(await readError(resp));
+  const raw = await resp.text();
+  let json: AudioJsonResponse;
+  try {
+    json = JSON.parse(raw) as AudioJsonResponse;
+  } catch {
+    if (looksLikeHtml(raw)) {
+      throw new VelvetRequestError({
+        message: htmlErrorSummary(raw, resp.status || 502),
+        retryable: true,
+        status: resp.status || 502,
+      });
+    }
+    throw new VelvetRequestError({ message: 'VelvetVoice returned a non-JSON response', retryable: true, status: resp.status || 0 });
+  }
+  if (!json.voice_id || !json.audio_base64) {
+    throw new VelvetRequestError({ message: 'VelvetVoice returned an incomplete response', retryable: false, status: resp.status || 0 });
+  }
   return json;
 }
 
@@ -458,11 +591,20 @@ export type ImplementVoiceOptions = {
   baseUrl?: string;
   assignToAll?: boolean;
   agentId?: AgentId | string;
+  /** Original filename, used for multipart filename/extension. */
+  fileName?: string;
+  /** Called with readable retry status while Render is warming up/restarting. */
+  onProgress?: (message: string) => void;
+  /** Override backoff schedule (tests). */
+  retryDelaysMs?: readonly number[];
+  maxAttempts?: number;
 };
 
 /**
- * Clone the clip on Render VelvetVoice (`POST /tts/clone`), save the named
- * profile locally, and make it the active voice (all agents by default).
+ * Clone the clip on Render VelvetVoice (`POST /tts/clone?response_format=json`),
+ * uploaded as streamed multipart/form-data (much lower RAM than base64 JSON),
+ * retrying readable 502/503/504/warming-up errors, then save the named profile
+ * locally and make it active (all agents by default, or a single agent).
  */
 export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions = {}): Promise<ImplementVoiceResult> {
   if (!blob || blob.size < 256) return { ok: false, error: 'Voice clip is empty — record or upload 3s–3m audio.' };
@@ -470,45 +612,56 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
   const name = (opts.name || 'My Voice').trim().slice(0, 80) || 'My Voice';
   const previewText = (opts.previewText || VELVET_DEFAULT_TEST_TEXT).trim();
   const base = (opts.baseUrl || getVelvetBackendUrl()).replace(/\/+$/, '');
-  try {
-    const dataUrl = await blobToDataUrl(blob);
-    const resp = await fetchWithTimeout(
-      `${base}/tts/clone?response_format=json`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: previewText,
-          reference_audio: dataUrl,
-          voice_name: name,
-          response_format: 'json',
-        }),
-      },
-      CLONE_TIMEOUT_MS,
-    );
-    const json = await parseAudioJson(resp);
-    const profile: VelvetVoiceProfile = {
-      id: String(json.voice_id),
-      name: String(json.voice_name || name),
-      type: 'cloned',
-      createdAt: Date.now(),
-      ...(json.reference_duration_seconds !== undefined
-        ? { durationSeconds: Number(json.reference_duration_seconds) || 0 }
-        : {}),
-    };
-    const profiles = loadVelvetProfiles().filter((p) => p.id !== profile.id);
-    saveVelvetProfiles([profile, ...profiles]);
-    if (opts.agentId) setVelvetActiveForAgent(opts.agentId, profile.id);
-    else if (opts.assignToAll !== false) setVelvetActiveForAll(profile.id);
-    return {
-      ok: true,
-      profile,
-      audioBlob: base64ToBlob(String(json.audio_base64), json.mime_type || 'audio/wav'),
-      previewText,
-    };
-  } catch (e) {
-    return { ok: false, error: errMsg(e) };
+  const delays = opts.retryDelaysMs && opts.retryDelaysMs.length ? opts.retryDelaysMs : VELVET_CLONE_RETRY_DELAYS_MS;
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? delays.length + 1);
+  let lastInfo: ResponseErrorInfo = { message: 'Voice clone failed', retryable: false, status: 0 };
+  let attempts = 0;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attempts = attempt;
+    try {
+      const form = new FormData();
+      form.append('text', previewText);
+      form.append('voice_name', name);
+      form.append('response_format', 'json');
+      form.append('reference_audio', blob, audioUploadFileName(blob, opts.fileName || name));
+      const resp = await fetchWithTimeout(
+        `${base}/tts/clone?response_format=json`,
+        { method: 'POST', body: form },
+        CLONE_TIMEOUT_MS,
+      );
+      const json = await parseAudioJson(resp);
+      const profile: VelvetVoiceProfile = {
+        id: String(json.voice_id),
+        name: String(json.voice_name || name),
+        type: 'cloned',
+        createdAt: Date.now(),
+        ...(json.reference_duration_seconds !== undefined
+          ? { durationSeconds: Number(json.reference_duration_seconds) || 0 }
+          : {}),
+      };
+      const profiles = loadVelvetProfiles().filter((p) => p.id !== profile.id);
+      saveVelvetProfiles([profile, ...profiles]);
+      if (opts.agentId) setVelvetActiveForAgent(opts.agentId, profile.id);
+      else if (opts.assignToAll !== false) setVelvetActiveForAll(profile.id);
+      return {
+        ok: true,
+        profile,
+        audioBlob: base64ToBlob(String(json.audio_base64), json.mime_type || 'audio/wav'),
+        previewText,
+      };
+    } catch (e) {
+      const info = errorInfoFromException(e);
+      lastInfo = info;
+      if (!info.retryable || attempt >= maxAttempts) break;
+      const backoff = delays[Math.min(attempt - 1, delays.length - 1)] ?? 3000;
+      const waitMs = info.retryAfterMs !== undefined ? Math.min(Math.max(backoff, info.retryAfterMs), 15000) : backoff;
+      opts.onProgress?.(
+        `${info.message} — retry ${attempt}/${maxAttempts - 1} in ${Math.max(1, Math.ceil(waitMs / 1000))}s…`,
+      );
+      await sleep(waitMs);
+    }
   }
+  return { ok: false, error: cloneFailureMessage(lastInfo, attempts) };
 }
 
 export async function designVelvetVoice(
@@ -553,7 +706,7 @@ export async function designVelvetVoice(
       previewText,
     };
   } catch (e) {
-    return { ok: false, error: errMsg(e) };
+    return { ok: false, error: cloneFailureMessage(errorInfoFromException(e), 1) };
   }
 }
 
@@ -677,32 +830,70 @@ export function stopVelvetPreview(): void {
   stopSpeechLevel();
 }
 
-export type ImplementCommandResult = { ok: boolean; text: string; profile?: VelvetVoiceProfile; audioBlob?: Blob };
+export type ImplementCommandResult = {
+  ok: boolean;
+  text: string;
+  profile?: VelvetVoiceProfile;
+  audioBlob?: Blob;
+  agentId?: AgentId;
+};
+
+export type VoiceCloneCommandOptions = {
+  /** Target agent parsed from the command (e.g. "Yeh voice Dilruba ko set karo"). */
+  agentId?: AgentId | string;
+  agentName?: string;
+  onProgress?: (message: string) => void;
+};
 
 /**
  * Executor helper for natural voice-command auto-implementation:
  * "ye lo voice isko apne mein implement kar lo", "is awaaz mein baat karo",
- * "copy this voice". Uses the attached/recorded pending clip, clones it on
- * Render, saves the profile, and switches Jarvis/all agents immediately.
+ * "copy this voice", "Yeh voice Dilruba ko set karo". Uses the attached/recorded
+ * pending clip, clones it on Render (multipart + retry), saves the profile, and
+ * assigns it to the requested agent (or all agents when no target was named).
  */
-export async function runVoiceCloneCommand(name?: string): Promise<ImplementCommandResult> {
+export async function runVoiceCloneCommand(
+  name?: string,
+  opts: VoiceCloneCommandOptions = {},
+): Promise<ImplementCommandResult> {
   const clip = getPendingVoiceClip();
   if (!clip) {
     return {
       ok: false,
-      text: 'Voice clip attach/record karo — Ultron chat me voice clip upload karo ya Settings → Voice Lab me 3s–3m clip record/upload karke "Implement this voice" dabao. Phir bolo "is awaaz mein baat karo".',
+      text: 'Pehle voice clip attach/record karo (+ → Audio / Voice Sample, ya Settings → Voice Lab me 3s–3m clip). Phir bolo "Yeh voice Dilruba ko set karo" ya "is awaaz mein baat karo".',
     };
   }
   const label = (name || clip.name || 'My Voice').trim().slice(0, 80) || 'My Voice';
+  const targetAgent = opts.agentId ? normalizeAgentId(opts.agentId) : null;
   const res = await implementVoiceClip(clip.blob, {
     name: label,
+    fileName: clip.name,
     consent: true,
     previewText: VELVET_DEFAULT_TEST_TEXT,
+    ...(targetAgent ? { agentId: targetAgent } : { assignToAll: true }),
+    ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
   });
   if (!res.ok) {
     return { ok: false, text: `Voice implement nahi huyi: ${res.error}` };
   }
   clearPendingVoiceClip();
+  if (targetAgent) {
+    let agentName = (opts.agentName || '').trim();
+    if (!agentName) {
+      try {
+        agentName = getAgent(targetAgent).name;
+      } catch {
+        agentName = targetAgent;
+      }
+    }
+    return {
+      ok: true,
+      text: `Ho gaya! "${res.profile.name}" voice clone ho gayi aur ${agentName} par set ho gayi — ab ${agentName} isi awaaz mein bolega.`,
+      profile: res.profile,
+      audioBlob: res.audioBlob,
+      agentId: targetAgent,
+    };
+  }
   return {
     ok: true,
     text: `Ho gaya! "${res.profile.name}" voice implement ho gayi — ab main aur sab agents isi awaaz mein baat karenge.`,

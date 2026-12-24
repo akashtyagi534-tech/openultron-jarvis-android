@@ -748,10 +748,13 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
     case 'voiceClone': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       deps.onStatus?.('Voice clone VelvetVoice (Render) par implement kar raha hoon…');
-      const res = await runVoiceCloneCommand(intent.name);
+      const res = await runVoiceCloneCommand(intent.name, {
+        ...(intent.agent ? { agentId: intent.agent } : {}),
+        ...(deps.onStatus ? { onProgress: deps.onStatus } : {}),
+      });
       return {
         text: res.ok ? res.text : `${owner}, ${res.text}`,
-        agent: activeAgent,
+        agent: res.agentId ?? activeAgent,
       };
     }
     case 'visualPlay': {

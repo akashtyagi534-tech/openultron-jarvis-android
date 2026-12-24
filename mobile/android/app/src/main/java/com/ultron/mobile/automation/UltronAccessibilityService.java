@@ -40,6 +40,30 @@ public class UltronAccessibilityService extends AccessibilityService {
         return instance;
     }
 
+    /** True when the floating arrow overlay window is alive. */
+    public boolean isCursorAttached() {
+        return cursorOverlay != null && cursorOverlay.isAttached();
+    }
+
+    /** Last overlay attach failure (empty when healthy) for status diagnostics. */
+    public String cursorError() {
+        return cursorOverlay == null ? "service not ready" : cursorOverlay.getLastAttachError();
+    }
+
+    public int cursorWindowType() {
+        return cursorOverlay == null ? 0 : cursorOverlay.getWindowType();
+    }
+
+    /** Re-attach the cursor overlay if it was dropped (e.g. after display/rotation change). */
+    public void ensureCursorOverlay() {
+        if (cursorOverlay == null) {
+            cursorOverlay = new FloatingCursorOverlay(this);
+            cursorOverlay.attach();
+        } else if (!cursorOverlay.isAttached()) {
+            cursorOverlay.attach();
+        }
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -60,6 +84,7 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     /** Smooth pointer overlay gliding to the target node's bounds center. */
     private void glideCursorTo(int x, int y) {
+        if (cursorOverlay == null) ensureCursorOverlay();
         if (cursorOverlay != null) cursorOverlay.glideToSync(x, y);
     }
 
@@ -77,6 +102,7 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     /** Subtle scale/ripple pulse at the pointer tip exactly when a tap is sent. */
     private void pulseCursor() {
+        if (cursorOverlay == null) ensureCursorOverlay();
         if (cursorOverlay != null) cursorOverlay.tapPulse();
     }
 
@@ -248,8 +274,11 @@ public class UltronAccessibilityService extends AccessibilityService {
      */
     private boolean smoothSwipe(int x1, int y1, int x2, int y2, int ms) {
         if (x1 == x2 && y1 == y2) return false;
-        int duration = Math.max(50, ms);
+        // Eased swipe/slide glide duration is kept in the 350–450 ms window so the
+        // pointer animation stays in lockstep with the GestureDescription stroke.
+        int duration = Math.max(350, Math.min(450, ms));
         glideCursorTo(x1, y1);
+        pulseCursor();
         int steps = 24;
         float[] xs = new float[steps + 1];
         float[] ys = new float[steps + 1];
@@ -465,6 +494,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
         glideCursorToNode(edit);
+        pulseCursor();
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
@@ -496,6 +526,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         if (edit == null) return false;
         if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
         glideCursorToNode(edit);
+        pulseCursor();
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return typeText(text);
@@ -541,6 +572,9 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     public boolean pressAction(int action) {
+        // Global navigation actions still pulse the pointer at its current tip so
+        // the overlay visibly confirms every automation step.
+        pulseCursor();
         return performGlobalAction(action);
     }
 
@@ -561,6 +595,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
         glideCursorToNode(edit);
+        pulseCursor();
         Bundle clearArgs = new Bundle();
         clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
         edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);

@@ -101,9 +101,15 @@ public class UltronAutomationPlugin extends Plugin {
     // ------------------------------------------------------------ status
     @PluginMethod
     public void status(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        boolean accessibility = svc != null;
+        if (svc != null) svc.ensureCursorOverlay();
         JSObject ret = new JSObject();
         ret.put("notifications", UltronNotificationListener.isConnected());
-        ret.put("accessibility", UltronAccessibilityService.get() != null);
+        ret.put("accessibility", accessibility);
+        ret.put("cursor", svc != null && svc.isCursorAttached());
+        ret.put("cursorError", svc == null ? "Accessibility service is off" : svc.cursorError());
+        ret.put("cursorWindowType", svc == null ? 0 : svc.cursorWindowType());
         ret.put("canCapture", true);
         call.resolve(ret);
     }
@@ -1650,8 +1656,13 @@ public class UltronAutomationPlugin extends Plugin {
     private UltronAccessibilityService needAccessibility(PluginCall call) {
         UltronAccessibilityService svc = UltronAccessibilityService.get();
         if (svc == null) {
-            call.reject("Accessibility is off. Turn on Ultron under Android accessibility settings.");
+            // Clean, actionable prompt: the UI turns this into "Enable Accessibility" CTA.
+            call.reject(
+                    "Accessibility is off. Turn on Ultron under Android accessibility settings.",
+                    "ACCESSIBILITY_OFF");
+            return null;
         }
+        svc.ensureCursorOverlay();
         return svc;
     }
 

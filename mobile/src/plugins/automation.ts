@@ -36,6 +36,11 @@ export type AutomationStatus = {
   notifications: boolean;
   accessibility: boolean;
   canCapture: boolean;
+  /** Floating arrow cursor overlay window is attached and visible on automation. */
+  cursor?: boolean;
+  /** Last overlay attach error (empty when healthy) for diagnostics. */
+  cursorError?: string;
+  cursorWindowType?: number;
 };
 
 export type NativeListenMode = 'ON' | 'QUIET' | 'SHAKE';

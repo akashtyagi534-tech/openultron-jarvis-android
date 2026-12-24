@@ -87,7 +87,7 @@ export type Intent =
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
   | { kind: 'geminiUpgrade'; topic: string }
   | { kind: 'checkUpdate' }
-  | { kind: 'voiceClone'; name?: string }
+  | { kind: 'voiceClone'; name?: string; agent?: AgentId }
   | { kind: 'visualPlay'; app?: string; goal: string }
   | { kind: 'fulfillment'; domain: 'flight' | 'ride' | 'shopping'; request: string }
   | { kind: 'repeatTap'; raw: string }
@@ -167,6 +167,43 @@ const appFromText = (low: string): TargetApp | null => {
 
 const cleanText = (s: string): string => s.replace(/\s+/g, ' ').replace(/^[\s:,\-–—]+|[\s:,\-–—]+$/g, '').trim();
 
+/**
+ * Extract the target agent from a voice-clone command, e.g.
+ * "Yeh voice Dilruba ko set karo" -> 'dilruba', "Hacker par set karo" -> 'hacker'.
+ * Matches every one of the 9 agents by name/id/alias as whole words.
+ */
+function matchVoiceCloneAgentTarget(low: string): AgentId | null {
+  const normalize = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const tokens = normalize(low).split(' ').filter(Boolean);
+  if (!tokens.length) return null;
+  const candidates: Array<{ agent: AgentId; alias: string[] }> = [];
+  for (const agent of loadAgents()) {
+    const names = new Set([agent.name, agent.id, ...agent.aliases].map(normalize).filter(Boolean));
+    for (const alias of names) candidates.push({ agent: agent.id, alias: alias.split(' ') });
+  }
+  // Longest alias first so "spiderman" wins over "spider".
+  candidates.sort((a, b) => b.alias.length - a.alias.length);
+  for (const { agent, alias } of candidates) {
+    if (!alias.length) continue;
+    for (let i = 0; i + alias.length <= tokens.length; i++) {
+      let ok = true;
+      for (let j = 0; j < alias.length; j++) {
+        if (tokens[i + j] !== alias[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return agent;
+    }
+  }
+  return null;
+}
+
 /** Lowercase only for matching; the intent keeps the original text. */
 export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const assistantName = opts.assistantName || DEFAULT_ASSISTANT_NAME;
@@ -210,7 +247,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   if (voiceCloneCue) {
     const nameMatch = clean.match(/\b(?:voice\s+name|naam|name)\s*[:\-]?\s*["']?([a-zA-Z0-9][a-zA-Z0-9 _-]{1,38}?)(?:["']|$|\s+(?:rakho|rakh|hai|karo|kar\s*do)\b)/i);
     const name = nameMatch ? cleanText(nameMatch[1]) : undefined;
-    return { kind: 'voiceClone', ...(name ? { name } : {}) };
+    const targetAgent = matchVoiceCloneAgentTarget(low);
+    return {
+      kind: 'voiceClone',
+      ...(name ? { name } : {}),
+      ...(targetAgent ? { agent: targetAgent } : {}),
+    };
   }
 
   // 0a0a2. Autonomous Visual App & Game Agent ("ye game open karo aur play karo", "ludo open karo aur play karo").

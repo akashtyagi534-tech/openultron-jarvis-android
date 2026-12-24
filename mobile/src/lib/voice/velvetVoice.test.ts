@@ -82,6 +82,10 @@ describe('VelvetVoice voice command auto-implement', () => {
     expect(parseCommand('copy this voice')).toMatchObject({ kind: 'voiceClone' });
     expect(parseCommand('implement this voice')).toMatchObject({ kind: 'voiceClone' });
     expect(parseCommand('voice clone karo')).toMatchObject({ kind: 'voiceClone' });
+    expect(parseCommand('Yeh voice Dilruba ko set karo')).toMatchObject({ kind: 'voiceClone', agent: 'dilruba' });
+    expect(parseCommand('yeh voice Hacker ko set karo')).toMatchObject({ kind: 'voiceClone', agent: 'hacker' });
+    expect(parseCommand('is voice ko Biz par set karo')).toMatchObject({ kind: 'voiceClone', agent: 'biz' });
+    expect(parseCommand('copy this voice')).not.toHaveProperty('agent');
     // unrelated commands must not be hijacked
     expect(parseCommand('note likho voice note').kind).toBe('note');
     expect(parseCommand('wifi settings kholo').kind).not.toBe('voiceClone');
@@ -94,20 +98,22 @@ describe('VelvetVoice voice command auto-implement', () => {
     expect(res.text).toMatch(/Voice Lab|clip/i);
   });
 
-  it('clones the attached clip, saves the profile and switches all agents immediately', async () => {
-    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  it('clones the attached clip via multipart, saves the profile and switches all agents immediately', async () => {
+    const calls: Array<{ url: string; body: FormData }> = [];
     globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) as Record<string, unknown> });
+      calls.push({ url: String(url), body: init?.body as FormData });
       return {
         ok: true,
-        json: async () => ({
-          voice_id: 'my-voice-abc123',
-          voice_name: 'Mom Voice',
-          voice_type: 'cloned',
-          audio_base64: btoa('RIFFfakewavdata'),
-          mime_type: 'audio/wav',
-          reference_duration_seconds: 7.5,
-        }),
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            voice_id: 'my-voice-abc123',
+            voice_name: 'Mom Voice',
+            voice_type: 'cloned',
+            audio_base64: btoa('RIFFfakewavdata'),
+            mime_type: 'audio/wav',
+            reference_duration_seconds: 7.5,
+          }),
       } as unknown as Response;
     }) as unknown as typeof fetch;
 
@@ -123,9 +129,12 @@ describe('VelvetVoice voice command auto-implement', () => {
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${DEFAULT_VELVET_BACKEND_URL}/tts/clone?response_format=json`);
-    expect(calls[0].body.voice_name).toBe('Mom Voice');
-    expect(calls[0].body.text).toBe(VELVET_DEFAULT_TEST_TEXT);
-    expect(String(calls[0].body.reference_audio)).toMatch(/^data:audio\/wav;base64,/);
+    expect(calls[0].body).toBeInstanceOf(FormData);
+    expect(calls[0].body.get('voice_name')).toBe('Mom Voice');
+    expect(calls[0].body.get('text')).toBe(VELVET_DEFAULT_TEST_TEXT);
+    const upload = calls[0].body.get('reference_audio');
+    expect(upload).toBeInstanceOf(Blob);
+    expect((upload as File).name).toBe('Mom Voice.wav');
 
     expect(loadVelvetProfiles().map((p) => p.id)).toEqual(['my-voice-abc123']);
     expect(getVelvetVoiceForAgent('jarvis')).toBe('my-voice-abc123');
@@ -168,5 +177,97 @@ describe('VelvetVoice voice command auto-implement', () => {
     expect(getVelvetVoiceForAgent('jarvis')).toBeNull();
     // clip stays attached so the user can retry
     expect(getPendingVoiceClip()?.name).toBe('Too Short');
+  });
+
+  it('assigns a cloned voice to the parsed target agent only', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            voice_id: 'dilruba-voice-xyz',
+            voice_name: 'Dilruba Clone',
+            voice_type: 'cloned',
+            audio_base64: btoa('RIFFfakewavdata'),
+            mime_type: 'audio/wav',
+            reference_duration_seconds: 5,
+          }),
+      }) as unknown as Response,
+    ) as unknown as typeof fetch;
+    setPendingVoiceClip({
+      blob: new Blob([new Uint8Array(1024)], { type: 'audio/wav' }),
+      name: 'Dilruba Clone',
+      durationSeconds: 5,
+    });
+    const intent = parseCommand('Yeh voice Dilruba ko set karo');
+    expect(intent).toMatchObject({ kind: 'voiceClone', agent: 'dilruba' });
+    if (intent.kind !== 'voiceClone') return;
+    const res = await runVoiceCloneCommand(intent.name, { agentId: intent.agent });
+    expect(res.ok).toBe(true);
+    expect(res.agentId).toBe('dilruba');
+    expect(res.text).toContain('Dilruba');
+    expect(getVelvetVoiceForAgent('dilruba')).toBe('dilruba-voice-xyz');
+    expect(getVelvetVoiceForAgent('jarvis')).toBeNull();
+    expect(loadVelvetActiveState().global).toBeNull();
+    expect(getPendingVoiceClip()).toBeNull();
+  });
+
+  it('parses Render HTML 502 pages into a readable retry message and retries automatically', async () => {
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 502,
+          headers: { get: () => null },
+          text: async () => '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>',
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            voice_id: 'retry-voice-1',
+            voice_name: 'Retry Voice',
+            voice_type: 'cloned',
+            audio_base64: btoa('RIFFfakewavdata'),
+          }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const progress: string[] = [];
+    const res = await implementVoiceClip(new Blob([new Uint8Array(1024)], { type: 'audio/wav' }), {
+      name: 'Retry Voice',
+      consent: true,
+      retryDelaysMs: [0, 0, 0],
+      onProgress: (m) => progress.push(m),
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toBe(2);
+    expect(progress[0]).toMatch(/HTML 502/);
+    expect(progress[0]).toMatch(/retry/i);
+
+    // If every attempt returns HTML 502, the final error stays human-readable.
+    globalThis.fetch = vi.fn(async () =>
+      ({
+        ok: false,
+        status: 502,
+        headers: { get: () => null },
+        text: async () => '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>',
+      }) as unknown as Response,
+    ) as unknown as typeof fetch;
+    const failed = await implementVoiceClip(new Blob([new Uint8Array(1024)], { type: 'audio/wav' }), {
+      name: 'Fail Voice',
+      consent: true,
+      retryDelaysMs: [0, 0],
+    });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.error).toMatch(/HTML 502/);
+      expect(failed.error).toMatch(/after 3 attempts/);
+      expect(failed.error).not.toContain('<!DOCTYPE');
+    }
   });
 });

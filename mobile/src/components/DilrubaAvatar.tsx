@@ -40,6 +40,7 @@ export function DilrubaAvatar({
   const rootRef = useRef<HTMLDivElement>(null);
   const phaseRef = useRef<Phase>(phase);
   phaseRef.current = phase;
+  const smoothRef = useRef(0);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -48,59 +49,95 @@ export function DilrubaAvatar({
     let rafId = 0;
     let level = 0;
     let active = false;
-    let speakingNow = false;
+    let target = 0;
+    let smooth = smoothRef.current;
     const t0 = performance.now();
 
-    const apply = (now: number) => {
-      const targetSpeaking = phaseRef.current === 'speaking' || (active && speakingNow);
-      if (targetSpeaking) {
+    const write = (amp: number, now: number) => {
+      const sec = (now - t0) / 1000;
+      const speaking = amp > 0.015;
+      const scale = 1 + amp * 0.068;
+      const glow = 0.35 + amp * 0.62;
+      const bright = 1 + amp * 0.2;
+      const swayX = speaking ? Math.sin(sec * 1.9) * (variant === 'core' ? 2.4 + amp * 1.8 : 0.6) : 0;
+      const swayY = speaking ? Math.cos(sec * 1.4) * (variant === 'core' ? 1.8 + amp * 1.4 : 0.5) : 0;
+      const rot = speaking ? Math.sin(sec * 1.35) * (variant === 'core' ? 0.9 + amp * 0.65 : 0.3) : 0;
+      const waveScale = 0.82 + amp * 0.66;
+      // Explicit lip opening: closes to ~0.12 at idle, opens with live RMS.
+      const mouthOpen = 0.12 + Math.min(1, amp * 1.25) * 0.88;
+      const mouthWide = 0.86 + Math.min(1, amp) * 0.22;
+      el.style.setProperty('--dlv', amp.toFixed(3));
+      el.style.setProperty('--dlip', mouthOpen.toFixed(3));
+      el.style.setProperty('--dwide', mouthWide.toFixed(3));
+      el.style.setProperty('--dsc', scale.toFixed(4));
+      el.style.setProperty('--dglow', glow.toFixed(3));
+      el.style.setProperty('--dbright', bright.toFixed(3));
+      el.style.setProperty('--dsx', `${swayX.toFixed(2)}px`);
+      el.style.setProperty('--dsy', `${swayY.toFixed(2)}px`);
+      el.style.setProperty('--drot', `${rot.toFixed(2)}deg`);
+      el.style.setProperty('--dwave', waveScale.toFixed(3));
+    };
+
+    const tick = (now: number) => {
+      rafId = 0;
+      // Fast attack on syllables, gentler release, and smooth close to idle.
+      const factor = target > smooth ? 0.5 : 0.18;
+      smooth += (target - smooth) * factor;
+      if (Math.abs(target - smooth) < 0.004) smooth = target;
+      smoothRef.current = smooth;
+      let amp = smooth;
+      // If the UI says speaking but no analyser/cadence bus is active yet
+      // (e.g. browser speech playback), fall back to a soft speaking envelope.
+      if (phaseRef.current === 'speaking' && !active && smooth < 0.02) {
         const sec = (now - t0) / 1000;
-        // If audioLevel is live (ElevenLabs RMS or simulated cadence), drive directly.
-        const amp = active ? level : 0.36 + 0.3 * Math.abs(Math.sin(sec * 5.8)) * (0.65 + 0.35 * Math.sin(sec * 2.1));
-        const scale = 1 + amp * 0.068;
-        const glow = 0.45 + amp * 0.55;
-        const bright = 1.03 + amp * 0.19;
-        const swayX = Math.sin(sec * 1.9) * (variant === 'core' ? 2.4 + amp * 1.8 : 0.6);
-        const swayY = Math.cos(sec * 1.4) * (variant === 'core' ? 1.8 + amp * 1.4 : 0.5);
-        const rot = Math.sin(sec * 1.35) * (variant === 'core' ? 0.9 + amp * 0.65 : 0.3);
-        const waveScale = 0.88 + amp * 0.58;
-        el.style.setProperty('--dlv', amp.toFixed(3));
-        el.style.setProperty('--dsc', scale.toFixed(4));
-        el.style.setProperty('--dglow', glow.toFixed(3));
-        el.style.setProperty('--dbright', bright.toFixed(3));
-        el.style.setProperty('--dsx', `${swayX.toFixed(2)}px`);
-        el.style.setProperty('--dsy', `${swayY.toFixed(2)}px`);
-        el.style.setProperty('--drot', `${rot.toFixed(2)}deg`);
-        el.style.setProperty('--dwave', waveScale.toFixed(3));
-        rafId = requestAnimationFrame(apply);
-      } else {
-        el.style.setProperty('--dlv', '0');
-        el.style.setProperty('--dsc', '1');
-        el.style.setProperty('--dglow', '0.35');
-        el.style.setProperty('--dbright', '1');
-        el.style.setProperty('--dsx', '0px');
-        el.style.setProperty('--dsy', '0px');
-        el.style.setProperty('--drot', '0deg');
-        el.style.setProperty('--dwave', '0.82');
+        amp = 0.3 + 0.26 * Math.abs(Math.sin(sec * 5.8)) * (0.65 + 0.35 * Math.sin(sec * 2.1));
       }
+      write(amp, now);
+      const stillSpeaking = phaseRef.current === 'speaking' || active || target > 0.004;
+      if (stillSpeaking || smooth > 0.004) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        write(0, now);
+      }
+    };
+    const kick = () => {
+      if (!rafId) rafId = requestAnimationFrame(tick);
     };
 
     const unsub = subscribeSpeechLevel((lv, isActive, ag) => {
       level = lv;
-      active = isActive && (ag === agentId || ag === null);
-      speakingNow = active;
-      if ((phaseRef.current === 'speaking' || speakingNow) && !rafId) {
-        rafId = requestAnimationFrame(apply);
-      }
+      const mine = ag === agentId || ag === null;
+      active = isActive && mine;
+      target = active ? level : 0;
+      kick();
     });
 
-    if (phase === 'speaking') {
-      rafId = requestAnimationFrame(apply);
-    } else {
-      apply(performance.now());
-    }
+    if (phase === 'speaking' || active || smooth > 0.004) kick();
+    else write(0, performance.now());
+
+    // Natural eye blink every 3–5s (quick close, slightly slower open).
+    let blinkTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    let blinkOpenTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    let disposed = false;
+    const scheduleBlink = () => {
+      if (disposed) return;
+      const delay = 3000 + Math.floor(Math.random() * 2000);
+      blinkTimer = globalThis.setTimeout(() => {
+        if (disposed) return;
+        el.style.setProperty('--dblink', '1');
+        blinkOpenTimer = globalThis.setTimeout(() => {
+          if (disposed) return;
+          el.style.setProperty('--dblink', '0');
+          scheduleBlink();
+        }, 105);
+      }, delay);
+    };
+    scheduleBlink();
 
     return () => {
+      disposed = true;
+      if (blinkTimer !== undefined) globalThis.clearTimeout(blinkTimer);
+      if (blinkOpenTimer !== undefined) globalThis.clearTimeout(blinkOpenTimer);
       unsub();
       if (rafId) cancelAnimationFrame(rafId);
     };
@@ -159,8 +196,18 @@ export function DilrubaAvatar({
             className="dlr-img"
             draggable={false}
           />
-          {/* Subtle voice-synced lip/throat shimmer */}
+          {/* Explicit voice-synced mouth (opens with live TTS RMS, closes smoothly at idle) */}
           <div className="dlr-mouth-glow" />
+          <div className="dlr-mouth" data-lip-sync="mouth">
+            <span className="dlr-mouth-inner" />
+          </div>
+          {/* Natural periodic eye blink (every ~3–5s) */}
+          <div className="dlr-eyelids" aria-hidden>
+            <span className="dlr-lid dlr-lid-l" />
+            <span className="dlr-lid dlr-lid-r" />
+          </div>
+          {/* Subtle breathing head-glow */}
+          <div className="dlr-head-glow" />
           {/* Chest holographic light-wave pulse */}
           <div className="dlr-chest-wave" />
         </div>
@@ -190,7 +237,7 @@ export function DilrubaAvatar({
 
 const CORE_CSS = `
 .dlr-core{
-  --dlv:0;--dsc:1;--dglow:.35;--dbright:1;--dsx:0px;--dsy:0px;--drot:0deg;--dwave:.82;
+  --dlv:0;--dlip:.12;--dwide:.86;--dblink:0;--dsc:1;--dglow:.35;--dbright:1;--dsx:0px;--dsy:0px;--drot:0deg;--dwave:.82;
   position:relative;width:min(82vw,296px);aspect-ratio:1;display:grid;place-items:center;
   pointer-events:none;user-select:none;
 }
@@ -238,10 +285,41 @@ const CORE_CSS = `
   display:block;
 }
 .dlr-mouth-glow{
-  position:absolute;left:51%;top:43%;width:24%;height:12%;transform:translate(-50%,-50%) scale(var(--dwave));
+  position:absolute;left:51%;top:45%;width:26%;height:13%;transform:translate(-50%,-50%) scale(var(--dwave));
   border-radius:50%;pointer-events:none;mix-blend-mode:screen;
   background:radial-gradient(circle,rgba(255,214,234,.9) 0%,rgba(255,92,156,.52) 48%,transparent 76%);
-  opacity:calc(var(--dlv) * .68);
+  opacity:calc(var(--dlv) * .62);
+}
+.dlr-mouth{
+  position:absolute;left:51%;top:45.5%;width:13.5%;height:6.4%;
+  transform:translate(-50%,-50%) scaleX(var(--dwide)) scaleY(var(--dlip));
+  transform-origin:50% 50%;border-radius:50%;pointer-events:none;overflow:hidden;
+  background:radial-gradient(ellipse at 50% 42%,#3a0b22 0%,#1c0512 58%,rgba(12,2,9,.9) 100%);
+  box-shadow:inset 0 0 4px rgba(255,160,200,.28),0 0 calc(2px + var(--dlv) * 9px) rgba(255,92,156,.55);
+  opacity:calc(.42 + var(--dlv) * .58);
+  transition:opacity .16s ease;
+}
+.dlr-mouth-inner{
+  position:absolute;left:18%;right:18%;bottom:12%;height:42%;border-radius:50%;
+  background:radial-gradient(ellipse at 50% 60%,rgba(255,150,190,.85),rgba(190,45,100,.45) 60%,transparent 100%);
+  opacity:calc(.25 + var(--dlv) * .75);
+}
+.dlr-eyelids{position:absolute;inset:0;pointer-events:none}
+.dlr-lid{
+  position:absolute;top:34.2%;width:8.4%;height:4.6%;border-radius:50%;
+  background:radial-gradient(ellipse at 50% 40%,rgba(26,6,17,.96) 0%,rgba(44,12,28,.92) 62%,rgba(70,20,42,.55) 100%);
+  box-shadow:0 1px 2px rgba(0,0,0,.4);
+  transform:scaleY(var(--dblink));transform-origin:50% 50%;opacity:var(--dblink);
+  transition:transform 70ms ease-in,opacity 70ms ease-in;
+}
+.dlr-lid-l{left:36.6%}
+.dlr-lid-r{left:56.8%}
+.dlr-head-glow{
+  position:absolute;left:50%;top:24%;width:62%;height:34%;transform:translate(-50%,-50%);
+  border-radius:50%;pointer-events:none;mix-blend-mode:screen;
+  background:radial-gradient(ellipse at 50% 45%,rgba(255,176,212,.42) 0%,rgba(255,92,156,.2) 46%,transparent 76%);
+  opacity:calc(.18 + var(--dlv) * .42);
+  animation:dlr-head-breathe 4.2s ease-in-out infinite;
 }
 .dlr-chest-wave{
   position:absolute;left:50%;top:69%;width:58%;height:26%;transform:translate(-50%,-50%) scale(var(--dwave));
@@ -296,6 +374,10 @@ const CORE_CSS = `
 @keyframes dlr-breathe{
   0%,100%{transform:scale(1)}
   50%{transform:scale(1.03)}
+}
+@keyframes dlr-head-breathe{
+  0%,100%{opacity:calc(.16 + var(--dlv) * .38);transform:translate(-50%,-50%) scale(.97)}
+  50%{opacity:calc(.3 + var(--dlv) * .44);transform:translate(-50%,-50%) scale(1.04)}
 }
 @keyframes dlr-halo-idle{
   0%,100%{opacity:.48;transform:scale(.96)}

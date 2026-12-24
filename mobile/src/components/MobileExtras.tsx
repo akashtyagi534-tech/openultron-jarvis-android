@@ -44,8 +44,28 @@ const fileSize = (n?: number): string => (n ? `${(n / 1024 / 1024).toFixed(1)} M
 const when = (ts: number): string =>
   new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function MobileExtras() {
+export type MobileExtrasProps = {
+  onScreenVision?: () => void;
+  bgRunning?: boolean;
+  onToggleBgService?: () => void;
+  brainMode?: 'cloud' | 'privacy';
+  onToggleBrainMode?: () => void;
+  autonomousEnabled?: boolean;
+  onToggleAutonomous?: () => void;
+  onOpenMeet?: () => void;
+  onOpenNotes?: () => void;
+};
+
+export function MobileExtras(p: MobileExtrasProps = {}) {
   useLang();
+  const hasQuickControls = !!(
+    p.onScreenVision ||
+    p.onToggleBgService ||
+    p.onToggleBrainMode ||
+    p.onToggleAutonomous ||
+    p.onOpenMeet ||
+    p.onOpenNotes
+  );
   return (
     <div className="mx">
       <style>{CSS}</style>
@@ -54,8 +74,9 @@ export function MobileExtras() {
           <h3>Upload / Clone Voice</h3>
         </header>
         <p className="mx-hint">
-          Upload any WAV / MP3 / M4A audio sample (3s–3m). Clones your voice via the live Render VelvetVoice API
-          (velvetvoice-api.onrender.com) and assigns it to Jarvis or any of the 9 agents — including Hacker and Dilruba.
+          Upload any WAV / MP3 / M4A / WebM / OGG / FLAC audio sample (3s–3m). Clones your voice via the live Render
+          VelvetVoice API (velvetvoice-api.onrender.com) and assigns it to Jarvis or any of the 9 agents — including
+          Hacker and Dilruba. Or attach audio in the bottom bar and say “Yeh voice Dilruba ko set karo”.
         </p>
         <div className="mx-actions">
           <button type="button" className="mx-primary" onClick={openVoiceCloneDialog}>
@@ -63,6 +84,48 @@ export function MobileExtras() {
           </button>
         </div>
       </section>
+      {hasQuickControls && (
+        <section className="mx-sec" aria-label="Quick Controls">
+          <header className="mx-head">
+            <h3>Quick Controls</h3>
+          </header>
+          <p className="mx-hint">
+            Rarely used controls moved out of the top bar to keep it compact on one screen.
+          </p>
+          <div className="mx-quick-grid">
+            {p.onScreenVision && (
+              <button type="button" className="mx-secondary" onClick={p.onScreenVision}>
+                Screen Vision
+              </button>
+            )}
+            {p.onToggleBgService && (
+              <button type="button" className="mx-secondary" onClick={p.onToggleBgService}>
+                {p.bgRunning ? 'Orb + BG voice: ON' : 'Orb + BG voice: OFF'}
+              </button>
+            )}
+            {p.onToggleBrainMode && (
+              <button type="button" className="mx-secondary" onClick={p.onToggleBrainMode}>
+                {p.brainMode === 'privacy' ? 'Brain: LOCAL' : 'Brain: CLOUD'}
+              </button>
+            )}
+            {p.onToggleAutonomous && (
+              <button type="button" className="mx-secondary" onClick={p.onToggleAutonomous}>
+                Auto mode: {p.autonomousEnabled ? 'ON' : 'OFF'}
+              </button>
+            )}
+            {p.onOpenMeet && (
+              <button type="button" className="mx-secondary" onClick={p.onOpenMeet}>
+                Agent Meet / War Room
+              </button>
+            )}
+            {p.onOpenNotes && (
+              <button type="button" className="mx-secondary" onClick={p.onOpenNotes}>
+                Notes &amp; Routines
+              </button>
+            )}
+          </div>
+        </section>
+      )}
       <section className="mx-sec" aria-label="GitHub Repo Registry">
         <header className="mx-head">
           <h3>GitHub Repo Registry</h3>
@@ -73,6 +136,17 @@ export function MobileExtras() {
         <div className="mx-actions">
           <button type="button" className="mx-primary" onClick={openGitHubRepoDialog}>
             Open GitHub Repo Registry
+          </button>
+        </div>
+      </section>
+      <section className="mx-sec" aria-label="Voice Lab & Diagnostics">
+        <header className="mx-head">
+          <h3>Voice Lab</h3>
+        </header>
+        <p className="mx-hint">Open the saved VelvetVoice profiles, clone status and voice tests.</p>
+        <div className="mx-actions">
+          <button type="button" className="mx-secondary" onClick={openVoiceCloneDialog}>
+            Open Voice Lab
           </button>
         </div>
       </section>
@@ -597,6 +671,8 @@ function CapabilityPanel() {
 
 const CSS = `
 .mx{display:flex;flex-direction:column;gap:22px;border-top:1px solid var(--edge,rgba(255,255,255,.13));padding-top:18px}
+.mx-quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.mx-quick-grid .mx-secondary{min-height:42px;padding:0 10px;font-size:12.5px;border-radius:14px}
 .mx-lang{display:flex;flex-direction:column;gap:8px}
 .mx-sec{display:flex;flex-direction:column;gap:12px}
 .mx-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}

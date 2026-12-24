@@ -47,8 +47,12 @@ public class FloatingCursorOverlay {
     private CursorView view;
     private WindowManager.LayoutParams params;
 
-    private boolean attached = false;
-    private boolean destroyed = false;
+    private volatile boolean attached = false;
+    private volatile boolean destroyed = false;
+    private volatile String lastAttachError = "";
+    private volatile int windowType = 0;
+    private int attachAttempts = 0;
+    private boolean attachRetryScheduled = false;
     private float x = 0f;
     private float y = 0f;
 
@@ -78,7 +82,9 @@ public class FloatingCursorOverlay {
 
     public void attach() {
         destroyed = false;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        attachAttempts = 0;
+        lastAttachError = "";
+        if (probablyOnMain()) {
             ensureAttached();
         } else {
             main.post(this::ensureAttached);
@@ -87,41 +93,103 @@ public class FloatingCursorOverlay {
 
     private void ensureAttached() {
         if (destroyed || attached) return;
-        try {
-            wm = (WindowManager) service.getSystemService(Context.WINDOW_SERVICE);
-            if (wm == null) return;
-            DisplayMetrics dm = service.getResources().getDisplayMetrics();
-            if (x <= 0f || y <= 0f) {
-                x = dm.widthPixels * 0.5f;
-                y = dm.heightPixels * 0.5f;
-            }
-            CursorView v = new CursorView(service);
-            v.setCursor(x, y);
-            v.setOverlayAlpha(1f);
-            v.setVisibility(View.INVISIBLE);
-            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT);
-            lp.gravity = Gravity.TOP | Gravity.START;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            }
-            wm.addView(v, lp);
-            view = v;
-            params = lp;
-            attached = true;
-        } catch (Exception e) {
-            Log.w(TAG, "Unable to attach floating cursor overlay", e);
-            view = null;
-            params = null;
-            attached = false;
+        if (!probablyOnMain()) {
+            main.post(this::ensureAttached);
+            return;
         }
+        // Primary: accessibility overlay (no extra permission while the service is on).
+        // Fallback: draw-over-apps overlay if the user granted it (covers OEM quirks
+        // where TYPE_ACCESSIBILITY_OVERLAY is rejected).
+        int[] candidates;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            candidates = new int[]{
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            };
+        } else {
+            candidates = new int[]{
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.TYPE_PHONE,
+            };
+        }
+        Context ctx = service;
+        for (int type : candidates) {
+            if (type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    && !android.provider.Settings.canDrawOverlays(service)) {
+                continue;
+            }
+            try {
+                wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+                if (wm == null && ctx.getApplicationContext() != null) {
+                    wm = (WindowManager) ctx.getApplicationContext().getSystemService(Context.WINDOW_SERVICE);
+                }
+                if (wm == null) throw new IllegalStateException("WindowManager unavailable");
+                DisplayMetrics dm = service.getResources().getDisplayMetrics();
+                if (x <= 0f || y <= 0f) {
+                    x = dm.widthPixels * 0.5f;
+                    y = dm.heightPixels * 0.5f;
+                }
+                CursorView v = new CursorView(service);
+                v.setCursor(x, y);
+                v.setOverlayAlpha(1f);
+                v.setVisibility(View.VISIBLE);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        type,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                }
+                wm.addView(v, lp);
+                view = v;
+                params = lp;
+                windowType = type;
+                attached = true;
+                attachAttempts = 0;
+                attachRetryScheduled = false;
+                lastAttachError = "";
+                Log.i(TAG, "Floating cursor overlay attached (type=" + type + ")");
+                // Show briefly on attach so the user can see the cursor is active,
+                // then auto-fade after 2.5s idle unless an automation action arrives.
+                resetHideTimer();
+                return;
+            } catch (Throwable e) {
+                lastAttachError = e.getClass().getSimpleName() + ": " + e.getMessage();
+                Log.w(TAG, "Unable to attach floating cursor overlay (type=" + type + ")", e);
+                view = null;
+                params = null;
+                attached = false;
+            }
+        }
+        // Retry a few times: the window token can be momentarily unavailable while
+        // the accessibility service is still binding after boot/unlock.
+        if (!destroyed && attachAttempts < 8 && !attachRetryScheduled) {
+            attachAttempts++;
+            attachRetryScheduled = true;
+            long delay = 300L + attachAttempts * 250L;
+            main.postDelayed(() -> {
+                attachRetryScheduled = false;
+                ensureAttached();
+            }, delay);
+        }
+    }
+
+    public boolean isAttached() {
+        return attached;
+    }
+
+    public String getLastAttachError() {
+        return lastAttachError;
+    }
+
+    public int getWindowType() {
+        return windowType;
     }
 
     private static boolean probablyOnMain() {
@@ -280,17 +348,40 @@ public class FloatingCursorOverlay {
         else main.post(r);
     }
 
-    /** Quick scale-down + ripple pulse at the pointer tip when a tap is dispatched. */
+    /**
+     * Quick scale-down + ripple pulse at the pointer tip when a tap is dispatched.
+     * Blocks briefly on background threads so the pulse starts at the exact same
+     * moment the tap/click action is sent (not after it).
+     */
     public void tapPulse() {
         if (destroyed) return;
-        Runnable r = () -> {
-            if (destroyed) return;
+        if (probablyOnMain()) {
             ensureAttached();
-            if (view == null) return;
-            startPulseInternal();
-        };
-        if (probablyOnMain()) r.run();
-        else main.post(r);
+            if (view != null) {
+                showInternal();
+                startPulseInternal();
+            }
+            return;
+        }
+        final CountDownLatch started = new CountDownLatch(1);
+        main.post(() -> {
+            try {
+                if (!destroyed) {
+                    ensureAttached();
+                    if (view != null) {
+                        showInternal();
+                        startPulseInternal();
+                    }
+                }
+            } finally {
+                started.countDown();
+            }
+        });
+        try {
+            started.await(220L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void startPulseInternal() {

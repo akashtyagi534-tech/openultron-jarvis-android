@@ -422,7 +422,8 @@ function SecurityAuditView() {
         <hr style={{ opacity: 0.15 }} />
         <small><b>Unified Permission Audit</b></small>
         <div style={{ fontSize: 11 }}>
-          Accessibility: <b>{autoSt?.accessibility ? 'ON' : 'OFF'}</b> · Notifications: <b>{autoSt?.notifications ? 'ON' : 'OFF'}</b><br />
+          Accessibility: <b>{autoSt?.accessibility ? 'ON' : 'OFF'}</b> · Notifications: <b>{autoSt?.notifications ? 'ON' : 'OFF'}</b> · Cursor overlay: <b>{autoSt?.cursor ? 'ON' : 'OFF'}</b>
+          {autoSt?.accessibility && autoSt?.cursor === false && autoSt?.cursorError ? ` (${autoSt.cursorError})` : ''}<br />
           Contacts: <b>{csPerms?.contacts ? 'ON' : 'OFF'}</b> · CallPhone: <b>{csPerms?.callPhone ? 'ON' : 'OFF'}</b> · CallLog: <b>{csPerms?.callLog ? 'ON' : 'OFF'}</b> · ReadSMS: <b>{csPerms?.readSms ? 'ON' : 'OFF'}</b> · SendSMS: <b>{csPerms?.sendSms ? 'ON' : 'OFF'}</b><br />
           Calendar Read: <b>{calPerms?.read ? 'ON' : 'OFF'}</b> · Calendar Write: <b>{calPerms?.write ? 'ON' : 'OFF'}</b>
         </div>

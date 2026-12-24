@@ -238,7 +238,17 @@ export function OnboardingChecklist() {
       id: 'access',
       done: !!status?.accessibility,
       title: bi('Accessibility service', 'Accessibility service'),
-      hint: bi('Screen reading, taps, typing, WhatsApp automation', 'Screen padhna, tap, type, WhatsApp automation'),
+      hint: status?.accessibility
+        ? status.cursor === false
+          ? bi(
+              `Screen control on, but floating arrow overlay failed: ${status.cursorError || 'unknown error'}. Tap Manage and re-enable Ultron.`,
+              `Screen control on hai, par floating arrow overlay attach nahi hua: ${status.cursorError || 'unknown error'}. Manage tap karke Ultron dobara on karo.`,
+            )
+          : bi(
+              'Screen reading, taps, typing, WhatsApp automation + floating arrow cursor',
+              'Screen padhna, tap, type, WhatsApp automation + floating arrow cursor',
+            )
+        : bi('Screen reading, taps, typing, WhatsApp automation', 'Screen padhna, tap, type, WhatsApp automation'),
       label: status?.accessibility ? bi('Manage', 'Manage') : bi('Enable', 'On karo'),
       onPress: () => void UltronAutomation.openSettings({ what: 'accessibility' }).catch((e) => setErr(msg(e))),
     },

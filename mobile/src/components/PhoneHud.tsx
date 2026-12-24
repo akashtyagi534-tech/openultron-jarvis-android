@@ -8,16 +8,14 @@ import {
   CloudSun,
   Ear,
   EarOff,
-  GitBranch,
   Image,
   MessageCircle,
   MessageSquareText,
   Mic,
   MonitorSmartphone,
   Orbit,
+  Paperclip,
   PersonStanding,
-  Radio,
-  ScanEye,
   Settings2,
   Shield,
   Sparkles,
@@ -44,7 +42,6 @@ import { BlueprintHelmet } from './BlueprintHelmet';
 import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
-import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
 import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -95,16 +92,9 @@ export function PhoneHud(p: {
   theme: Theme;
   listenMode: ListenMode;
   wakeWord: boolean;
-  bgRunning?: boolean;
   onToggleWakeWord: () => void;
-  onToggleBgService?: () => void;
-  onScreenVision?: () => void;
   onQuickApp?: (app: TargetApp) => void;
-  onOpenWarRoom?: () => void;
-  autonomousEnabled?: boolean;
-  onToggleAutonomous?: () => void;
   lang: string;
-  brainMode?: 'cloud' | 'privacy';
   pendingAction?:
     | 'sendWhatsApp'
     | 'sendInstagram'
@@ -125,11 +115,20 @@ export function PhoneHud(p: {
   onCore: () => void;
   onDraft: (s: string) => void;
   onAsk: (s: string) => void;
+  /** Unified 3-in-1 attach picker callbacks (images / videos / audio sample). */
+  onPickImage?: (file: File) => void | Promise<void>;
+  onPickVideo?: (file: File) => void | Promise<void>;
+  onPickAudio?: (file: File) => void | Promise<void>;
 }) {
   const { phase, log, theme } = p;
   const chatRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
   const [talked, setTalked] = useState(false);
   const [tools, setTools] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  useBack(attachOpen, () => setAttachOpen(false));
   const [now, setNow] = useState(() => new Date());
   const [weather, setWeather] = useState<WeatherInfo | null>(() => readCachedWeather());
   const [stats, setStats] = useState<DeviceStats>({ power: null, charging: false, memoryPct: null });
@@ -279,7 +278,7 @@ export function PhoneHud(p: {
         </button>
       </header>
 
-      {/* Telemetry & Quick Mode Pills */}
+      {/* Compact single-row controls + telemetry (no horizontal scroll; extras live in Settings) */}
       <div className="ph-statusbar" role="status" aria-label="System telemetry">
         <button
           type="button"
@@ -290,64 +289,10 @@ export function PhoneHud(p: {
           {p.wakeWord ? <Ear size={11} aria-hidden /> : <EarOff size={11} aria-hidden />}
           {p.wakeWord ? 'WAKE ON' : 'FREE TALK'}
         </button>
-        <button
-          type="button"
-          className="ph-pill ph-repo-btn"
-          onClick={openGitHubRepoDialog}
-          aria-label="Open GitHub Repo Registry"
-          title="GitHub Repo Registry — add a repo URL and secure GITHUB_TOKEN"
-        >
-          <GitBranch size={11} aria-hidden /> GITHUB REPO
-        </button>
-        <button
-          type="button"
-          className="ph-pill ph-clone-btn"
-          onClick={openVoiceCloneDialog}
-          aria-label="Upload / Clone Voice"
-          title="Upload / Clone Voice — clone any audio sample via Render velvetvoice-api and assign to Jarvis / Hacker / Dilruba / all 9 agents"
-        >
-          <Upload size={11} aria-hidden /> UPLOAD / CLONE VOICE
-        </button>
-        {p.onToggleBgService && (
-          <button
-            type="button"
-            className={`ph-pill ${p.bgRunning ? 'ph-pill-ok' : ''}`}
-            onClick={p.onToggleBgService}
-          >
-            <Radio size={11} aria-hidden /> {p.bgRunning ? 'ORB ON' : 'ORB OFF'}
-          </button>
-        )}
-        {p.onScreenVision && (
-          <button type="button" className="ph-pill" onClick={p.onScreenVision}>
-            <ScanEye size={11} aria-hidden /> SCREEN
-          </button>
-        )}
         <button type="button" className="ph-pill ph-tools-btn" onClick={() => setTools(true)}>
           <Wrench size={11} aria-hidden /> TOOLS
         </button>
-        {p.brainMode && (
-          <span className={`ph-pill ${p.brainMode === 'privacy' ? 'ph-pill-ok' : ''}`}>
-            {p.brainMode === 'privacy' ? 'LOCAL' : 'CLOUD'}
-          </span>
-        )}
-        {p.onToggleAutonomous && (
-          <button
-            type="button"
-            className={`ph-pill ${p.autonomousEnabled ? 'ph-pill-ok' : ''}`}
-            onClick={p.onToggleAutonomous}
-          >
-            AUTO {p.autonomousEnabled ? 'ON' : 'OFF'}
-          </button>
-        )}
-        {p.onOpenWarRoom && (
-          <button type="button" className="ph-pill" onClick={p.onOpenWarRoom}>
-            MEET
-          </button>
-        )}
-        <button type="button" className="ph-pill" onClick={() => p.onSheet('routines')}>
-          NOTES
-        </button>
-        <span className="ph-pill">PWR {powerLabel}</span>
+        <span className="ph-pill ph-pwr-pill">PWR {powerLabel}</span>
         <span className="ph-pill ph-ram-pill" aria-label={`RAM ${memLabel}`}>
           <span>RAM</span>
           <span className="ph-ram-bars" aria-hidden>
@@ -500,6 +445,48 @@ export function PhoneHud(p: {
 
       {/* Main Voice Input Dock */}
       <form className={`ph-dock ph-dock-${phase}`} onSubmit={submit}>
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          aria-hidden
+          tabIndex={-1}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            setAttachOpen(false);
+            if (f) void Promise.resolve(p.onPickImage?.(f)).catch(() => undefined);
+          }}
+        />
+        <input
+          ref={videoInputRef}
+          type="file"
+          accept="video/*"
+          style={{ display: 'none' }}
+          aria-hidden
+          tabIndex={-1}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            setAttachOpen(false);
+            if (f) void Promise.resolve(p.onPickVideo?.(f)).catch(() => undefined);
+          }}
+        />
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.oga,.opus,.flac,.aac,audio/*"
+          style={{ display: 'none' }}
+          aria-hidden
+          tabIndex={-1}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            setAttachOpen(false);
+            if (f) void Promise.resolve(p.onPickAudio?.(f)).catch(() => undefined);
+          }}
+        />
         <button
           type="button"
           className={`ph-ico ${p.vision ? 'on' : ''}`}
@@ -508,6 +495,17 @@ export function PhoneHud(p: {
           aria-label={p.vision ? 'Close camera' : 'Open camera vision'}
         >
           <Camera size={20} />
+        </button>
+        <button
+          type="button"
+          className={`ph-ico ph-attach-btn ${attachOpen ? 'on' : ''}`}
+          onClick={() => setAttachOpen((v) => !v)}
+          aria-expanded={attachOpen}
+          aria-haspopup="dialog"
+          aria-label="Attach image, video or audio sample"
+          title="Attach image, video or voice sample"
+        >
+          <Paperclip size={19} />
         </button>
         <label className="sr-only" htmlFor="ph-input">Message {displayAgentName}</label>
         <input
@@ -540,6 +538,68 @@ export function PhoneHud(p: {
       </form>
 
       {tools && <OfflineTools onClose={() => setTools(false)} />}
+
+      {/* Unified 3-in-1 Attach Picker: Images / Videos / Audio Voice Sample */}
+      {attachOpen && (
+        <div className="ph-scrim ph-attach-scrim" onClick={() => setAttachOpen(false)}>
+          <section
+            className="ph-attach-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Attach to chat"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header>
+              <div>
+                <b>Attach to {displayAgentName}</b>
+                <small>Image samjho, video frames/sound dekho, ya voice clone karo</small>
+              </div>
+              <button type="button" className="ph-ico" onClick={() => setAttachOpen(false)} aria-label="Close attach menu">
+                <X size={18} />
+              </button>
+            </header>
+            <div className="ph-attach-grid">
+              <button
+                type="button"
+                className="ph-attach-item"
+                onClick={() => imageInputRef.current?.click()}
+              >
+                <span className="ph-attach-ic ph-attach-ic-img" aria-hidden><Image size={20} /></span>
+                <b>Images / Photos</b>
+                <small>Vision analysis — photo, screenshot ya camera roll</small>
+              </button>
+              <button
+                type="button"
+                className="ph-attach-item"
+                onClick={() => videoInputRef.current?.click()}
+              >
+                <span className="ph-attach-ic ph-attach-ic-vid" aria-hidden><Clapperboard size={20} /></span>
+                <b>Videos</b>
+                <small>Frame + audio understanding</small>
+              </button>
+              <button
+                type="button"
+                className="ph-attach-item"
+                onClick={() => audioInputRef.current?.click()}
+              >
+                <span className="ph-attach-ic ph-attach-ic-aud" aria-hidden><Upload size={20} /></span>
+                <b>Audio / Voice Sample</b>
+                <small>WAV · MP3 · M4A · WebM · OGG · FLAC (3s–3m)</small>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="ph-attach-more"
+              onClick={() => {
+                setAttachOpen(false);
+                openVoiceCloneDialog();
+              }}
+            >
+              Open full VelvetVoice profiles panel →
+            </button>
+          </section>
+        </div>
+      )}
 
       {/* Bottom Sheet (100% Mobile-Only Tabs) */}
       {p.sheet && (
@@ -614,10 +674,11 @@ const CSS = `
 .ph-clock small{display:block;font-size:9px;letter-spacing:.08em;color:var(--acc2);white-space:nowrap}
 .ph-ico{flex:none;display:grid;place-items:center;width:38px;height:38px;padding:0;border:1px solid color-mix(in srgb,var(--acc) 22%,transparent);border-radius:12px;background:rgba(4,20,30,.7);color:var(--text)}
 .ph-ico.on{background:var(--acc);color:#021018;border-color:transparent}
-.ph-statusbar{display:flex;align-items:center;gap:5px;padding:2px 12px 5px;overflow-x:auto;scrollbar-width:none}
+.ph-statusbar{display:flex;align-items:center;gap:5px;padding:2px 12px 5px;overflow:hidden;flex-wrap:nowrap;scrollbar-width:none;min-width:0}
 .ph-statusbar::-webkit-scrollbar{display:none}
 .ph-pill{flex:none;display:inline-flex;align-items:center;gap:4px;height:25px;padding:0 8px;border:1px solid color-mix(in srgb,var(--acc) 28%,transparent);
   border-radius:8px;background:rgba(4,18,26,.82);color:#ccf6ff;font:600 9.5px/1 "Geist Variable",sans-serif;letter-spacing:.08em;white-space:nowrap}
+.ph-pwr-pill{margin-left:auto}
 .ph-pill-ok{border-color:rgba(61,245,139,.5);color:#8effbf}
 .ph-wake-btn.on{background:color-mix(in srgb,var(--acc) 20%,rgba(0,0,0,.4));border-color:var(--acc);color:#fff}
 .ph-wake-btn.free{background:rgba(61,245,139,.18);border-color:rgba(61,245,139,.55);color:#b9ffd5}
@@ -674,6 +735,23 @@ const CSS = `
 .ph-seeing{pointer-events:none;justify-content:flex-end}
 .ph-seeing>*{pointer-events:auto}
 .ph-scrim{position:absolute!important;inset:0;z-index:5;display:flex;align-items:flex-end;background:rgba(0,0,0,.68)}
+.ph-attach-scrim{z-index:6}
+.ph-attach-sheet{display:flex;flex-direction:column;width:100%;border-radius:24px 24px 0 0;background:#04121a;border-top:1px solid color-mix(in srgb,var(--acc) 35%,transparent);padding-bottom:max(env(safe-area-inset-bottom),12px)}
+.ph-attach-sheet>header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 14px 8px}
+.ph-attach-sheet>header b{display:block;font-size:14px;color:#fff;letter-spacing:.02em}
+.ph-attach-sheet>header small{display:block;margin-top:2px;font-size:10.5px;color:var(--muted)}
+.ph-attach-grid{display:grid;grid-template-columns:1fr;gap:8px;padding:4px 14px 8px}
+.ph-attach-item{display:grid;grid-template-columns:42px minmax(0,1fr);grid-template-rows:auto auto;column-gap:12px;align-items:center;text-align:left;
+  padding:10px 12px;border:1px solid color-mix(in srgb,var(--acc) 24%,transparent);border-radius:14px;background:rgba(5,20,30,.86);color:var(--text)}
+.ph-attach-item:active{background:color-mix(in srgb,var(--acc) 18%,rgba(5,20,30,.9))}
+.ph-attach-item b{font-size:13px;font-weight:600;color:#fff}
+.ph-attach-item small{font-size:10.5px;color:var(--muted);line-height:1.3}
+.ph-attach-ic{grid-row:1 / span 2;display:grid;place-items:center;width:42px;height:42px;border-radius:12px;color:#021018}
+.ph-attach-ic-img{background:linear-gradient(140deg,#7be7ff,var(--acc))}
+.ph-attach-ic-vid{background:linear-gradient(140deg,#ffd07a,#ff7a59)}
+.ph-attach-ic-aud{background:linear-gradient(140deg,#ff9ad2,var(--acc2,#ff80b5))}
+.ph-attach-more{display:block;width:calc(100% - 28px);margin:2px 14px 0;padding:10px 12px;border:1px dashed color-mix(in srgb,var(--acc) 34%,transparent);border-radius:12px;background:rgba(4,18,26,.6);color:var(--acc);font:600 12px "Geist Variable",sans-serif;letter-spacing:.02em}
+.ph-attach-more:active{background:color-mix(in srgb,var(--acc) 18%,rgba(5,20,30,.9))}
 .ph-sheet{display:flex;flex-direction:column;width:100%;height:78dvh;border-radius:24px 24px 0 0;background:#04121a;border-top:1px solid color-mix(in srgb,var(--acc) 35%,transparent)}
 .ph-sheet-tall{height:88dvh}
 .ph-sheet>header{display:flex;align-items:center;gap:6px;padding:12px 12px 8px}

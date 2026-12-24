@@ -60,14 +60,9 @@ export function openVoiceCloneDialog(): void {
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const EXTRA_AUDIO_EXTS = ['.webm', '.ogg', '.oga', '.opus', '.flac', '.aac', '.mp4'];
 
 function isAudioSampleFile(file: File): boolean {
-  if (isAllowedReferenceUpload(file)) return true;
-  const m = /\.([a-zA-Z0-9]+)$/.exec(file.name.trim());
-  const ext = m ? `.${m[1].toLowerCase()}` : '';
-  if (EXTRA_AUDIO_EXTS.includes(ext)) return true;
-  return (file.type || '').toLowerCase().startsWith('audio/');
+  return isAllowedReferenceUpload(file);
 }
 
 type ClipDraft = { blob: Blob; name: string; durationSeconds: number };
@@ -223,13 +218,15 @@ export function VoiceCloneDialog({ onClose }: { onClose: () => void }) {
     const name = (voiceName.trim() || fallbackName || 'My Voice').slice(0, 80);
     const res = await implementVoiceClip(clip.blob, {
       name,
+      fileName: clip.name,
       consent: true,
       previewText: VELVET_DEFAULT_TEST_TEXT,
       ...(targetAgent === 'all' ? { assignToAll: true } : { agentId: targetAgent }),
+      onProgress: (message) => setNote(message),
     });
     setBusy('');
     if (!res.ok) {
-      setError(`Voice clone failed on Render: ${res.error}`);
+      setError(res.error);
       return;
     }
     const label =
@@ -356,8 +353,9 @@ export function VoiceCloneDialog({ onClose }: { onClose: () => void }) {
             onChange={(e) => void onPickFile(e)}
           />
           <small>
-            Sent directly to Render <code>{getVelvetBackendUrl()}/tts/clone</code> as a base64 data URL. Nothing is uploaded
-            anywhere else and the sample is not stored on the phone.
+            Sent directly to Render <code>{getVelvetBackendUrl()}/tts/clone</code> as a streamed multipart/form-data upload
+            (auto-retries while the free instance warms up). Nothing is uploaded anywhere else and the sample is not stored
+            on the phone.
           </small>
         </div>
 
