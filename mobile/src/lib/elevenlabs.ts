@@ -1,61 +1,221 @@
 /**
- * ElevenLabs Multi-Voice TTS for all 9 Jarvis Agents with:
- *  - Secure Android Keystore storage (never hardcoded)
- *  - 9 completely distinct default Voice IDs + dynamic GET /v1/voices assignment
- *  - "Test All 9 Voices" preview support with cancel control
- *  - Automatic fallback to Android native TTS when key is missing, out of quota, or offline.
+ * Free, Unlimited, Keyless Microsoft Edge Neural TTS for all 9 Jarvis Agents:
+ *  - Primary engine: Direct on-device `EdgeTts` Capacitor plugin (pure-Java RFC 6455
+ *    TLS WebSocket with v2 Sec-MS-GEC token -> SSML -> MP3 -> MediaPlayer).
+ *    Zero external backend, zero API key, zero ElevenLabs HTTP 401 popups.
+ *  - Offline fallback: Android built-in `TextToSpeech` (strictly matched pitch, rate,
+ *    gender, and locale `hi-IN` / `en-IN`) when offline or WebSocket times out (>3s).
+ *
+ * Legacy exported symbol names (`ELEVENLABS_*`, `getElevenLabsKey`, etc.) are kept as
+ * lightweight compatibility shims so existing callers/imports stay zero-regression.
  */
 import { SecureKeys } from './secure-keys';
 import { onPhone, speakNative, stopNative } from './phone';
 import { UltronAutomation } from '../plugins/automation';
+import { EdgeTts } from '../plugins/edge-tts';
 import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
-import { humanizeSpeech, stripSpeechTags } from './tts/speechHumanizer';
-import { attachElementAnalyser, startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
+import { stripSpeechTags } from './tts/speechHumanizer';
+import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
-export const DILRUBA_DEFAULT_VOICE_ID = '06llJPvI62CjqSWOX9Gp';
-const LEGACY_DILRUBA_PLACEHOLDER_ID = 'XrExE9yKIg1WjnnlVkGX';
-const VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v4';
-const LEGACY_VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v3';
+export const DILRUBA_DEFAULT_VOICE_ID = 'hi-IN-SwaraNeural';
+const VOICE_CONFIG_KEY = 'jarvis.edge.voices.v1';
+const LEGACY_VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v4';
 export const ELEVENLABS_CHANGED_EVENT = 'jarvis:elevenlabs-changed';
 export const ELEVENLABS_ERROR_EVENT = 'jarvis:elevenlabs-error';
 
+export type EdgeVoiceOption = {
+  id: string;
+  label: string;
+  locale: string;
+  gender: 'F' | 'M';
+  style: string;
+};
+
+export const EDGE_VOICE_OPTIONS: EdgeVoiceOption[] = [
+  { id: 'hi-IN-SwaraNeural', label: 'Swara (Hindi · F)', locale: 'hi-IN', gender: 'F', style: 'Soft, warm, playful Hindi female' },
+  { id: 'hi-IN-MadhurNeural', label: 'Madhur (Hindi · M)', locale: 'hi-IN', gender: 'M', style: 'Deep, crisp Hindi male' },
+  { id: 'en-IN-PrabhatNeural', label: 'Prabhat (India · M)', locale: 'en-IN', gender: 'M', style: 'Young energetic Indian English/Hinglish male' },
+  { id: 'en-US-GuyNeural', label: 'Guy (US · M)', locale: 'en-US', gender: 'M', style: 'Heavy cinematic male' },
+  { id: 'en-IN-NeerjaNeural', label: 'Neerja (India · F)', locale: 'en-IN', gender: 'F', style: 'Natural Indian female' },
+  { id: 'en-US-AriaNeural', label: 'Aria (US · F)', locale: 'en-US', gender: 'F', style: 'Expressive female' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan (UK · M)', locale: 'en-GB', gender: 'M', style: 'Calm British male' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia (UK · F)', locale: 'en-GB', gender: 'F', style: 'Crisp British female' },
+  { id: 'en-US-ChristopherNeural', label: 'Christopher (US · M)', locale: 'en-US', gender: 'M', style: 'Confident deep male' },
+];
+
 export type AgentVoiceConfig = {
+  /** Microsoft Edge Neural Voice ID (e.g. `hi-IN-SwaraNeural`). */
   voiceId: string;
   voiceName?: string;
-  stability: number; // 0..1
-  similarityBoost?: number; // 0..1
-  style?: number; // 0..1
-  speed: number; // 0.7..1.2
+  /** Locale sent to Edge SSML and offline Android TTS fallback (`hi-IN` / `en-IN` / etc.). */
+  lang?: string;
+  /** Gender hint for Android offline TTS voice matching. */
+  gender?: 'F' | 'M';
+  /** Neural speech rate multiplier (0.70..1.30). */
+  speed: number;
+  /** SSML prosody pitch adjustment in percent (-20..+20). */
+  pitchPct?: number;
+  /** Legacy sliders retained for backward compatibility with stored overrides. */
+  stability: number;
+  similarityBoost?: number;
+  style?: number;
   /** Fallback pitch/rate on Android native TTS so all 9 voices stay distinct offline. */
   fallbackPitch?: number;
   fallbackRate?: number;
+  /** When true, uses Edge Neural TTS first (falling back offline silently). */
   enabled: boolean;
 };
 
-// Strictly gender-matched: 1 soft expressive Female (Dilruba) + 8 distinct Males.
-// Every agent has a UNIQUE Android TTS fallback pitch & rate pair offline.
+// 9 completely distinct Microsoft Edge Neural voices with custom human pitch/rate presets.
 export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
-  jarvis: { voiceId: 'JBFqnCBsd6RMkjVDRZzb', voiceName: 'George (M)', stability: 0.48, similarityBoost: 0.76, style: 0.42, speed: 1.0, fallbackPitch: 0.98, fallbackRate: 0.98, enabled: true },
-  ultron: { voiceId: 'onwK4e9ZLuTAKqWW03F9', voiceName: 'Daniel (M)', stability: 0.44, similarityBoost: 0.78, style: 0.58, speed: 0.91, fallbackPitch: 0.72, fallbackRate: 0.88, enabled: true },
-  spidey: { voiceId: 'TX3LPaxmHKxFdv7VOQHJ', voiceName: 'Liam (M)', stability: 0.36, similarityBoost: 0.75, style: 0.55, speed: 1.08, fallbackPitch: 1.08, fallbackRate: 1.1, enabled: true },
-  thunder: { voiceId: 'N2lVS1w4EtoT3dr4eOWO', voiceName: 'Callum (M)', stability: 0.38, similarityBoost: 0.76, style: 0.62, speed: 1.03, fallbackPitch: 0.86, fallbackRate: 1.06, enabled: true },
-  vision: { voiceId: 'nPczCjzI2devNBz1zQrb', voiceName: 'Brian (M)', stability: 0.46, similarityBoost: 0.76, style: 0.42, speed: 0.97, fallbackPitch: 0.92, fallbackRate: 0.94, enabled: true },
-  hacker: { voiceId: 'IKne3meq5aSn9XLyUdCD', voiceName: 'Charlie (M)', stability: 0.45, similarityBoost: 0.75, style: 0.44, speed: 0.99, fallbackPitch: 1.03, fallbackRate: 1.0, enabled: true },
-  biz: { voiceId: 'pNInz6obpgDQGcFmaJgB', voiceName: 'Adam (M)', stability: 0.48, similarityBoost: 0.77, style: 0.4, speed: 1.01, fallbackPitch: 0.82, fallbackRate: 1.02, enabled: true },
-  sentinel: { voiceId: 'cjVigY5qzO86Huf0OWal', voiceName: 'Eric (M)', stability: 0.5, similarityBoost: 0.78, style: 0.45, speed: 0.95, fallbackPitch: 0.77, fallbackRate: 0.92, enabled: true },
-  dilruba: { voiceId: DILRUBA_DEFAULT_VOICE_ID, voiceName: 'Dilruba (F)', stability: 0.38, similarityBoost: 0.78, style: 0.55, speed: 0.94, fallbackPitch: 1.18, fallbackRate: 0.95, enabled: true },
+  dilruba: {
+    voiceId: 'hi-IN-SwaraNeural',
+    voiceName: 'Swara (Hindi · F)',
+    lang: 'hi-IN',
+    gender: 'F',
+    speed: 0.98,
+    pitchPct: 4,
+    stability: 0.38,
+    similarityBoost: 0.78,
+    style: 0.55,
+    fallbackPitch: 1.04,
+    fallbackRate: 0.98,
+    enabled: true,
+  },
+  hacker: {
+    voiceId: 'hi-IN-MadhurNeural',
+    voiceName: 'Madhur (Hindi · M)',
+    lang: 'hi-IN',
+    gender: 'M',
+    speed: 1.02,
+    pitchPct: -3,
+    stability: 0.45,
+    similarityBoost: 0.75,
+    style: 0.44,
+    fallbackPitch: 0.97,
+    fallbackRate: 1.02,
+    enabled: true,
+  },
+  spidey: {
+    voiceId: 'en-IN-PrabhatNeural',
+    voiceName: 'Prabhat (India · M)',
+    lang: 'en-IN',
+    gender: 'M',
+    speed: 1.08,
+    pitchPct: 2,
+    stability: 0.36,
+    similarityBoost: 0.75,
+    style: 0.55,
+    fallbackPitch: 1.02,
+    fallbackRate: 1.08,
+    enabled: true,
+  },
+  thunder: {
+    voiceId: 'en-US-GuyNeural',
+    voiceName: 'Guy (US · M)',
+    lang: 'en-US',
+    gender: 'M',
+    speed: 0.95,
+    pitchPct: -8,
+    stability: 0.38,
+    similarityBoost: 0.76,
+    style: 0.62,
+    fallbackPitch: 0.86,
+    fallbackRate: 0.95,
+    enabled: true,
+  },
+  vision: {
+    voiceId: 'en-IN-NeerjaNeural',
+    voiceName: 'Neerja (India · F)',
+    lang: 'en-IN',
+    gender: 'F',
+    speed: 1.0,
+    pitchPct: 0,
+    stability: 0.46,
+    similarityBoost: 0.76,
+    style: 0.42,
+    fallbackPitch: 1.06,
+    fallbackRate: 1.0,
+    enabled: true,
+  },
+  biz: {
+    voiceId: 'en-US-AriaNeural',
+    voiceName: 'Aria (US · F)',
+    lang: 'en-US',
+    gender: 'F',
+    speed: 1.0,
+    pitchPct: 0,
+    stability: 0.48,
+    similarityBoost: 0.77,
+    style: 0.4,
+    fallbackPitch: 1.1,
+    fallbackRate: 1.01,
+    enabled: true,
+  },
+  jarvis: {
+    voiceId: 'en-GB-RyanNeural',
+    voiceName: 'Ryan (UK · M)',
+    lang: 'en-GB',
+    gender: 'M',
+    speed: 1.0,
+    pitchPct: -2,
+    stability: 0.48,
+    similarityBoost: 0.76,
+    style: 0.42,
+    fallbackPitch: 0.92,
+    fallbackRate: 1.0,
+    enabled: true,
+  },
+  sentinel: {
+    voiceId: 'en-GB-SoniaNeural',
+    voiceName: 'Sonia (UK · F)',
+    lang: 'en-GB',
+    gender: 'F',
+    speed: 1.0,
+    pitchPct: 0,
+    stability: 0.5,
+    similarityBoost: 0.78,
+    style: 0.45,
+    fallbackPitch: 1.08,
+    fallbackRate: 0.96,
+    enabled: true,
+  },
+  ultron: {
+    voiceId: 'en-US-ChristopherNeural',
+    voiceName: 'Christopher (US · M)',
+    lang: 'en-US',
+    gender: 'M',
+    speed: 0.96,
+    pitchPct: -6,
+    stability: 0.44,
+    similarityBoost: 0.78,
+    style: 0.58,
+    fallbackPitch: 0.78,
+    fallbackRate: 0.92,
+    enabled: true,
+  },
 };
 
-let lastVoiceErrorText = '';
+function findEdgeOption(voiceId: string): EdgeVoiceOption | undefined {
+  return EDGE_VOICE_OPTIONS.find((v) => v.id === voiceId);
+}
+
+function clamp(v: number, min: number, max: number, fallback: number): number {
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+}
+
+export function formatPitchPct(pct = 0): string {
+  const n = Math.round(clamp(pct, -20, 20, 0));
+  return `${n >= 0 ? '+' : ''}${n}%`;
+}
 
 export function getLastVoiceError(): string {
-  return lastVoiceErrorText;
+  return '';
 }
 
 export function clearVoiceCache(): void {
-  // Forces immediate fresh read on next synthesis call (no restart required).
   try {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ELEVENLABS_CHANGED_EVENT));
   } catch {
@@ -63,67 +223,85 @@ export function clearVoiceCache(): void {
   }
 }
 
-function clamp(v: number, min: number, max: number, fallback: number): number {
-  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
-}
-
 export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
   const out = {} as Record<AgentId, AgentVoiceConfig>;
   let saved: Record<string, Partial<AgentVoiceConfig>> = {};
-  let migrated = false;
+  let legacySaved: Record<string, Partial<AgentVoiceConfig>> = {};
   try {
-    const raw = localStorage.getItem(VOICE_CONFIG_KEY) ?? localStorage.getItem(LEGACY_VOICE_CONFIG_KEY) ?? '{}';
-    saved = JSON.parse(raw) as typeof saved;
+    saved = JSON.parse(localStorage.getItem(VOICE_CONFIG_KEY) ?? '{}') as typeof saved;
   } catch {
     saved = {};
   }
+  try {
+    legacySaved = JSON.parse(localStorage.getItem(LEGACY_VOICE_CONFIG_KEY) ?? '{}') as typeof legacySaved;
+  } catch {
+    legacySaved = {};
+  }
   for (const id of AGENT_IDS) {
     const def = DEFAULT_AGENT_VOICES[id];
-    const row = saved[id] ?? (id === 'hacker' ? saved.memory : undefined);
-    let voiceId = typeof row?.voiceId === 'string' && row.voiceId.trim() ? row.voiceId.trim() : def.voiceId;
-    let voiceName = typeof row?.voiceName === 'string' && row.voiceName.trim() ? row.voiceName.trim() : def.voiceName;
-    // Migrate Dilruba cleanly from blank or legacy placeholder ID to Boss's exact Voice ID.
-    if (id === 'dilruba' && (!row?.voiceId?.trim() || row.voiceId.trim() === LEGACY_DILRUBA_PLACEHOLDER_ID)) {
-      voiceId = DILRUBA_DEFAULT_VOICE_ID;
-      voiceName = def.voiceName;
-      if (row?.voiceId?.trim() === LEGACY_DILRUBA_PLACEHOLDER_ID) migrated = true;
-    }
+    const row = saved[id];
+    const leg = legacySaved[id];
+    const candidateId = typeof row?.voiceId === 'string' ? row.voiceId.trim() : '';
+    const isNeural = candidateId.includes('Neural');
+    const voiceId = isNeural ? candidateId : def.voiceId;
+    const opt = findEdgeOption(voiceId);
+    const speed = clamp(Number(row?.speed ?? leg?.speed), 0.7, 1.3, def.speed);
+    const pitchPct = Math.round(clamp(Number(row?.pitchPct), -20, 20, def.pitchPct ?? 0));
+    const derivedPitch = clamp(Number((1 + pitchPct / 100).toFixed(2)), 0.7, 1.3, def.fallbackPitch ?? 1.0);
     out[id] = {
       voiceId,
-      voiceName,
-      stability: clamp(Number(row?.stability), 0, 1, def.stability),
-      similarityBoost: clamp(Number(row?.similarityBoost), 0, 1, def.similarityBoost ?? 0.76),
-      style: clamp(Number(row?.style), 0, 1, def.style ?? 0.45),
-      speed: clamp(Number(row?.speed), 0.7, 1.2, def.speed),
-      fallbackPitch: clamp(Number(row?.fallbackPitch), 0.65, 1.35, def.fallbackPitch ?? 1.0),
-      fallbackRate: clamp(Number(row?.fallbackRate), 0.7, 1.3, def.fallbackRate ?? def.speed),
-      enabled: typeof row?.enabled === 'boolean' ? row.enabled : def.enabled,
+      voiceName: (typeof row?.voiceName === 'string' && row.voiceName.trim()) || opt?.label || def.voiceName,
+      lang: (typeof row?.lang === 'string' && row.lang.trim()) || opt?.locale || def.lang,
+      gender: row?.gender === 'F' || row?.gender === 'M' ? row.gender : opt?.gender || def.gender,
+      speed,
+      pitchPct,
+      stability: clamp(Number(row?.stability ?? leg?.stability), 0, 1, def.stability),
+      similarityBoost: clamp(Number(row?.similarityBoost ?? leg?.similarityBoost), 0, 1, def.similarityBoost ?? 0.76),
+      style: clamp(Number(row?.style ?? leg?.style), 0, 1, def.style ?? 0.45),
+      fallbackPitch: clamp(Number(row?.fallbackPitch), 0.65, 1.35, row?.pitchPct !== undefined ? derivedPitch : (def.fallbackPitch ?? derivedPitch)),
+      fallbackRate: clamp(Number(row?.fallbackRate), 0.7, 1.3, row?.speed !== undefined ? speed : (def.fallbackRate ?? speed)),
+      enabled: typeof row?.enabled === 'boolean' ? row.enabled : (typeof leg?.enabled === 'boolean' ? leg.enabled : def.enabled),
     };
-  }
-  if (migrated) {
-    try {
-      localStorage.setItem(VOICE_CONFIG_KEY, JSON.stringify(out));
-    } catch {
-      /* ignore */
-    }
   }
   return out;
 }
 
-export function saveAgentVoice(agentId: AgentId | ThemeId, patch: Partial<AgentVoiceConfig>): Record<AgentId, AgentVoiceConfig> {
+export function saveAgentVoice(
+  agentId: AgentId | ThemeId,
+  patch: Partial<AgentVoiceConfig>,
+): Record<AgentId, AgentVoiceConfig> {
   const norm = normalizeAgentId(agentId);
   const all = loadVoiceConfigs();
   const cur = all[norm];
+  const nextVoiceId =
+    typeof patch.voiceId === 'string' && patch.voiceId.trim()
+      ? patch.voiceId.trim()
+      : cur.voiceId;
+  const opt = findEdgeOption(nextVoiceId);
+  const nextSpeed = patch.speed !== undefined ? clamp(patch.speed, 0.7, 1.3, cur.speed) : cur.speed;
+  const nextPitchPct =
+    patch.pitchPct !== undefined ? Math.round(clamp(patch.pitchPct, -20, 20, cur.pitchPct ?? 0)) : (cur.pitchPct ?? 0);
+  const derivedFallbackPitch = clamp(Number((1 + nextPitchPct / 100).toFixed(2)), 0.7, 1.3, cur.fallbackPitch ?? 1.0);
   all[norm] = {
     ...cur,
-    voiceId: typeof patch.voiceId === 'string' ? (patch.voiceId.trim() || DEFAULT_AGENT_VOICES[norm].voiceId) : cur.voiceId,
-    voiceName: patch.voiceName !== undefined ? (patch.voiceName.trim() || undefined) : cur.voiceName,
+    voiceId: nextVoiceId,
+    voiceName:
+      patch.voiceName !== undefined
+        ? (patch.voiceName.trim() || opt?.label || undefined)
+        : (patch.voiceId !== undefined ? (opt?.label ?? cur.voiceName) : cur.voiceName),
+    lang: patch.lang ?? (patch.voiceId !== undefined ? (opt?.locale ?? cur.lang) : cur.lang),
+    gender: patch.gender ?? (patch.voiceId !== undefined ? (opt?.gender ?? cur.gender) : cur.gender),
+    speed: nextSpeed,
+    pitchPct: nextPitchPct,
     stability: patch.stability !== undefined ? clamp(patch.stability, 0, 1, cur.stability) : cur.stability,
     similarityBoost: patch.similarityBoost !== undefined ? clamp(patch.similarityBoost, 0, 1, cur.similarityBoost ?? 0.76) : cur.similarityBoost,
     style: patch.style !== undefined ? clamp(patch.style, 0, 1, cur.style ?? 0.45) : cur.style,
-    speed: patch.speed !== undefined ? clamp(patch.speed, 0.7, 1.2, cur.speed) : cur.speed,
-    fallbackPitch: patch.fallbackPitch !== undefined ? clamp(patch.fallbackPitch, 0.65, 1.35, cur.fallbackPitch ?? 1.0) : cur.fallbackPitch,
-    fallbackRate: patch.fallbackRate !== undefined ? clamp(patch.fallbackRate, 0.7, 1.3, cur.fallbackRate ?? cur.speed) : cur.fallbackRate,
+    fallbackPitch: patch.fallbackPitch !== undefined
+      ? clamp(patch.fallbackPitch, 0.65, 1.35, cur.fallbackPitch ?? 1.0)
+      : (patch.pitchPct !== undefined ? derivedFallbackPitch : cur.fallbackPitch),
+    fallbackRate: patch.fallbackRate !== undefined
+      ? clamp(patch.fallbackRate, 0.7, 1.3, cur.fallbackRate ?? cur.speed)
+      : (patch.speed !== undefined ? nextSpeed : cur.fallbackRate),
     enabled: patch.enabled !== undefined ? !!patch.enabled : cur.enabled,
   };
   try {
@@ -135,6 +313,17 @@ export function saveAgentVoice(agentId: AgentId | ThemeId, patch: Partial<AgentV
   return all;
 }
 
+export function resetAllAgentVoices(): Record<AgentId, AgentVoiceConfig> {
+  try {
+    localStorage.removeItem(VOICE_CONFIG_KEY);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ELEVENLABS_CHANGED_EVENT));
+  } catch {
+    /* ignore */
+  }
+  return loadVoiceConfigs();
+}
+
+// Compatibility no-ops/helpers (no ElevenLabs key needed anymore).
 export async function getElevenLabsKey(): Promise<string> {
   try {
     const { value } = await SecureKeys.get({ key: ELEVENLABS_API_KEY });
@@ -153,210 +342,39 @@ export async function setElevenLabsKey(key: string): Promise<void> {
 
 export type RemoteVoice = { voice_id: string; name: string; labels?: Record<string, string> };
 
-/**
- * Fetches available voices from GET /v1/voices and ensures all 9 agents get
- * distinct non-overlapping voices matched by style/gender where possible.
- */
-export async function fetchAndAssignElevenLabsVoices(apiKey?: string): Promise<{
+export async function fetchAndAssignElevenLabsVoices(): Promise<{
   assigned: number;
   voices: RemoteVoice[];
 }> {
-  const key = (apiKey ?? (await getElevenLabsKey())).trim();
-  if (!key) return { assigned: 0, voices: [] };
-  const res = await fetch('https://api.elevenlabs.io/v1/voices', {
-    headers: { 'xi-api-key': key },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`ElevenLabs voices HTTP ${res.status}`);
-  const data = (await res.json()) as { voices?: RemoteVoice[] };
-  const list = Array.isArray(data.voices) ? data.voices.filter((v) => v?.voice_id) : [];
-  if (!list.length) return { assigned: 0, voices: [] };
-
-  const used = new Set<string>();
-  const pick = (pred: (v: RemoteVoice) => boolean): RemoteVoice | undefined => {
-    const match = list.find((v) => !used.has(v.voice_id) && pred(v));
-    if (match) {
-      used.add(match.voice_id);
-      return match;
-    }
-    const anyFree = list.find((v) => !used.has(v.voice_id));
-    if (anyFree) used.add(anyFree.voice_id);
-    return anyFree;
+  return {
+    assigned: EDGE_VOICE_OPTIONS.length,
+    voices: EDGE_VOICE_OPTIONS.map((v) => ({ voice_id: v.id, name: v.label, labels: { gender: v.gender === 'F' ? 'female' : 'male' } })),
   };
-
-  const labelStr = (v: RemoteVoice) =>
-    `${v.name} ${Object.values(v.labels ?? {}).join(' ')}`.toLowerCase();
-  const isFemale = (v: RemoteVoice) =>
-    (v.labels?.gender || '').toLowerCase() === 'female' ||
-    /\b(female|woman|girl|rachel|matilda|bella|lily|sarah|charlotte|aria)\b/.test(labelStr(v));
-  const isMale = (v: RemoteVoice) =>
-    (v.labels?.gender || '').toLowerCase() === 'male' ||
-    (!isFemale(v) && /\b(male|man|boy|george|daniel|liam|callum|brian|charlie|adam|eric|clyde)\b/.test(labelStr(v)));
-
-  const pickStrict = (wantFemale: boolean, pred: (v: RemoteVoice) => boolean): RemoteVoice | undefined => {
-    const genderMatch = (v: RemoteVoice) => (wantFemale ? isFemale(v) : isMale(v));
-    const exact = list.find((v) => !used.has(v.voice_id) && genderMatch(v) && pred(v));
-    if (exact) {
-      used.add(exact.voice_id);
-      return exact;
-    }
-    const byGender = list.find((v) => !used.has(v.voice_id) && genderMatch(v));
-    if (byGender) {
-      used.add(byGender.voice_id);
-      return byGender;
-    }
-    return pick(pred);
-  };
-
-  const selectors: Record<AgentId, (v: RemoteVoice) => boolean> = {
-    dilruba: (v) => /soft|warm|roman|express|hindi|rachel|matilda|bella/.test(labelStr(v)),
-    jarvis: (v) => /british|calm|george|neutral/.test(labelStr(v)),
-    ultron: (v) => /deep|intense|command|bold|daniel/.test(labelStr(v)),
-    spidey: (v) => /young|energet|sharp|liam|ethan/.test(labelStr(v)),
-    thunder: (v) => /dramat|narra|punch|callum|strong/.test(labelStr(v)),
-    vision: (v) => /smooth|calm|analy|brian|neutral/.test(labelStr(v)),
-    hacker: (v) => /sharp|focus|tech|charlie|warm|clear/.test(labelStr(v)),
-    biz: (v) => /profess|news|corpor|adam|confident/.test(labelStr(v)),
-    sentinel: (v) => /firm|authorit|eric|clyde|steady/.test(labelStr(v)),
-  };
-
-  const current = loadVoiceConfigs();
-  let assigned = 0;
-  // Strictly prioritize Dilruba (female) first, then assign 8 distinct male voices.
-  const order: AgentId[] = ['dilruba', 'jarvis', 'ultron', 'spidey', 'thunder', 'vision', 'hacker', 'biz', 'sentinel'];
-  for (const id of order) {
-    const chosen = pickStrict(id === 'dilruba', selectors[id]);
-    if (chosen) {
-      current[id] = {
-        ...current[id],
-        voiceId: chosen.voice_id,
-        voiceName: chosen.name,
-      };
-      assigned++;
-    }
-  }
-  try {
-    localStorage.setItem(VOICE_CONFIG_KEY, JSON.stringify(current));
-    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ELEVENLABS_CHANGED_EVENT));
-  } catch {
-    /* ignore */
-  }
-  return { assigned, voices: list };
 }
 
-let activeAudio: HTMLAudioElement | null = null;
-let activeUrl: string | null = null;
-let activeAbort: AbortController | null = null;
 let playbackSeq = 0;
 
 export function stopAgentSpeech(): void {
   playbackSeq += 1;
   stopSpeechLevel();
-  if (activeAudio) {
-    activeAudio.onended = null;
-    activeAudio.onerror = null;
-    activeAudio.pause();
-    activeAudio.src = '';
-    activeAudio = null;
+  if (onPhone()) {
+    void EdgeTts.stop().catch(() => undefined);
+    stopNative();
+  } else if (typeof speechSynthesis !== 'undefined') {
+    speechSynthesis.cancel();
   }
-  if (activeUrl) {
-    URL.revokeObjectURL(activeUrl);
-    activeUrl = null;
-  }
-  if (activeAbort) {
-    activeAbort.abort();
-    activeAbort = null;
-  }
-  if (onPhone()) stopNative();
-  else if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
 }
 
-async function formatElevenLabsHttpError(res: Response): Promise<string> {
-  let detail = '';
-  try {
-    const raw = await res.text();
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as {
-          detail?: { message?: string; status?: string } | string;
-          message?: string;
-          error?: string;
-        };
-        if (typeof parsed.detail === 'string') detail = parsed.detail;
-        else if (parsed.detail?.message) detail = parsed.detail.message;
-        else if (parsed.detail?.status) detail = parsed.detail.status;
-        else if (parsed.message) detail = parsed.message;
-        else if (parsed.error) detail = parsed.error;
-      } catch {
-        detail = raw.replace(/\s+/g, ' ').trim().slice(0, 140);
-      }
-    }
-  } catch {
-    detail = '';
-  }
-  const tag =
-    res.status === 401
-      ? 'Invalid API Key'
-      : res.status === 402
-        ? 'Paid Plan Required for Library Voice'
-        : res.status === 404
-          ? 'Voice ID Not Found'
-          : res.status === 429
-            ? 'Quota / Rate Limit Exceeded'
-            : res.statusText || 'Request Failed';
-  return `ElevenLabs HTTP ${res.status} (${tag})${detail ? `: ${detail.slice(0, 140)}` : ''}`;
-}
-
-export async function synthesizeElevenLabs(
-  text: string,
-  voice: AgentVoiceConfig,
-  apiKey: string,
-  signal?: AbortSignal,
-): Promise<Blob> {
-  const timeoutSignal = signal ?? (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(15_000) : undefined);
-  let res: Response;
-  try {
-    res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.voiceId)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-        'xi-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        text: text.slice(0, 900),
-        model_id: 'eleven_multilingual_v2',
-        voice_settings: {
-          stability: voice.stability,
-          similarity_boost: voice.similarityBoost ?? 0.78,
-          style: voice.style ?? 0.45,
-          use_speaker_boost: true,
-          speed: voice.speed,
-        },
-      }),
-      signal: timeoutSignal,
-    });
-  } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    if (/abort|timeout/i.test(m)) throw new Error('ElevenLabs Timeout: request timed out (15s)');
-    throw new Error(`ElevenLabs Network Error: ${m}`);
-  }
-  if (!res.ok) {
-    throw new Error(await formatElevenLabsHttpError(res));
-  }
-  const blob = await res.blob();
-  if (!blob.size) throw new Error('ElevenLabs returned empty audio.');
-  return blob;
-}
-
-export type SpeakResult = { engine: 'elevenlabs' | 'native' | 'web'; fallbackReason?: string };
+export type SpeakResult = { engine: 'edge' | 'native' | 'web'; fallbackReason?: string };
 
 /**
- * Speak as any of the 9 agents. Enforces strict half-duplex locking:
+ * Speak as any of the 9 agents using free keyless Microsoft Edge Neural TTS on-device.
+ * Enforces strict half-duplex locking:
  *  - mutes mic BEFORE TTS starts
- *  - emits exact ElevenLabs HTTP error via ELEVENLABS_ERROR_EVENT when falling back
- *  - selects female Android voice for Dilruba + unique pitch/rate for all 9
- *  - keeps a clean ~500ms cooldown (JS + native tail buffer) before re-arming mic.
+ *  - tries `EdgeTts.speak()` first (3s connect/handshake timeout, zero API key)
+ *  - silently falls back to Android built-in `TextToSpeech` (matching pitch/rate/gender/locale)
+ *    with zero HTTP 401 popups when offline or unreachable
+ *  - keeps a clean ~550ms cooldown (JS + native tail buffer) before re-arming mic.
  */
 export async function speakAsAgent(
   text: string,
@@ -375,79 +393,60 @@ export async function speakAsAgent(
   };
 
   await muteMic(true);
-  let fallbackReason: string | undefined;
   try {
-    // Always read fresh config so edits / agent switches apply immediately without restart.
     const voice = loadVoiceConfigs()[norm];
-    const humanized = humanizeSpeech(raw, norm, { allowAudioTags: false });
     const nativeSafe = stripSpeechTags(raw);
-    const apiKey = await getElevenLabsKey();
-    if (apiKey && voice.enabled && voice.voiceId) {
+    const hasDevanagari = /[\u0900-\u097f]/.test(nativeSafe);
+    const fallbackLocale =
+      hasDevanagari || voice.lang === 'hi-IN'
+        ? 'hi-IN'
+        : lang === 'hi-IN'
+          ? 'en-IN'
+          : (voice.lang || 'en-IN');
+
+    // Primary engine on Android: keyless Microsoft Edge Neural TTS WebSocket.
+    if (onPhone() && voice.enabled && voice.voiceId) {
+      const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
-        const ac = new AbortController();
-        activeAbort = ac;
-        const timer = setTimeout(() => ac.abort(), 15_000);
-        let blob: Blob;
-        try {
-          blob = await synthesizeElevenLabs(humanized || nativeSafe, voice, apiKey, ac.signal);
-        } finally {
-          clearTimeout(timer);
-        }
-        if (mine !== playbackSeq) return { engine: 'elevenlabs' };
-        lastVoiceErrorText = '';
-        const url = URL.createObjectURL(blob);
-        activeUrl = url;
-        const el = new Audio(url);
-        activeAudio = el;
-        const stopLevel = attachElementAnalyser(el, norm, nativeSafe);
-        try {
-          await new Promise<void>((resolve, reject) => {
-            el.onended = () => resolve();
-            el.onerror = () => reject(new Error('Audio playback failed'));
-            void el.play().catch(reject);
-          });
-        } finally {
-          stopLevel();
-        }
-        return { engine: 'elevenlabs' };
-      } catch (e) {
-        if (mine !== playbackSeq) return { engine: 'elevenlabs' };
-        fallbackReason = e instanceof Error ? e.message : String(e);
-        lastVoiceErrorText = `${norm.toUpperCase()}: ${fallbackReason}`;
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent(ELEVENLABS_ERROR_EVENT, { detail: { agentId: norm, error: fallbackReason, voiceId: voice.voiceId } }),
-          );
-        }
+        const res = await EdgeTts.speak({
+          text: nativeSafe,
+          voice: voice.voiceId,
+          rate: voice.speed,
+          pitchPct: voice.pitchPct ?? 0,
+          lang: voice.lang || fallbackLocale,
+        });
+        if (mine !== playbackSeq || res?.cancelled) return { engine: 'edge' };
+        if (res?.ok) return { engine: 'edge' };
+      } catch {
+        // Silent offline fallback to Android built-in TTS (no 401/error popups).
       } finally {
-        if (activeUrl) {
-          URL.revokeObjectURL(activeUrl);
-          activeUrl = null;
-        }
-        activeAudio = null;
-        activeAbort = null;
+        stopCadence();
       }
+      if (mine !== playbackSeq) return { engine: 'edge' };
     }
 
+    // Offline fallback on Android: built-in TextToSpeech with matched locale/gender/pitch/rate.
     if (onPhone()) {
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
-        await speakNative(nativeSafe, /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang, {
+        await speakNative(nativeSafe, fallbackLocale, {
           pitch: voice.fallbackPitch ?? 1.0,
           rate: voice.fallbackRate ?? voice.speed,
-          preferFemale: norm === 'dilruba',
+          preferFemale: voice.gender === 'F',
         }).catch(() => undefined);
       } finally {
         stopCadence();
       }
-      return { engine: 'native', fallbackReason };
+      return { engine: 'native' };
     }
+
+    // Web preview fallback (desktop browser / unit tests).
     if (typeof speechSynthesis !== 'undefined') {
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
         await new Promise<void>((resolve) => {
           const u = new SpeechSynthesisUtterance(nativeSafe);
-          u.lang = /[\u0900-\u097f]/.test(nativeSafe) ? 'hi-IN' : lang;
+          u.lang = fallbackLocale;
           u.rate = voice.fallbackRate ?? voice.speed;
           u.pitch = voice.fallbackPitch ?? 1.0;
           u.onend = u.onerror = () => resolve();
@@ -457,7 +456,7 @@ export async function speakAsAgent(
         stopCadence();
       }
     }
-    return { engine: 'web', fallbackReason };
+    return { engine: 'web' };
   } finally {
     if (mine === playbackSeq) {
       // Paired with JarvisVoiceService's 450ms TTS_TAIL_BUFFER_MS => ~550ms half-duplex cooldown.

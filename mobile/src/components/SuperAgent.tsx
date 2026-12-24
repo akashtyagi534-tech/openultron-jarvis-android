@@ -750,7 +750,7 @@ function VoiceTab() {
             ))}
           </div>
           <button type="button" className="sa-btn sm primary" onClick={() => openJarvis('agents')}>
-            <Workflow size={14} aria-hidden /> {bi('ElevenLabs Voices & 8 Agents', 'ElevenLabs Voices aur 8 Agents')}
+            <Workflow size={14} aria-hidden /> {bi('Edge Neural Voices & 9 Agents', 'Edge Neural Voices aur 9 Agents')}
           </button>
         </div>
       </Section>

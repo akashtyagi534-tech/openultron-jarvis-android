@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { BookOpen, Check, KeyRound, MessageSquare, Play, RefreshCw, Save, ShieldCheck, Square, Trash2, Users, Volume2, Workflow } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BookOpen, Check, MessageSquare, Play, RotateCcw, ShieldCheck, Square, Users, Volume2, Workflow } from 'lucide-react';
 import {
   ACTIVE_AGENT_EVENT,
   AGENTS_CHANGED_EVENT,
@@ -19,13 +19,12 @@ import {
   type AgentMemoryRow,
 } from '../lib/agents/agentMemory';
 import {
+  EDGE_VOICE_OPTIONS,
   ELEVENLABS_CHANGED_EVENT,
-  ELEVENLABS_ERROR_EVENT,
-  fetchAndAssignElevenLabsVoices,
-  getElevenLabsKey,
+  formatPitchPct,
   loadVoiceConfigs,
+  resetAllAgentVoices,
   saveAgentVoice,
-  setElevenLabsKey,
   speakAsAgent,
   stopAgentSpeech,
   type AgentVoiceConfig,
@@ -48,7 +47,7 @@ type AgentsSubTab = 'agents' | 'meet' | 'board' | 'knowledge';
 
 /**
  * Agents & Pipeline screen:
- *  - 9 Agents & Unique Voices (Keystore ElevenLabs key + Adaptive Memory)
+ *  - 9 Agents & Free Keyless Microsoft Edge Neural Voices (+ Adaptive Memory)
  *  - Live Voice "War Room" (Google Meet-style 10-member call: Boss + 9 Agents)
  *  - Shared Agent Board / Hangout transcript (`agent_board` SQLite table)
  */
@@ -67,12 +66,9 @@ export function AgentsPipelineTab({
   const [activeAgent, setActiveAgent] = useState<AgentId>(getActiveAgentId);
   const [voices, setVoices] = useState<Record<AgentId, AgentVoiceConfig>>(loadVoiceConfigs);
   const [rules, setRules] = useState<PipelineRules>(loadPipelineRules);
-  const [hasKey, setHasKey] = useState(false);
-  const [keyDraft, setKeyDraft] = useState('');
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [speakingId, setSpeakingId] = useState<AgentId | null>(null);
-  const [voiceErrors, setVoiceErrors] = useState<Partial<Record<AgentId, string>>>({});
   const [testingAll, setTestingAll] = useState(false);
   const cancelTestRef = useRef(false);
   const [demoRunning, setDemoRunning] = useState(false);
@@ -85,8 +81,6 @@ export function AgentsPipelineTab({
     setActiveAgent(getActiveAgentId());
     setVoices(loadVoiceConfigs());
     setRules(loadPipelineRules());
-    const k = await getElevenLabsKey();
-    setHasKey(!!k);
     if (expanded) {
       setAgentMems(await listAgentMemories(expanded, 10).catch(() => []));
     }
@@ -123,77 +117,22 @@ export function AgentsPipelineTab({
   useEffect(() => {
     void refresh();
     const onSync = () => void refresh();
-    const onVoiceErr = (e: Event) => {
-      const detail = (e as CustomEvent<{ agentId?: AgentId; error?: string }>).detail;
-      if (detail?.agentId && detail?.error) {
-        setVoiceErrors((prev) => ({ ...prev, [detail.agentId!]: detail.error! }));
-        setErr(`${detail.agentId.toUpperCase()}: ${detail.error}`);
-      }
-    };
     window.addEventListener(AGENTS_CHANGED_EVENT, onSync);
     window.addEventListener(ACTIVE_AGENT_EVENT, onSync);
     window.addEventListener(ELEVENLABS_CHANGED_EVENT, onSync);
-    window.addEventListener(ELEVENLABS_ERROR_EVENT, onVoiceErr);
     const unsub = subscribePipeline((_ev, hist) => setEvents(hist.slice(-8)));
     return () => {
       window.removeEventListener(AGENTS_CHANGED_EVENT, onSync);
       window.removeEventListener(ACTIVE_AGENT_EVENT, onSync);
       window.removeEventListener(ELEVENLABS_CHANGED_EVENT, onSync);
-      window.removeEventListener(ELEVENLABS_ERROR_EVENT, onVoiceErr);
       unsub();
     };
   }, [refresh]);
 
-  const saveKey = async (e: FormEvent) => {
-    e.preventDefault();
-    const raw = keyDraft.trim();
+  const resetVoices = () => {
+    setVoices(resetAllAgentVoices());
     setErr('');
-    setNote('');
-    try {
-      await setElevenLabsKey(raw);
-      setHasKey(!!raw);
-      setKeyDraft('');
-      if (raw) {
-        try {
-          const synced = await fetchAndAssignElevenLabsVoices(raw);
-          setVoices(loadVoiceConfigs());
-          setNote(
-            synced.assigned
-              ? `ElevenLabs key saved & ${synced.assigned}/9 unique voices auto-assigned from your account.`
-              : 'ElevenLabs API key saved in Android Keystore. Built-in 9 distinct Voice IDs ready.',
-          );
-        } catch {
-          setNote('ElevenLabs API key saved in Android Keystore. Built-in 9 unique Voice IDs ready.');
-        }
-      } else {
-        setNote('ElevenLabs key removed — native Android TTS fallback active.');
-      }
-    } catch (ex) {
-      setErr(msg(ex));
-    }
-  };
-
-  const syncVoicesNow = async () => {
-    setErr('');
-    setNote('');
-    try {
-      const r = await fetchAndAssignElevenLabsVoices();
-      setVoices(loadVoiceConfigs());
-      setNote(r.assigned ? `Synced ${r.assigned} distinct voices from ElevenLabs.` : 'No ElevenLabs voices returned.');
-    } catch (ex) {
-      setErr(msg(ex));
-    }
-  };
-
-  const clearKey = async () => {
-    setErr('');
-    try {
-      await setElevenLabsKey('');
-      setHasKey(false);
-      setNote('ElevenLabs key removed — native Android TTS fallback active.');
-    } catch (ex) {
-      setErr(msg(ex));
-    }
+    setNote('All 9 Microsoft Edge Neural voices reset to default human presets.');
   };
 
   const activateAgent = async (a: AgentDef) => {
@@ -208,23 +147,17 @@ export function AgentsPipelineTab({
   const testVoice = async (agent: AgentDef) => {
     setErr('');
     setNote('');
-    setVoiceErrors((prev) => ({ ...prev, [agent.id]: '' }));
     setSpeakingId(agent.id);
     try {
       const lang = loadJarvisSettings().ttsLang;
       const res = await speakAsAgent(agent.sampleLine, agent.id, lang);
-      if (res.engine === 'elevenlabs') {
-        setNote(`${agent.name} played via ElevenLabs.`);
-      } else if (res.fallbackReason) {
-        setVoiceErrors((prev) => ({ ...prev, [agent.id]: res.fallbackReason! }));
-        setErr(`${agent.name}: ${res.fallbackReason} (fallback: ${res.engine} TTS)`);
+      if (res.engine === 'edge') {
+        setNote(`${agent.name} played via Edge Neural TTS (${voices[agent.id].voiceId}).`);
       } else {
-        setNote(`${agent.name} played via ${res.engine} TTS (add ElevenLabs key for custom AI voice).`);
+        setNote(`${agent.name} played via offline ${res.engine === 'native' ? 'Android' : 'Browser'} TTS.`);
       }
     } catch (ex) {
-      const m = msg(ex);
-      setVoiceErrors((prev) => ({ ...prev, [agent.id]: m }));
-      setErr(m);
+      setErr(msg(ex));
     } finally {
       setSpeakingId(null);
     }
@@ -328,46 +261,26 @@ export function AgentsPipelineTab({
       {subTab === 'agents' && (
       <>
       <Section
-        title="ElevenLabs Multi-Voice TTS (9 Unique Voices)"
-        hint="Secure Android Keystore me API key paste karo (source code me kabhi store nahi hoti). Key save karte hi GET /v1/voices se 9 alag voices auto-assign hoti hain."
+        title="Edge Neural TTS (Free · Unlimited · Keyless)"
+        hint="Direct on-device Microsoft Edge Neural voices (9 unique voices, zero API key, zero 401 errors). Offline ya >3s timeout par Android Built-in TTS silently activate hota hai."
       >
-        <form className="sa-card" onSubmit={(e) => void saveKey(e)}>
-          <div className="sa-row">
-            <KeyRound size={15} aria-hidden />
-            <b>API Key</b>
-            <span className={`sa-badge ${hasKey ? 'on' : ''}`}>{hasKey ? 'KEYSTORE SAVED' : 'NATIVE FALLBACK'}</span>
-          </div>
-          <div className="sa-row">
-            <input
-              type="password"
-              className="sa-in"
-              style={{ flex: 1, minWidth: 150 }}
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder={hasKey ? 'Replace ElevenLabs key' : 'Paste ElevenLabs API key'}
-              autoComplete="off"
-            />
-            <button type="submit" className="sa-btn primary sm" disabled={!keyDraft.trim()}>
-              <Save size={13} aria-hidden /> Save
-            </button>
-            {hasKey && (
-              <button type="button" className="sa-btn danger sm" onClick={() => void clearKey()} aria-label="Remove ElevenLabs key">
-                <Trash2 size={13} aria-hidden />
-              </button>
-            )}
+        <div className="sa-card">
+          <div className="sa-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <Volume2 size={15} aria-hidden />
+            <b>9 Distinct Neural Voices</b>
+            <span className="sa-badge on">FREE · KEYLESS</span>
+            <span className="sa-badge">OFFLINE: ANDROID TTS</span>
           </div>
           <div className="sa-row" style={{ flexWrap: 'wrap', gap: 8 }}>
             <button type="button" className="sa-btn sm primary" onClick={() => void testAllNineVoices()}>
               {testingAll ? <Square size={12} aria-hidden /> : <Volume2 size={13} aria-hidden />}
               {testingAll ? 'Stop Test' : 'Test All 9 Voices'}
             </button>
-            {hasKey && (
-              <button type="button" className="sa-btn sm" onClick={() => void syncVoicesNow()}>
-                <RefreshCw size={12} aria-hidden /> Refresh /v1/voices
-              </button>
-            )}
+            <button type="button" className="sa-btn sm" onClick={resetVoices}>
+              <RotateCcw size={12} aria-hidden /> Reset Defaults
+            </button>
           </div>
-        </form>
+        </div>
         {note && <p className="sa-ok">{note}</p>}
         {err && <p className="sa-err">{err}</p>}
       </Section>
@@ -381,7 +294,7 @@ export function AgentsPipelineTab({
             checked={rules.speakHandoffs}
             onChange={(speakHandoffs) => setRules(savePipelineRules({ speakHandoffs }))}
             label="Speak agent handoffs"
-            hint="Jab ek agent doosre ko task dega to apni ElevenLabs voice me bolega."
+            hint="Jab ek agent doosre ko task dega to apni Neural voice me bolega."
           />
           <Toggle
             checked={rules.injectMemory}
@@ -487,11 +400,9 @@ export function AgentsPipelineTab({
                   )}
                 </div>
                 <small style={{ opacity: 0.82, fontSize: 12, lineHeight: 1.35 }}>{a.roleHi}</small>
-                {voiceErrors[a.id] && (
-                  <p className="sa-err" style={{ margin: '4px 0 0', fontSize: 11.5 }}>
-                    {voiceErrors[a.id]}
-                  </p>
-                )}
+                <small style={{ opacity: 0.65, fontSize: 10.5 }}>
+                  Voice: <b>{v.voiceName || v.voiceId}</b> · Rate {v.speed.toFixed(2)}× · Pitch {formatPitchPct(v.pitchPct)}
+                </small>
 
                 {open && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
@@ -509,38 +420,43 @@ export function AgentsPipelineTab({
                       />
                     </label>
                     <label style={{ fontSize: 11.5, opacity: 0.85 }}>
-                      ElevenLabs Voice ID {v.voiceName ? `(${v.voiceName})` : ''}
-                      <input
+                      Microsoft Edge Neural Voice
+                      <select
                         className="sa-in"
                         style={{ width: '100%', marginTop: 4 }}
                         value={v.voiceId}
-                        onChange={(e) => setVoices(saveAgentVoice(a.id, { voiceId: e.target.value, voiceName: undefined }))}
-                        placeholder="Voice ID"
-                      />
+                        onChange={(e) => setVoices(saveAgentVoice(a.id, { voiceId: e.target.value }))}
+                      >
+                        {EDGE_VOICE_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label} — {opt.id}
+                          </option>
+                        ))}
+                      </select>
                     </label>
                     <div className="sa-row" style={{ gap: 12 }}>
                       <label style={{ flex: 1, fontSize: 11.5 }}>
-                        Stability ({v.stability.toFixed(2)})
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          style={{ width: '100%' }}
-                          value={v.stability}
-                          onChange={(e) => setVoices(saveAgentVoice(a.id, { stability: parseFloat(e.target.value) }))}
-                        />
-                      </label>
-                      <label style={{ flex: 1, fontSize: 11.5 }}>
-                        Speed ({v.speed.toFixed(2)}×)
+                        Rate ({v.speed.toFixed(2)}×)
                         <input
                           type="range"
                           min="0.7"
-                          max="1.2"
-                          step="0.02"
+                          max="1.3"
+                          step="0.01"
                           style={{ width: '100%' }}
                           value={v.speed}
                           onChange={(e) => setVoices(saveAgentVoice(a.id, { speed: parseFloat(e.target.value) }))}
+                        />
+                      </label>
+                      <label style={{ flex: 1, fontSize: 11.5 }}>
+                        Pitch ({formatPitchPct(v.pitchPct)})
+                        <input
+                          type="range"
+                          min="-20"
+                          max="20"
+                          step="1"
+                          style={{ width: '100%' }}
+                          value={v.pitchPct ?? 0}
+                          onChange={(e) => setVoices(saveAgentVoice(a.id, { pitchPct: parseInt(e.target.value, 10) }))}
                         />
                       </label>
                     </div>
@@ -579,13 +495,13 @@ export function AgentsPipelineTab({
                       )}
                     </div>
                     <div className="sa-row">
-                      <button type="button" className="sa-btn sm" onClick={() => void testVoice(a)}>
-                        <Play size={12} aria-hidden /> Test Voice / Suno
+                      <button type="button" className="sa-btn sm primary" onClick={() => void testVoice(a)}>
+                        <Play size={12} aria-hidden /> Preview Voice
                       </button>
                       <Toggle
                         checked={v.enabled}
                         onChange={(enabled) => setVoices(saveAgentVoice(a.id, { enabled }))}
-                        label="ElevenLabs voice ON"
+                        label="Edge Neural voice ON"
                       />
                     </div>
                   </div>

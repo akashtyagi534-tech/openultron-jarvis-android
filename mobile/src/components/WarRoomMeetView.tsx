@@ -274,8 +274,8 @@ export function WarRoomMeetView({
         </label>
       </div>
       {state.lastVoiceError && (
-        <small className="sa-err" style={{ display: 'block', padding: '5px 8px', borderRadius: 8, background: 'rgba(255,90,90,.12)' }}>
-          ElevenLabs Fallback: {state.lastVoiceError} (offline gender-pitched Android TTS active)
+        <small style={{ display: 'block', padding: '5px 8px', borderRadius: 8, background: 'rgba(255,255,255,.06)', opacity: 0.78 }}>
+          Offline Android TTS fallback active
         </small>
       )}
 

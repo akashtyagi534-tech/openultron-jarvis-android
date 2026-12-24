@@ -34,7 +34,7 @@ import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type Jar
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
 import { buildMorningBriefing, shouldAutoRunMorningBriefing } from '../lib/agent/morningBriefing';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
-import { ELEVENLABS_ERROR_EVENT, speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
+import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
 import { ACTIVE_AGENT_EVENT, buildAgentSystemPrompt, getActiveAgentId, getAgent, type AgentDef, type AgentId } from '../lib/agents/registry';
 import { formatContextWindow, pushContextTurn } from '../lib/agents/contextBuffer';
 import { permanentMemoryContext } from '../lib/memory/permanentMemory';
@@ -640,20 +640,6 @@ export function UltronPage() {
   }, []);
 
   const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
-
-  useEffect(() => {
-    const onVoiceErr = (e: Event) => {
-      const detail = (e as CustomEvent<{ agentId?: string; error?: string }>).detail;
-      if (detail?.error) {
-        say({
-          role: 'system',
-          text: `ElevenLabs ${(detail.agentId || 'voice').toUpperCase()}: ${detail.error} (Android TTS fallback used)`,
-        });
-      }
-    };
-    window.addEventListener(ELEVENLABS_ERROR_EVENT, onVoiceErr);
-    return () => window.removeEventListener(ELEVENLABS_ERROR_EVENT, onVoiceErr);
-  }, [say]);
 
   // ---------------------------------------------------------------- recording
   const startRecorder = useCallback(() => {

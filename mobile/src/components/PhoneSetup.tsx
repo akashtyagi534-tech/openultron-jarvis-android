@@ -30,14 +30,14 @@ export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: Se
       {step === 'start' && (
         <>
           <h2>J.A.R.V.I.S. Setup</h2>
-          <p>100% standalone Android assistant. Add a free AI key to start, and optionally add your ElevenLabs key for 8 distinct agent voices.</p>
+          <p>100% standalone Android assistant. Add a free AI key to start — all 9 natural Edge Neural voices are built in and free.</p>
           <button className="pu-way" onClick={() => setStep('key')}>
             {clouds.length ? <Check size={26} aria-hidden /> : <KeyRound size={26} aria-hidden />}
             <span><b>AI Brain Keys</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : 'Free from OpenRouter, NVIDIA, or Google Gemini (plus Vision).'}</small></span>
           </button>
           <button className="pu-way" onClick={() => { p.onClose(); openJarvis('agents'); }}>
             <Mic size={26} aria-hidden />
-            <span><b>ElevenLabs Voices & 8 Agents</b><small>Optional custom voices per agent. Automatically falls back to Android TTS if offline.</small></span>
+            <span><b>Free Edge Neural Voices & 9 Agents</b><small>Zero API key needed. Preview voices & tune rate/pitch; auto-falls back to Android TTS offline.</small></span>
           </button>
           <button className={ready ? 'jv-reset jv-go' : 'jv-reset'} onClick={p.onClose}>{ready ? 'Done' : 'Later'}</button>
         </>

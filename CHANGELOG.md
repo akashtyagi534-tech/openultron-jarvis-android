@@ -1,5 +1,10 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Keyless Microsoft Edge Neural TTS Upgrade (`v1.2.41`)
+- **Direct On-Device Edge-TTS (`EdgeTtsDrm.java`, `EdgeTtsPlugin.java`, `edge-tts.ts`):** Replaced ElevenLabs HTTP calls (no more HTTP 401 quota popups) with a free, unlimited, keyless pure-Java RFC 6455 TLS WebSocket client using Edge v2 `Sec-MS-GEC` tokens, SSML prosody (`rate`/`pitch`), and native `MediaPlayer` playback. Strict `3000 ms` connect/handshake timeout with automatic clock-skew retry; zero new Gradle dependencies and zero new Android permissions.
+- **9 Distinct Natural Neural Voices (`elevenlabs.ts`):** `Dilruba` (`hi-IN-SwaraNeural`, rate `0.98`, pitch `+4%`), `Hacker` (`hi-IN-MadhurNeural`, `1.02`, `-3%`), `Spidey` (`en-IN-PrabhatNeural`, `1.08`, `+2%`), `Thunder` (`en-US-GuyNeural`, `0.95`, `-8%`), `Vision` (`en-IN-NeerjaNeural`), `Biz` (`en-US-AriaNeural`), `Jarvis` (`en-GB-RyanNeural`), `Sentinel` (`en-GB-SoniaNeural`), `Ultron` (`en-US-ChristopherNeural`).
+- **Silent Offline Fallback & Voice Manager UI (`AgentsPipelineTab.tsx`, `WarRoomMeetView.tsx`, `UltronPage.tsx`, `PhoneSetup.tsx`, `SuperAgent.tsx`):** Silently falls back to Android built-in `TextToSpeech` with matched locale/gender/pitch/rate when offline or timed out; removed ElevenLabs 401 error listeners/banners and added live neural voice dropdown, rate slider (`0.70×–1.30×`), pitch slider (`-20%` to `+20%`), preview button, and **Test All 9 Voices**.
+
 ## JARVIS ULTRA — Full Audit, Bug Fixes, AI Brain 2.0 & Security Hardening (`v1.2.40`)
 - **Backup Baseline:** Git tag `backup/pre-jarvis-ultra-audit-fixes` (commit `5f03bdc`).
 - **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched).
