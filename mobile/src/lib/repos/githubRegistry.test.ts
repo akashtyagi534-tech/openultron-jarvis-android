@@ -48,19 +48,26 @@ const REPO_META = {
   html_url: 'https://github.com/acme/public-apis',
 };
 
+const nodeEnv = (): Record<string, string | undefined> => {
+  const proc = (globalThis as unknown as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env ?? {};
+};
+
 let savedEnv: string | undefined;
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', new MemoryStorage());
   clearRepoRegistry();
-  savedEnv = process.env.GITHUB_TOKEN;
-  delete process.env.GITHUB_TOKEN;
+  const env = nodeEnv();
+  savedEnv = env.GITHUB_TOKEN;
+  delete env.GITHUB_TOKEN;
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  if (savedEnv === undefined) delete process.env.GITHUB_TOKEN;
-  else process.env.GITHUB_TOKEN = savedEnv;
+  const env = nodeEnv();
+  if (savedEnv === undefined) delete env.GITHUB_TOKEN;
+  else env.GITHUB_TOKEN = savedEnv;
 });
 
 describe('GitHub repo URL parsing + token access', () => {
@@ -78,9 +85,9 @@ describe('GitHub repo URL parsing + token access', () => {
   });
 
   it('reads GITHUB_TOKEN env first, then SecureKeys fallback, never embeds the token in headers except Authorization', async () => {
-    process.env.GITHUB_TOKEN = 'env-secret-token';
+    nodeEnv().GITHUB_TOKEN = 'env-secret-token';
     expect(await getGitHubToken()).toBe('env-secret-token');
-    delete process.env.GITHUB_TOKEN;
+    delete nodeEnv().GITHUB_TOKEN;
 
     localStorage.setItem('ultron.secure.github.token', 'keystore-token');
     expect(await getGitHubToken()).toBe('keystore-token');

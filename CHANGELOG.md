@@ -1,6 +1,6 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
-## JARVIS ULTRA v3.0 — GitHub Repo Registry, 3-Tier Resolver, Targeted-Default Swarm, Identity Guard & Posting Advisor (`v1.2.51`)
+## JARVIS ULTRA v3.0 — GitHub Repo Registry, 3-Tier Resolver, Targeted-Default Swarm, Identity Guard & Posting Advisor (`v1.2.52`)
 - **Backup Baseline:** Prior release `v1.2.50` (commit `1e3ae1b`). All existing features, 9 core agents, Dilruba voice ID `06llJPvI62CjqSWOX9Gp`, Voice Lab and updater retained.
 - **Permissions Note:** Zero new Android permissions and no new dependencies (`AndroidManifest.xml` untouched).
 - **Dynamic GitHub Repo Registry (`lib/repos/githubRegistry.ts`):** Zero-clone ingestion of metadata + README + top-level contents via GitHub API/raw URLs with `Authorization: Bearer` from `GITHUB_TOKEN` env (where available) or Keystore `github.token`. Token never logged; errors are scrubbed. Lightweight local `repo_registry` entries `{name, repo_url, raw_base_url, purpose, tags, last_indexed, …}`. Read-only by default; `writeRepoFile` throws unless `confirmed: true` and never sends a request otherwise.
