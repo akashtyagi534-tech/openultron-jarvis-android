@@ -87,6 +87,7 @@ export type Intent =
   | { kind: 'coCreate'; agents: AgentId[]; topic: string; format: 'song' | 'poem' | 'script' | 'story' }
   | { kind: 'geminiUpgrade'; topic: string }
   | { kind: 'checkUpdate' }
+  | { kind: 'voiceClone'; name?: string }
   | { kind: 'visualPlay'; app?: string; goal: string }
   | { kind: 'fulfillment'; domain: 'flight' | 'ride' | 'shopping'; request: string }
   | { kind: 'repeatTap'; raw: string }
@@ -196,6 +197,20 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     /(?:check\s+(?:for\s+)?updates?|update\s+check(?:\s+karo|\s+kar\s*do)?|app\s+(?:ko\s+)?update(?:\s+karo|\s+kar\s*do)?|naya\s+update\s+(?:check|dekho|hai\s+kya|aaya\s+kya)|latest\s+(?:update|release)|implement\s+ho\s+gaya\s+kya|update\s+hua\s+kya|build\s+status|version\s+(?:kya\s+hai|batao|check))/i.test(low)
   ) {
     return { kind: 'checkUpdate' };
+  }
+
+  // 0a0a1. VelvetVoice voice clone auto-implement:
+  // "ye lo voice isko apne mein implement kar lo", "is awaaz mein baat karo", "copy this voice".
+  const voiceWord = '(?:voice(?:\\s*clip)?|awaaz|aawaz|आवाज़?|वॉइस)';
+  const voiceCloneCue =
+    new RegExp(`\\b(?:copy|clone|implement|apnai?|apna\\s*lo|apne\\s*(?:mein|me)|daal\\s*lo|use\\s*karo)\\b[^.?!]{0,48}\\b${voiceWord}\\b`, 'i').test(low) ||
+    new RegExp(`\\b${voiceWord}\\b[^.?!]{0,48}\\b(?:copy|clone|implement|apnai?|apna\\s*lo|apne\\s*(?:mein|me)|use\\s*karo|daal\\s*lo|lagao|activate\\s*karo|set\\s*karo|apni\\s*awaaz|apni\\s*voice)\\b`, 'i').test(low) ||
+    new RegExp(`(?:is|iss|ye|yeh|this|meri|apni|isi|issi)\\s+${voiceWord}\\s*(?:mein|me|se)\\s*(?:hi\\s+)?(?:baat|bol|speak)`, 'i').test(low) ||
+    /(?:voice|awaaz|aawaz)\s+(?:isko|ise|ko)\s+[^.?!]{0,36}(?:implement|apne\s*mein|apne\s*me|copy|clone)/i.test(low);
+  if (voiceCloneCue) {
+    const nameMatch = clean.match(/\b(?:voice\s+name|naam|name)\s*[:\-]?\s*["']?([a-zA-Z0-9][a-zA-Z0-9 _-]{1,38}?)(?:["']|$|\s+(?:rakho|rakh|hai|karo|kar\s*do)\b)/i);
+    const name = nameMatch ? cleanText(nameMatch[1]) : undefined;
+    return { kind: 'voiceClone', ...(name ? { name } : {}) };
   }
 
   // 0a0a2. Autonomous Visual App & Game Agent ("ye game open karo aur play karo", "ludo open karo aur play karo").

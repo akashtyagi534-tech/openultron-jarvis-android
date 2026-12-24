@@ -17,6 +17,7 @@ import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
 import { stripLeadingForcedOpener } from './identity';
 import { stripSpeechTags } from './tts/speechHumanizer';
 import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
+import { getVelvetVoiceForAgent, playVelvetAudio, stopVelvetPlayback, velvetSpeak } from './voice/velvetVoice';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
@@ -371,6 +372,7 @@ let playbackSeq = 0;
 
 export function stopAgentSpeech(): void {
   playbackSeq += 1;
+  stopVelvetPlayback();
   stopSpeechLevel();
   if (onPhone()) {
     void EdgeTts.stop().catch(() => undefined);
@@ -432,7 +434,7 @@ export function chunkForSmoothSpeech(text: string, maxChars = 250): string[] {
   return chunks;
 }
 
-export type SpeakResult = { engine: 'edge' | 'native' | 'web'; fallbackReason?: string };
+export type SpeakResult = { engine: 'velvet' | 'edge' | 'native' | 'web'; fallbackReason?: string };
 
 /**
  * Speak as any of the 9 agents using free keyless Microsoft Edge Neural TTS on-device.
@@ -472,6 +474,30 @@ export async function speakAsAgent(
         : lang === 'hi-IN'
           ? 'en-IN'
           : (voice.lang || 'en-IN');
+
+    // Priority engine: user-implemented VelvetVoice cloned/designed profile.
+    // Falls back silently to Edge Neural TTS -> Android native TTS when Render
+    // is asleep, offline, slow or the profile expired on the free instance.
+    const velvetVoiceId = getVelvetVoiceForAgent(norm);
+    if (velvetVoiceId) {
+      const velvetChunks = chunkForSmoothSpeech(nativeSafe, 200);
+      let usedVelvet = false;
+      try {
+        for (const chunk of velvetChunks) {
+          if (mine !== playbackSeq) return { engine: 'velvet' };
+          const out = await velvetSpeak(chunk, velvetVoiceId);
+          if (mine !== playbackSeq) return { engine: 'velvet' };
+          const ok = await playVelvetAudio(out.audioBlob, norm, chunk);
+          if (mine !== playbackSeq) return { engine: 'velvet' };
+          if (!ok) throw new Error('VelvetVoice playback failed');
+          usedVelvet = true;
+        }
+        if (usedVelvet) return { engine: 'velvet' };
+      } catch {
+        stopVelvetPlayback();
+        // Silent fallback to Edge / native TTS below.
+      }
+    }
 
     let usedEdge = false;
     // Primary engine on Android: keyless Microsoft Edge Neural TTS WebSocket.

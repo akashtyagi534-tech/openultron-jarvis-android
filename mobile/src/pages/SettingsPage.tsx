@@ -39,6 +39,8 @@ import {
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
+import { VoiceLabPanel } from '../components/VoiceLabPanel';
+import { JarvisUpdatePanel } from '../components/JarvisUpdatePanel';
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs } from '../lib/jarvis-prefs';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
@@ -974,6 +976,11 @@ export function SettingsPage() {
             )}
           </Section>
 
+          {/* Voice Lab — VelvetVoice cloning / design / test speech */}
+          <Section title="Voice Lab">
+            <VoiceLabPanel />
+          </Section>
+
           {/* Data */}
           <Section title="Data">
             <SettingRow label="Conversations" description={`${conversations.length} stored locally`}>
@@ -1017,6 +1024,9 @@ export function SettingsPage() {
 
           {/* Updates */}
           <Section title="Updates">
+            <div className="mb-3">
+              <JarvisUpdatePanel />
+            </div>
             <SettingRow label="Auto-update" description="Check for new desktop builds automatically every 30 minutes">
               <button
                 onClick={() => handleAutoUpdateToggle(!autoUpdateEnabled)}

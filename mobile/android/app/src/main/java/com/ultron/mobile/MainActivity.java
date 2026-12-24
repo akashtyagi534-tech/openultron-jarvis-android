@@ -47,6 +47,15 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecurityLockPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        // Allow VelvetVoice WAV playback + Web Audio lip-sync to start after async
+        // Render generation without requiring a second WebView tap gesture.
+        try {
+            Bridge bridge = getBridge();
+            WebView web = bridge != null ? bridge.getWebView() : null;
+            if (web != null) web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to relax WebView media gesture requirement", e);
+        }
 
         // Dynamic ACTION_USER_PRESENT listener (Android 8+ restricts manifest receivers).
         unlockReceiver = new BroadcastReceiver() {

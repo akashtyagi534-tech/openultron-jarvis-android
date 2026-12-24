@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, History, Mic, MicOff, Paperclip, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -26,6 +26,13 @@ import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
 import { voiceLoop } from '../lib/voice/loop';
 import { parseCommand, yesNo } from '../lib/voice/commands';
+import {
+  formatClipDuration,
+  isAllowedReferenceUpload,
+  measureAudioDuration,
+  setPendingVoiceClip,
+  validateClipDuration,
+} from '../lib/voice/velvetVoice';
 import { autocorrectTranscriptText } from '../lib/voice/autocorrect';
 import { VadBargeInController } from '../lib/voice/vad';
 import { splitWake } from '../lib/voice/fuzzy';
@@ -647,6 +654,39 @@ export function UltronPage() {
   }, []);
 
   const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
+  const voiceClipInputRef = useRef<HTMLInputElement | null>(null);
+  const onPickVoiceClip = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      if (!isAllowedReferenceUpload(file)) {
+        say({ role: 'ultron', text: 'Only .wav, .mp3 or .m4a voice clips are allowed.' });
+        return;
+      }
+      if (file.size > 30 * 1024 * 1024) {
+        say({ role: 'ultron', text: 'Voice clip 30 MB se badi hai — 3 minute tak ki chhoti clip bhejo.' });
+        return;
+      }
+      const measured = await measureAudioDuration(file).catch(() => 0);
+      const verdict = validateClipDuration(measured);
+      if (!verdict.ok) {
+        say({ role: 'ultron', text: verdict.error });
+        return;
+      }
+      setPendingVoiceClip({
+        blob: file,
+        name: file.name.replace(/\.[^.]+$/, '') || 'My Voice',
+        durationSeconds: measured,
+      });
+      setDraft('is awaaz mein baat karo');
+      say({
+        role: 'ultron',
+        text: `Voice clip attached: ${file.name}${measured > 0 ? ` (${formatClipDuration(measured)})` : ''}. Ab bolo ya bhejo: "is awaaz mein baat karo" / "ye lo voice isko apne mein implement kar lo".`,
+      });
+    },
+    [say],
+  );
 
   // ---------------------------------------------------------------- recording
   const startRecorder = useCallback(() => {
@@ -2521,6 +2561,22 @@ export function UltronPage() {
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
+        <input
+          ref={voiceClipInputRef}
+          type="file"
+          accept=".wav,.mp3,.m4a,audio/wav,audio/x-wav,audio/mpeg,audio/mp4,audio/x-m4a"
+          style={{ display: 'none' }}
+          onChange={(e) => void onPickVoiceClip(e)}
+        />
+        <button
+          type="button"
+          className="jv-icon"
+          onClick={() => voiceClipInputRef.current?.click()}
+          aria-label="Attach voice clip to clone"
+          title="Attach a .wav / .mp3 / .m4a voice clip, then say “is awaaz mein baat karo”"
+        >
+          <Paperclip size={18} />
+        </button>
         <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
         <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />

@@ -50,6 +50,7 @@ import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom
 import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
 import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, triggerUpdateCheck } from '../updater';
+import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
 import {
   finalizePendingFulfillment,
@@ -743,6 +744,15 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
           agent: activeAgent,
         };
       }
+    }
+    case 'voiceClone': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      deps.onStatus?.('Voice clone VelvetVoice (Render) par implement kar raha hoon…');
+      const res = await runVoiceCloneCommand(intent.name);
+      return {
+        text: res.ok ? res.text : `${owner}, ${res.text}`,
+        agent: activeAgent,
+      };
     }
     case 'visualPlay': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
