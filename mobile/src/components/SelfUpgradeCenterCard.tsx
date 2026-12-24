@@ -28,6 +28,7 @@ import { computeLineDiff } from '../lib/dev/workbench';
 import { GITHUB_TOKEN_KEY, getGithubBase, getGithubRepo } from '../lib/jarvis-settings';
 import { SecureKeys } from '../lib/secure-keys';
 import { ConfirmButton, Section, msg, openLink } from './superagent/ui';
+import { RecentTapsDiagnosticsCard } from './RecentTapsDiagnosticsCard';
 
 export function SelfUpgradeCenterCard() {
   useLang();
@@ -143,6 +144,8 @@ export function SelfUpgradeCenterCard() {
             ))}
           </div>
         )}
+
+        <RecentTapsDiagnosticsCard />
 
         <hr style={{ opacity: 0.15 }} />
         <small><b><FileDiff size={12} aria-hidden /> Create Upgrade Proposal (+{diffPreview.added} / -{diffPreview.removed})</b></small>

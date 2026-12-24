@@ -29,6 +29,8 @@ import { parseCommand, yesNo } from '../lib/voice/commands';
 import { splitWake } from '../lib/voice/fuzzy';
 import { runIntent, type PendingAction } from '../lib/agent/executor';
 import { stopVisualAgent } from '../lib/agent/visualAgent';
+import { cancelRiskyCountdown } from '../lib/agent/stardiveControls';
+import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
 import { getTheme, type ThemeId } from '../lib/themes';
 import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type JarvisSettings } from '../lib/jarvis-settings';
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
@@ -1677,6 +1679,7 @@ export function UltronPage() {
     };
     sync();
     const stopSub = UltronAutomation.addListener('visualAgentStop', () => {
+      cancelRiskyCountdown();
       stopVisualAgent();
       say({ role: 'system', text: 'Visual Agent STOP button dabaya gaya — ruk gaya.' });
     });
@@ -2815,6 +2818,10 @@ export function UltronPage() {
                   </p>
                 </>
               )}
+            </fieldset>
+            <fieldset>
+              <legend>Diagnostics</legend>
+              <RecentTapsDiagnosticsCard />
             </fieldset>
             {!onPhone() && (
             <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>

@@ -20,6 +20,16 @@ import { UltronAutomation } from '../../plugins/automation';
 import { UltronScreen } from '../../plugins/screen';
 import { UltronPortal } from '../../plugins/portal';
 import { findVisualMacro, saveVisualMacro, type VisualMacroStep } from './visualMacros';
+import {
+  groupConsecutiveTaps,
+  isSnapshotStale,
+  isStaticKeypadLayout,
+  parseStreamingActionLine,
+  recordRecentTap,
+  shouldStopNearbyUnchangedTaps,
+  streamingActionToVisual,
+  type UnchangedCoordTap,
+} from './stardiveControls';
 
 export type VisualAction =
   | { action: 'tap'; x: number; y: number; label?: string }
@@ -97,7 +107,15 @@ export function parseVisualAction(raw: string, width: number, height: number): V
   const fenced = raw.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
   const inline = raw.match(/\{[^{}]*"action"\s*:\s*"[^"]+"[^{}]*\}/i);
   const candidate = fenced?.[1] ?? inline?.[0] ?? (raw.trim().startsWith('{') ? raw.trim() : '');
-  if (!candidate) return { action: 'ask_boss', question: 'Screen samajh nahi aaya — agla step batao Boss.' };
+  if (!candidate) {
+    // Support plain streaming action lines (e.g., `tap 540,1200`, `type "hi"`, `scroll down`).
+    for (const line of raw.split('\n')) {
+      const parsed = parseStreamingActionLine(line, width, height);
+      const vis = parsed ? streamingActionToVisual(parsed, width, height) : null;
+      if (vis) return vis;
+    }
+    return { action: 'ask_boss', question: 'Screen samajh nahi aaya — agla step batao Boss.' };
+  }
   try {
     const obj = JSON.parse(candidate) as Record<string, unknown>;
     const act = String(obj.action ?? '').toLowerCase().trim();
@@ -264,7 +282,10 @@ export async function runVisualAgentLoop(
         opts.onStatus?.(`Saved macro mila (${macro.steps.length} steps) — fast replay…`);
         let replayed = 0;
         let broken = false;
-        for (const ms of macro.steps) {
+        const firstSig = await deps.signature().catch(() => ({ pkg: '', sig: '', text: '' }));
+        const staticReplay = isStaticKeypadLayout(firstSig.text, firstSig.pkg);
+        const groups = groupConsecutiveTaps(macro.steps, staticReplay);
+        for (const group of groups) {
           if (abortFlag || Date.now() - startedAt > maxDurationMs) {
             return {
               ok: false,
@@ -288,8 +309,39 @@ export async function runVisualAgentLoop(
               summary: 'Sentinel Guard: payment/OTP/password screen dikha — manual confirm karo Boss.',
             };
           }
+          if (group.length > 1) {
+            // Static keypad/calculator batch: execute grouped taps rapidly without redundant screenshots.
+            for (const ms of group) {
+              if (abortFlag) break;
+              if (ms.label) await deps.tapText(ms.label).catch(() => deps.tapCoords(ms.x ?? 540, ms.y ?? 1000));
+              else await deps.tapCoords(ms.x ?? 540, ms.y ?? 1000);
+              recordRecentTap({
+                target: ms.label || 'keypad tap',
+                x: ms.x,
+                y: ms.y,
+                screenAgeMs: 0,
+                outcome: 'ok',
+                pkg: sig.pkg,
+              });
+              replayed++;
+              await deps.waitMs(90);
+            }
+            continue;
+          }
+          const ms = group[0];
+          const capAt = Date.now();
           const f0 = await deps.capture().catch(() => ({ image: '', width: 1080, height: 2400 }));
           const res = await executeWithRetry(ms, frameFingerprint(f0.image, sig.sig), deps);
+          if (ms.action === 'tap') {
+            recordRecentTap({
+              target: ms.label || 'macro tap',
+              x: ms.x,
+              y: ms.y,
+              screenAgeMs: Date.now() - capAt,
+              outcome: res.changed ? 'changed' : 'unchanged',
+              pkg: sig.pkg,
+            });
+          }
           replayed++;
           if (!res.changed) {
             broken = true;
@@ -311,8 +363,9 @@ export async function runVisualAgentLoop(
       }
     }
 
-    // 2. Bounded Vision-Action Loop with throttling & stuck-loop breaker.
+    // 2. Bounded Vision-Action Loop with freshness check, repeat-tap guard & stuck-loop breaker.
     const recorded: VisualMacroStep[] = [];
+    const unchangedCoordTaps: UnchangedCoordTap[] = [];
     let lastFp = '';
     let sameCount = 0;
     let stepsRun = 0;
@@ -354,8 +407,10 @@ export async function runVisualAgentLoop(
         };
       }
 
-      const shot = await deps.capture();
-      const fp = frameFingerprint(shot.image, sig.sig);
+      let activeSig = sig;
+      let shot = await deps.capture();
+      let capturedAt = Date.now();
+      let fp = frameFingerprint(shot.image, activeSig.sig);
       if (fp === lastFp) {
         sameCount += 1;
         if (sameCount >= 3) {
@@ -418,6 +473,49 @@ export async function runVisualAgentLoop(
         continue;
       }
 
+      // Recheck target freshness if the captured snapshot is >= 2s old before tapping.
+      let screenAgeMs = Date.now() - capturedAt;
+      if (next.action === 'tap' && isSnapshotStale(capturedAt)) {
+        opts.onStatus?.('Snapshot 2s+ purana tha — target freshness recheck kar raha hoon…');
+        activeSig = await deps.signature().catch(() => activeSig);
+        shot = await deps.capture().catch(() => shot);
+        capturedAt = Date.now();
+        fp = frameFingerprint(shot.image, activeSig.sig);
+        recordRecentTap({
+          target: next.label || 'freshness recheck',
+          x: next.x,
+          y: next.y,
+          screenAgeMs,
+          outcome: 'refreshed',
+          pkg: activeSig.pkg,
+        });
+        screenAgeMs = 0;
+      }
+
+      const isStatic = isStaticKeypadLayout(activeSig.text, activeSig.pkg);
+      if (
+        next.action === 'tap' &&
+        shouldStopNearbyUnchangedTaps(unchangedCoordTaps, { x: next.x, y: next.y, sig: activeSig.sig }, isStatic)
+      ) {
+        recordRecentTap({
+          target: next.label || 'coord tap',
+          x: next.x,
+          y: next.y,
+          screenAgeMs,
+          outcome: 'blocked_repeat',
+          pkg: activeSig.pkg,
+        });
+        return {
+          ok: false,
+          stopped: false,
+          pausedForSafety: false,
+          stuck: true,
+          replayedMacro: false,
+          stepsRun,
+          summary: 'Do nearby taps ke baad screen controls change nahi hue — 3rd tap se pehle auto-stop kar diya.',
+        };
+      }
+
       const macroStep: VisualMacroStep =
         next.action === 'tap'
           ? { action: 'tap', x: next.x, y: next.y, label: next.label }
@@ -428,6 +526,22 @@ export async function runVisualAgentLoop(
       const out = await executeWithRetry(macroStep, fp, deps);
       stepsRun++;
       recorded.push(macroStep);
+
+      if (next.action === 'tap') {
+        recordRecentTap({
+          target: next.label || 'coord tap',
+          x: next.x,
+          y: next.y,
+          screenAgeMs,
+          outcome: out.changed ? 'changed' : 'unchanged',
+          pkg: activeSig.pkg,
+        });
+        if (!out.changed) {
+          unchangedCoordTaps.push({ x: next.x, y: next.y, sig: activeSig.sig });
+        } else {
+          unchangedCoordTaps.length = 0;
+        }
+      }
 
       if (isRiskyVisualScreen(out.afterText)) {
         return {

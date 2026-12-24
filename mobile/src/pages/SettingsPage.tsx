@@ -38,6 +38,7 @@ import {
   type MemoryStats,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
+import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
@@ -1004,6 +1005,11 @@ export function SettingsPage() {
                 {updateCheckState === 'idle' && 'Check now'}
               </button>
             </SettingRow>
+          </Section>
+
+          {/* Diagnostics */}
+          <Section title="Diagnostics">
+            <RecentTapsDiagnosticsCard />
           </Section>
 
           {/* About */}

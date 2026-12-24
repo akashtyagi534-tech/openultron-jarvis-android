@@ -31,6 +31,12 @@ import { fetchWeather, readCachedWeather, type WeatherInfo } from '../lib/weathe
 import { subscribePipeline, type PipelineEvent } from '../lib/agents/pipeline';
 import { ACTIVE_AGENT_EVENT, getActiveAgentId, getAgent, type AgentDef } from '../lib/agents/registry';
 import { getAutonomousState, stopAutonomousGoal, subscribeAutonomous, type AutonomousState } from '../lib/agents/autonomousRunner';
+import {
+  cancelRiskyCountdown,
+  getRiskyCountdown,
+  subscribeRiskyCountdown,
+  type RiskyCountdownState,
+} from '../lib/agent/stardiveControls';
 import { BlueprintHelmet } from './BlueprintHelmet';
 import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
@@ -115,6 +121,7 @@ export function PhoneHud(p: {
   const [agentEv, setAgentEv] = useState<PipelineEvent | null>(null);
   const [activeAgent, setActiveAgent] = useState<AgentDef>(() => getAgent(getActiveAgentId()));
   const [autoState, setAutoState] = useState<AutonomousState>(getAutonomousState);
+  const [riskyCd, setRiskyCd] = useState<RiskyCountdownState>(getRiskyCountdown);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 30000);
@@ -151,6 +158,7 @@ export function PhoneHud(p: {
 
   useEffect(() => subscribePipeline((ev) => setAgentEv(ev)), []);
   useEffect(() => subscribeAutonomous(setAutoState), []);
+  useEffect(() => subscribeRiskyCountdown(setRiskyCd), []);
 
   useEffect(() => {
     const sync = () => setActiveAgent(getAgent(getActiveAgentId()));
@@ -341,6 +349,21 @@ export function PhoneHud(p: {
           </div>
           <button type="button" className="ph-confirm-no" onClick={stopAutonomousGoal}>
             STOP
+          </button>
+        </div>
+      )}
+
+      {/* 3-Second Cancellable Risky Action Countdown */}
+      {riskyCd.active && (
+        <div className="ph-confirm" role="alertdialog" aria-label="Risky action countdown">
+          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
+            <b>{riskyCd.label}</b>
+            <small style={{ opacity: 0.9 }}>
+              Executing in {riskyCd.secondsLeft}s…
+            </small>
+          </div>
+          <button type="button" className="ph-confirm-no" onClick={() => cancelRiskyCountdown()}>
+            Cancel
           </button>
         </div>
       )}

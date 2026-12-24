@@ -11,12 +11,19 @@
  * does not stop a running listener.
  */
 import type { PluginListenerHandle } from '@capacitor/core';
-import { UltronAutomation } from '../../plugins/automation';
+import { UltronAutomation, type TargetApp } from '../../plugins/automation';
 import { runIntent, type PendingAction } from '../agent/executor';
+import { stopVisualAgent } from '../agent/visualAgent';
+import {
+  cancelRiskyCountdown,
+  matchEarlyStartSafeOpen,
+  matchInstantVoiceCommand,
+  runRiskyCountdown,
+} from '../agent/stardiveControls';
 import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { stripVendorSelfIntro } from '../identity';
-import { speakAsAgent } from '../elevenlabs';
+import { speakAsAgent, stopAgentSpeech } from '../elevenlabs';
 import { getActiveAgentId, getAgent, type AgentId } from '../agents/registry';
 import { parseCommand, yesNo } from './commands';
 
@@ -48,6 +55,8 @@ export class VoiceLoop {
   private running = false;
   private wake = true;
   private handle?: PluginListenerHandle;
+  private partialHandle?: PluginListenerHandle;
+  private lastEarlyOpen = { app: '', at: 0 };
   private pending?: PendingAction;
   private activeAgent: AgentId = getActiveAgentId();
   private listeners = new Set<(s: LoopState) => void>();
@@ -107,12 +116,22 @@ export class VoiceLoop {
     this.handle = await UltronAutomation.addListener('voiceCommand', (e) => {
       void this.handleUtterance(e.text);
     });
+    try {
+      this.partialHandle = await UltronAutomation.addListener('voicePartial', (e) => {
+        void this.handlePartialTranscript(e.text);
+      });
+    } catch {
+      this.partialHandle = undefined;
+    }
   }
 
   private async detach(): Promise<void> {
     const h = this.handle;
+    const ph = this.partialHandle;
     this.handle = undefined;
+    this.partialHandle = undefined;
     await h?.remove().catch(() => undefined);
+    await ph?.remove().catch(() => undefined);
   }
 
   private nativeOpts() {
@@ -198,6 +217,32 @@ export class VoiceLoop {
     await speakAsAgent(safe, speaker, prefs.ttsLang).catch(() => undefined);
   }
 
+  /**
+   * Early-start ONLY safe standalone app opens from a partial transcript
+   * (e.g. `open "Maps"`, `open "Instagram"`). Typing and risky intents wait
+   * until the final utterance completes.
+   */
+  async handlePartialTranscript(partial: string): Promise<boolean> {
+    if (!this.running) return false;
+    const hit = matchEarlyStartSafeOpen(partial);
+    if (!hit) return false;
+    const now = Date.now();
+    if (this.lastEarlyOpen.app === hit.app && now - this.lastEarlyOpen.at < 6000) return false;
+    this.lastEarlyOpen = { app: hit.app, at: now };
+    try {
+      if (hit.app === 'maps') {
+        await UltronAutomation.openUrl({ url: 'https://maps.google.com' });
+      } else {
+        await UltronAutomation.openApp({ app: hit.app as TargetApp });
+      }
+      this.turn('system', `Early-start: ${hit.app} khol raha hoon…`);
+      this.overlay(`Opening ${hit.app}…`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Voice or typed input while the loop is running (native event path). */
   async handleUtterance(raw: string): Promise<void> {
     if (!this.running) return;
@@ -222,6 +267,49 @@ export class VoiceLoop {
       await this.say(ack, active);
       return;
     }
+    // Instant zero-LLM voice commands & interrupts (`stop`, `home`, `back`, `scroll down/up`).
+    const instant = matchInstantVoiceCommand(text);
+    if (instant) {
+      this.turn('you', text);
+      if (instant === 'stop') {
+        cancelRiskyCountdown();
+        stopVisualAgent();
+        stopAgentSpeech();
+        if (this.pending === 'placeCall' || this.pending === 'sendSms') {
+          const { consumePendingComms } = await import('../comms/pendingComms');
+          consumePendingComms();
+        }
+        this.pending = undefined;
+        this.turn('system', 'Stopped.');
+        this.overlay('Stopped.');
+        this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: 'Stopped.', pending: undefined });
+        void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+        return;
+      }
+      try {
+        if (instant === 'home') await UltronAutomation.press({ action: 'home' });
+        else if (instant === 'back') await UltronAutomation.press({ action: 'back' });
+        else if (instant === 'scroll_down') await UltronAutomation.scrollDown();
+        else await UltronAutomation.scrollUp();
+        const label =
+          instant === 'scroll_down'
+            ? 'Scrolled down.'
+            : instant === 'scroll_up'
+              ? 'Scrolled up.'
+              : instant === 'home'
+                ? 'Home.'
+                : 'Back.';
+        this.turn('system', label);
+        this.overlay(label);
+        this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: label });
+      } catch (e) {
+        const m = errMsg(e);
+        this.turn('system', `Nahi ho paya: ${short(m, 180)}`);
+        this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: m });
+      }
+      void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+      return;
+    }
     this.turn('you', text);
     this.overlay(`You: ${text}`);
     this.set({ state: 'thinking', heard: text, reply: '' });
@@ -240,7 +328,24 @@ export class VoiceLoop {
         return;
       }
 
-      const reply = await runIntent(parseCommand(text, { assistantName: prefs.assistantName }), {
+      const parsed = parseCommand(text, { assistantName: prefs.assistantName });
+      if (this.lastEarlyOpen.app && Date.now() - this.lastEarlyOpen.at < 6000) {
+        const early = this.lastEarlyOpen.app;
+        const alreadyOpened =
+          (parsed.kind === 'openApp' && parsed.app === early) ||
+          (parsed.kind === 'openUnknown' && early === 'maps' && /map/i.test(parsed.heard));
+        if (alreadyOpened) {
+          this.lastEarlyOpen = { app: '', at: 0 };
+          const doneMsg = `${early} khol diya.`;
+          this.turn('jarvis', doneMsg);
+          this.overlay(doneMsg);
+          this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: doneMsg });
+          void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+          return;
+        }
+      }
+
+      const reply = await runIntent(parsed, {
         onStatus: (s) => this.set({ state: 'thinking', heard: text, reply: s }),
         onCameraAsk: (ask) => {
           if (typeof window !== 'undefined') {
@@ -299,6 +404,39 @@ export class VoiceLoop {
       this.set({ state: doneState, pending: undefined, reply: msg });
       return;
     }
+    // 3-second cancellable safety countdown on top of Sentinel confirmation for risky actions.
+    const actionLabel =
+      action === 'sendWhatsApp'
+        ? 'WhatsApp send'
+        : action === 'sendInstagram'
+          ? 'Instagram DM'
+          : action === 'publishReel'
+            ? 'Publish Reel'
+            : action === 'postInstagram'
+              ? 'Instagram post'
+              : action === 'placeCall'
+                ? 'Place call'
+                : action === 'sendSms'
+                  ? 'Send SMS'
+                  : 'Send instruction';
+    const proceed = await runRiskyCountdown(actionLabel, {
+      onOverlay: (active, label) => {
+        void UltronAutomation.setVisualLoopActive?.({ active, label })?.catch(() => undefined);
+      },
+    });
+    if (!proceed) {
+      if (action === 'placeCall' || action === 'sendSms') {
+        const { consumePendingComms } = await import('../comms/pendingComms');
+        consumePendingComms();
+      }
+      const msg = 'Action cancelled during 3s countdown.';
+      this.turn('system', msg);
+      this.overlay(msg);
+      await this.say('Cancel kar diya.', getActiveAgentId());
+      this.set({ state: doneState, pending: undefined, reply: msg });
+      return;
+    }
+
     try {
       let msg = 'Bhej diya.';
       if (action === 'sendWhatsApp') {

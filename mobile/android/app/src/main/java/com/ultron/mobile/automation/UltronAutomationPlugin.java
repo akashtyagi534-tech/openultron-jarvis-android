@@ -81,6 +81,11 @@ public class UltronAutomationPlugin extends Plugin {
             o.put("text", text);
             notifyListeners("voiceCommand", o);
         });
+        JarvisVoiceService.setPartialHook(text -> {
+            JSObject o = new JSObject();
+            o.put("text", text);
+            notifyListeners("voicePartial", o);
+        });
         FloatingOrbService.setStopLoopListener(() -> notifyListeners("visualAgentStop", new JSObject()));
     }
 
@@ -88,6 +93,7 @@ public class UltronAutomationPlugin extends Plugin {
     protected void handleOnDestroy() {
         UltronNotificationListener.setHook(null);
         JarvisVoiceService.setHook(null);
+        JarvisVoiceService.setPartialHook(null);
         FloatingOrbService.setStopLoopListener(null);
         worker.shutdownNow();
     }

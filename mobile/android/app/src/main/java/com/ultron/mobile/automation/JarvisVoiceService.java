@@ -96,9 +96,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     };
 
     private static volatile Consumer hook;
+    private static volatile Consumer partialHook;
     private static volatile boolean running;
     private static volatile boolean wakeWord = true;
     private static volatile String lastHeard = "";
+    private static volatile String lastPartialSent = "";
     private static volatile String assistantName = "Jarvis";
     private static volatile String listenMode = MODE_ON;
     private static volatile boolean shakeEnabled = false;
@@ -110,6 +112,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     public static void setHook(Consumer c) {
         hook = c;
+    }
+
+    public static void setPartialHook(Consumer c) {
+        partialHook = c;
     }
 
     public static boolean isRunning() {
@@ -1031,12 +1037,28 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     @Override
     public void onPartialResults(Bundle partialResults) {
         ArrayList<String> got = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        if (got != null && !got.isEmpty()) lastHeard = got.get(0);
+        if (got == null || got.isEmpty() || got.get(0) == null) return;
+        String partial = got.get(0).trim();
+        lastHeard = partial;
+        if (partial.isEmpty() || speaking) return;
+        // Skip early-start partials while Boss Voiceprint Lock requires full verification.
+        if (SpeakerVerifier.isEnabled(this) && !SpeakerVerifier.isBypassActive() && SpeakerVerifier.isEnrolled(this)) {
+            return;
+        }
+        boolean inActiveWindow = System.currentTimeMillis() <= followUpUntil;
+        int wakeEnd = wakeEndIndex(partial, assistantName);
+        if (wakeWord && !inActiveWindow && wakeEnd < 0) return;
+        String stripped = wakeEnd >= 0 ? stripLeadingPunctuation(partial.substring(wakeEnd)) : partial;
+        if (stripped.isEmpty() || stripped.equals(lastPartialSent)) return;
+        lastPartialSent = stripped;
+        Consumer pc = partialHook;
+        if (pc != null) pc.onCommand(stripped);
     }
 
     @Override
     public void onResults(Bundle results) {
         recognizing = false;
+        lastPartialSent = "";
         restoreBeepStreams();
         if (speaking) return;
         restartAttempts = 0;

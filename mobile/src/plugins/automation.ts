@@ -154,6 +154,7 @@ export interface UltronAutomationPlugin {
 
   addListener(event: 'notification', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'voicePartial', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'visualAgentStop', cb: () => void): Promise<PluginListenerHandle>;
 }
 
