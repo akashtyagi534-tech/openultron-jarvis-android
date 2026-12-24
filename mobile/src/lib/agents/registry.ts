@@ -294,7 +294,7 @@ export function loadAgents(): AgentDef[] {
     const o = over[a.id];
     const healedName =
       typeof o?.name === 'string' && o.name.trim()
-        ? o.name.trim().replace(/\bdilruba\s*l\s*n\b/gi, 'Dilruba').slice(0, 24)
+        ? o.name.trim().replace(/\bdilruba[\s._-]*[il1|]n\b/gi, 'Dilruba').slice(0, 24)
         : a.name;
     return {
       ...a,
@@ -319,6 +319,9 @@ export function saveAgentOverride(id: AgentId | ThemeId, patch: AgentOverride): 
   over[norm] = {
     ...over[norm],
     ...patch,
+    ...(typeof patch.name === 'string'
+      ? { name: patch.name.trim().replace(/\bdilruba[\s._-]*[il1|]n\b/gi, 'Dilruba').slice(0, 24) }
+      : {}),
     ...(base?.locked ? { enabled: true } : {}),
   };
   try {

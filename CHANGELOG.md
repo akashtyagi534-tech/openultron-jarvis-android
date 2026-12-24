@@ -1,5 +1,13 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Live Phone Bug Fixes — System Settings, Fuzzy Contacts, Grounded Context & Dilruba Typo (`v1.2.44`)
+- **Backup Baseline:** Git tag `backup/pre-live-bugfixes-v1244` (commit `afc4758`).
+- **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched).
+- **Open System Settings (`UltronAutomationPlugin.java`, `device-control.ts`, `commands.ts`, `executor.ts`, `UltronPage.tsx`):** Mapped `settings`, `setting`, `phone settings`, `android settings`, `wifi settings`, `bluetooth settings`, `accessibility settings`, and `app settings` directly to native `Settings.ACTION_*` intents across parser, executor, structured AI tool handler, `openApp()`, and `openAppByName()` — eliminating `Unknown app: settings`.
+- **Contact Fuzzy Search & Provenance (`CallsSmsPlugin.java`, `contactMatch.ts`, `calls-sms.ts`, `executor.ts`):** Added multi-token + Levenshtein fuzzy matching (e.g., `"call lagao Amit basket"` finds `"Amit Big Basket"` / `"Amit BigBasket"` and suggests closest alternatives instead of immediately failing), and persisted contact provenance (`phone Contacts`, name, number) in short-term context so `"yeh number kaise mila"` / `"kahan se mila"` replies factually instead of hallucinating wrong names.
+- **Grounded Follow-Up Replies (`contextBuffer.ts`, `executor.ts`, `UltronPage.tsx`):** Every non-chat tool outcome updates a dedicated `[LATEST TOOL RESULT]` anchor in `contextBuffer.ts`, and follow-ups like `"tumne search nahi kiya"` or `"yeh number kaise mila"` answer deterministically from the latest action instead of drifting back to older errors (`settings`).
+- **Dilruba Typo Hardening (`fuzzy.ts`, `registry.ts`, `PhoneHud.tsx`):** Widened typo healing regex to `/\bdilruba[\s._-]*[il1|]n\b/gi` (catches both `Dilrubaln` and capital-I `DilrubaIn` / `Dilruba1n`) across settings, overrides, status bar (`9 Agents · Dilruba active`), and chat placeholder (`Ask Dilruba…`).
+
 ## StarDive-Inspired Android UX, Speed & Tap Safety (`v1.2.43`)
 - **Backup Baseline:** Git tag `backup/pre-stardive-ux` (commit `5e8b0da`).
 - **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched). Zero iOS/Swift/`iCTRL`/Dynamic Island code copied. Preserves keyless Microsoft Edge Neural TTS (`hi-IN-SwaraNeural`, rate `1.04`, pitch `+3%`), all Phase 1–7 features, Instagram skills, and all 9 unrestricted core agents.

@@ -25,7 +25,11 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -107,46 +111,166 @@ public class CallsSmsPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private static final Set<String> CONTACT_FILLERS = new HashSet<>(Arrays.asList(
+            "ko", "ka", "ke", "ki", "ji", "bhai", "sir", "madam", "number", "num", "no",
+            "phone", "mobile", "call", "dial", "lagao", "laga", "do", "karo", "milao",
+            "please", "or", "aur", "and"
+    ));
+
+    private static String normalizeName(String raw) {
+        if (raw == null) return "";
+        return raw.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}\\s]", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static List<String> contactTokens(String raw) {
+        String norm = normalizeName(raw);
+        if (norm.isEmpty()) return Collections.emptyList();
+        List<String> all = new ArrayList<>();
+        List<String> meaningful = new ArrayList<>();
+        for (String w : norm.split(" ")) {
+            if (w.length() < 2) continue;
+            all.add(w);
+            if (!CONTACT_FILLERS.contains(w)) meaningful.add(w);
+        }
+        return meaningful.isEmpty() ? all : meaningful;
+    }
+
+    private static int levenshtein(String a, String b) {
+        int m = a.length(), n = b.length();
+        int[] prev = new int[n + 1];
+        int[] cur = new int[n + 1];
+        for (int j = 0; j <= n; j++) prev[j] = j;
+        for (int i = 1; i <= m; i++) {
+            cur[0] = i;
+            for (int j = 1; j <= n; j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+            }
+            int[] tmp = prev; prev = cur; cur = tmp;
+        }
+        return prev[n];
+    }
+
+    private static final class ScoredRow {
+        final String name;
+        final String number;
+        final String type;
+        final int score;
+        final String matchedBy;
+
+        ScoredRow(String name, String number, String type, int score, String matchedBy) {
+            this.name = name;
+            this.number = number;
+            this.type = type;
+            this.score = score;
+            this.matchedBy = matchedBy;
+        }
+    }
+
+    private static ScoredRow scoreRow(String rawQuery, String qNorm, String qDigits, List<String> qTokens, String name, String number, int type) {
+        String nNorm = normalizeName(name);
+        String nCompact = nNorm.replace(" ", "");
+        String nDigits = number.replaceAll("[^0-9]", "");
+        String label = phoneTypeLabel(type);
+        if (rawQuery.isEmpty()) return new ScoredRow(name.isEmpty() ? number : name, number, label, 50, "exact");
+        if (!qNorm.isEmpty() && nNorm.equals(qNorm)) return new ScoredRow(name, number, label, 100, "exact");
+        if (qDigits.length() >= 4 && nDigits.contains(qDigits)) return new ScoredRow(name, number, label, 92, "exact");
+        if (!qNorm.isEmpty() && qNorm.length() >= 3 && nNorm.startsWith(qNorm)) return new ScoredRow(name, number, label, 88, "exact");
+        if (!qNorm.isEmpty() && qNorm.length() >= 3 && nNorm.contains(qNorm)) return new ScoredRow(name, number, label, 82, "exact");
+        if (qTokens.isEmpty()) return null;
+
+        String[] nTokens = nNorm.isEmpty() ? new String[0] : nNorm.split(" ");
+        int exactHits = 0, subHits = 0, fuzzyHits = 0, score = 0;
+        for (String qt : qTokens) {
+            boolean matched = false;
+            for (String nt : nTokens) {
+                if (nt.equals(qt)) { exactHits++; score += 28; matched = true; break; }
+            }
+            if (matched) continue;
+            for (String nt : nTokens) {
+                if (nt.startsWith(qt) || (qt.length() >= 3 && nt.contains(qt))) {
+                    subHits++; score += 20; matched = true; break;
+                }
+            }
+            if (!matched && qt.length() >= 3 && nCompact.contains(qt)) {
+                subHits++; score += 20; matched = true;
+            }
+            if (matched) continue;
+            int maxDist = qt.length() >= 6 ? 2 : qt.length() >= 4 ? 1 : 0;
+            if (maxDist > 0) {
+                for (String nt : nTokens) {
+                    if (nt.length() >= 3 && levenshtein(qt, nt) <= maxDist) {
+                        fuzzyHits++; score += 14; break;
+                    }
+                }
+            }
+        }
+        int totalHits = exactHits + subHits + fuzzyHits;
+        if (totalHits == 0) return null;
+        if (exactHits + subHits == qTokens.size()) {
+            return new ScoredRow(name, number, label, Math.max(72, score + 16), "tokens");
+        }
+        if (totalHits == qTokens.size()) {
+            return new ScoredRow(name, number, label, Math.max(52, score + 10), "fuzzy");
+        }
+        return new ScoredRow(name, number, label, score, "fuzzy");
+    }
+
     @PluginMethod
     public void searchContacts(PluginCall call) {
         if (!has(Manifest.permission.READ_CONTACTS)) {
             call.reject("Contacts permission off hai. Pehle Contacts allow karo.");
             return;
         }
-        final String query = call.getString("query", "").trim().toLowerCase();
+        final String query = call.getString("query", "").trim().toLowerCase(Locale.ROOT);
+        final String qNorm = normalizeName(query);
+        final String qDigits = query.replaceAll("[^0-9]", "");
+        final List<String> qTokens = contactTokens(query);
         final int limit = Math.max(1, Math.min(50, call.getInt("limit", 15)));
         call.setKeepAlive(true);
         worker.execute(() -> {
-            JSArray out = new JSArray();
+            List<ScoredRow> scored = new ArrayList<>();
             Set<String> seen = new HashSet<>();
             String[] proj = new String[]{
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER,
                     ContactsContract.CommonDataKinds.Phone.TYPE
             };
-            String sel = query.isEmpty()
-                    ? null
-                    : "LOWER(" + ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + ") LIKE ? OR "
-                    + ContactsContract.CommonDataKinds.Phone.NUMBER + " LIKE ?";
-            String[] args = query.isEmpty() ? null : new String[]{"%" + query + "%", "%" + query + "%"};
+            // Always scan cleanly when searching by name so multi-token queries
+            // like "Amit basket" still find "Amit Big Basket" or minor STT typos.
             try (Cursor c = getContext().getContentResolver().query(
                     ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                    proj, sel, args,
+                    proj, null, null,
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC")) {
                 if (c != null) {
-                    while (c.moveToNext() && out.length() < limit) {
+                    while (c.moveToNext()) {
                         String name = safeStr(c.getString(0));
                         String number = safeStr(c.getString(1));
                         int type = c.getInt(2);
-                        String norm = name.toLowerCase() + "|" + number.replaceAll("[^0-9+]", "");
-                        if (seen.contains(norm)) continue;
-                        seen.add(norm);
-                        JSObject row = new JSObject();
-                        row.put("name", name.isEmpty() ? number : name);
-                        row.put("number", number);
-                        row.put("type", phoneTypeLabel(type));
-                        out.put(row);
+                        String normKey = name.toLowerCase(Locale.ROOT) + "|" + number.replaceAll("[^0-9+]", "");
+                        if (seen.contains(normKey)) continue;
+                        ScoredRow row = scoreRow(query, qNorm, qDigits, qTokens, name, number, type);
+                        if (row == null) continue;
+                        seen.add(normKey);
+                        scored.add(row);
+                        if (query.isEmpty() && scored.size() >= limit) break;
                     }
+                }
+                Collections.sort(scored, (a, b) -> {
+                    int cmp = Integer.compare(b.score, a.score);
+                    return cmp != 0 ? cmp : a.name.compareToIgnoreCase(b.name);
+                });
+                JSArray out = new JSArray();
+                int take = Math.min(limit, scored.size());
+                for (int i = 0; i < take; i++) {
+                    ScoredRow r = scored.get(i);
+                    JSObject row = new JSObject();
+                    row.put("name", r.name.isEmpty() ? r.number : r.name);
+                    row.put("number", r.number);
+                    row.put("type", r.type);
+                    row.put("score", r.score);
+                    row.put("matchedBy", r.matchedBy);
+                    out.put(row);
                 }
                 JSObject ret = new JSObject();
                 ret.put("contacts", out);

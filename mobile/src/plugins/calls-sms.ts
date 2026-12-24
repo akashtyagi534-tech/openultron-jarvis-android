@@ -12,6 +12,8 @@ export type ContactRow = {
   name: string;
   number: string;
   type: 'mobile' | 'home' | 'work' | 'other';
+  score?: number;
+  matchedBy?: 'exact' | 'tokens' | 'fuzzy';
 };
 
 export type CallLogRow = {

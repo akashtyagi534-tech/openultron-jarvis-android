@@ -27,7 +27,8 @@ import { JarvisRoutines } from '../plugins/routines';
 import { voiceLoop } from '../lib/voice/loop';
 import { parseCommand, yesNo } from '../lib/voice/commands';
 import { splitWake } from '../lib/voice/fuzzy';
-import { runIntent, type PendingAction } from '../lib/agent/executor';
+import { answerGroundedToolFollowUp, resolveSettingsAlias, runIntent, type PendingAction } from '../lib/agent/executor';
+import type { SystemSettingsTarget } from '../plugins/device-control';
 import { stopVisualAgent } from '../lib/agent/visualAgent';
 import { cancelRiskyCountdown } from '../lib/agent/stardiveControls';
 import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
@@ -1057,6 +1058,13 @@ export function UltronPage() {
         return;
       }
 
+      // Ground follow-ups about the latest contact/tool action locally so LLM never hallucinates.
+      const groundedFollowUp = answerGroundedToolFollowUp(text);
+      if (groundedFollowUp) {
+        await localReply(groundedFollowUp, null, getActiveAgentId());
+        return;
+      }
+
       // The last reply was cut off by this question: keep what it said, so the model
       // knows that turn happened (otherwise it redoes old requests).
       const h = historyRef.current;
@@ -1306,7 +1314,10 @@ export function UltronPage() {
       if (toolAction && runId === runIdRef.current) {
         try {
           if (toolAction.action === 'open_app') {
-            const r = await runIntent({ kind: 'openApp', app: toolAction.app as TargetApp });
+            const sysTarget = resolveSettingsAlias(toolAction.app);
+            const r = sysTarget
+              ? await runIntent({ kind: 'openSystemSettings', what: sysTarget as Exclude<SystemSettingsTarget, 'appInfo'> })
+              : await runIntent({ kind: 'openApp', app: toolAction.app as TargetApp });
             actionReplyText = r.text;
           } else if (toolAction.action === 'message') {
             const r = await runIntent({ kind: toolAction.app, to: toolAction.to, message: toolAction.message, send: true });

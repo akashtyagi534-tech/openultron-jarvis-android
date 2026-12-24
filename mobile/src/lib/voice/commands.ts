@@ -103,7 +103,23 @@ export type Intent =
   | { kind: 'dnd'; on: boolean }
   | { kind: 'timer'; seconds: number; label?: string }
   | { kind: 'powerDialog' }
-  | { kind: 'openSystemSettings'; what: 'hotspot' | 'dnd' | 'storage' | 'battery' | 'apps' | 'accessibility' | 'location' | 'developer' }
+  | {
+      kind: 'openSystemSettings';
+      what:
+        | 'settings'
+        | 'wifi'
+        | 'bluetooth'
+        | 'display'
+        | 'sound'
+        | 'hotspot'
+        | 'dnd'
+        | 'storage'
+        | 'battery'
+        | 'apps'
+        | 'accessibility'
+        | 'location'
+        | 'developer';
+    }
   | { kind: 'igSkill'; skill: IgSkillId; input: string }
   | { kind: 'file'; action: 'list' | 'open' | 'details' | 'compress' | 'delete' | 'undo'; name?: string }
   | { kind: 'chat'; text: string };
@@ -462,14 +478,33 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       return { kind: 'timer', seconds: Math.min(86400, n * mult), label: `${n} ${unit} timer` };
     }
   }
-  const sysMap: Array<[RegExp, 'hotspot' | 'dnd' | 'storage' | 'battery' | 'apps' | 'accessibility' | 'location' | 'developer']> = [
+  const sysMap: Array<
+    [
+      RegExp,
+      | 'settings'
+      | 'wifi'
+      | 'bluetooth'
+      | 'display'
+      | 'sound'
+      | 'hotspot'
+      | 'dnd'
+      | 'storage'
+      | 'battery'
+      | 'apps'
+      | 'accessibility'
+      | 'location'
+      | 'developer',
+    ]
+  > = [
     [/\bhotspot\b/i, 'hotspot'],
     [/\bstorage\s+(?:settings?|kholo|open|dikhao)\b/i, 'storage'],
     [/\bbattery\s+(?:usage|settings?|stats)\b/i, 'battery'],
-    [/\bdeveloper\s+options?\b/i, 'developer'],
+    [/\bdeveloper\s+(?:options?|settings?)\b/i, 'developer'],
     [/\blocation\s+settings?\b/i, 'location'],
     [/\baccessibility\s+settings?\b/i, 'accessibility'],
-    [/\bapp\s+settings?\b/i, 'apps'],
+    [/\bapps?\s+settings?\b|\bapplication\s+settings?\b/i, 'apps'],
+    [/^(?:(?:open|launch|show|kholo|khol\s*do|dikhao)\s+)?(?:phone\s+|android\s+|mobile\s+|system\s+)?settings?$/i, 'settings'],
+    [/^(?:phone\s+|android\s+|mobile\s+|system\s+)?settings?\s+(?:open(?:\s+karo|\s+kar\s*do)?|kholo|khol\s*do|launch(?:\s+karo)?|dikhao)$/i, 'settings'],
   ];
   for (const [re, what] of sysMap) {
     if (re.test(low)) return { kind: 'openSystemSettings', what };
@@ -491,10 +526,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     }
   }
   if (/\b(call|phone\s+lagao)\b/i.test(low) && !/\b(call\s+yourself|recall|missed|log|history|whatsapp\s+call|video\s+call)\b/i.test(low)) {
-    const c1 = clean.match(/^(.+?)\s+(?:ko|pe|par)\s+(?:call|phone)\s*(?:karo|kar\s*do|lagao|laga\s*do|milao)?\s*$/i);
-    const c2 = clean.match(/^(?:please\s+)?(?:call|dial)\s+(.+)$/i);
+    const c1 = clean.match(/^(.+?)\s+(?:ko|pe|par)\s+(?:call|phone)\s*(?:karo|kar\s*do|lagao|laga\s*do|milao|mila\s*do)?\s*$/i);
+    const c2 = clean.match(/^(?:please\s+)?(?:call|dial)(?:\s+(?:lagao|laga\s*do|karo|kar\s*do|milao|mila\s*do))?\s+(.+)$/i);
     const hit = c1 ?? c2;
-    const target = hit?.[1] ? cleanText(hit[1].replace(/^(?:or|aur|and|fir|phir)\s+/gi, '').replace(/\b(karo|kar\s*do|lagao|number|please)\b/gi, ' ')) : '';
+    const target = hit?.[1]
+      ? cleanText(hit[1].replace(/^(?:or|aur|and|fir|phir)\s+/gi, '').replace(/\b(ko|karo|kar\s*do|lagao|laga\s*do|milao|mila\s*do|number|please)\b/gi, ' '))
+      : '';
     if (target && target.length >= 2 && target.length <= 40) return { kind: 'call', target };
   }
 

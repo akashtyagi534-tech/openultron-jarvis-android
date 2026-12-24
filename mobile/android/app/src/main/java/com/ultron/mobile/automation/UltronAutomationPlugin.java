@@ -526,9 +526,103 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     // ------------------------------------------------------- app bridge
+    /**
+     * Maps Android system settings phrases directly to native Settings intents so
+     * "open settings" / "wifi settings" / "accessibility settings" never reject
+     * with "Unknown app: settings". Needs zero extra permissions.
+     */
+    private Intent resolveSystemSettingsIntent(String raw) {
+        if (raw == null) return null;
+        String key = raw.trim().toLowerCase().replaceAll("[_\\-]+", " ").replaceAll("\\s+", " ");
+        if (key.isEmpty()) return null;
+        String action = null;
+        switch (key) {
+            case "settings":
+            case "setting":
+            case "phone settings":
+            case "phone setting":
+            case "android settings":
+            case "android setting":
+            case "system settings":
+            case "mobile settings":
+            case "device settings":
+                action = Settings.ACTION_SETTINGS;
+                break;
+            case "wifi":
+            case "wi fi":
+            case "wifi settings":
+            case "wi fi settings":
+                action = Settings.ACTION_WIFI_SETTINGS;
+                break;
+            case "bluetooth":
+            case "bluetooth settings":
+                action = Settings.ACTION_BLUETOOTH_SETTINGS;
+                break;
+            case "accessibility":
+            case "accessibility settings":
+                action = Settings.ACTION_ACCESSIBILITY_SETTINGS;
+                break;
+            case "app settings":
+            case "apps settings":
+            case "application settings":
+            case "applications settings":
+                action = Settings.ACTION_APPLICATION_SETTINGS;
+                break;
+            case "display settings":
+                action = Settings.ACTION_DISPLAY_SETTINGS;
+                break;
+            case "sound settings":
+                action = Settings.ACTION_SOUND_SETTINGS;
+                break;
+            case "location settings":
+                action = Settings.ACTION_LOCATION_SOURCE_SETTINGS;
+                break;
+            case "storage settings":
+                action = Settings.ACTION_INTERNAL_STORAGE_SETTINGS;
+                break;
+            case "battery settings":
+                action = Intent.ACTION_POWER_USAGE_SUMMARY;
+                break;
+            case "developer settings":
+            case "developer options":
+                action = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS;
+                break;
+            case "notification settings":
+            case "notifications settings":
+                action = "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS";
+                break;
+            default:
+                return null;
+        }
+        return new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    private boolean launchSettingsIntent(Intent i) {
+        try {
+            getContext().startActivity(i);
+            return true;
+        } catch (Exception first) {
+            try {
+                getContext().startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            } catch (Exception second) {
+                return false;
+            }
+        }
+    }
+
     @PluginMethod
     public void openApp(PluginCall call) {
         String app = call.getString("app", "");
+        Intent settingsIntent = resolveSystemSettingsIntent(app);
+        if (settingsIntent != null) {
+            if (launchSettingsIntent(settingsIntent)) {
+                call.resolve();
+            } else {
+                call.reject("Settings open nahi ho paya.");
+            }
+            return;
+        }
         String pkg = PACKAGES.get(app);
         if (pkg == null) {
             call.reject("Unknown app: " + app);
@@ -1196,6 +1290,18 @@ public class UltronAutomationPlugin extends Plugin {
         String wanted = call.getString("name", "").trim().toLowerCase();
         if (wanted.isEmpty()) {
             call.reject("App ka naam batao.");
+            return;
+        }
+        Intent settingsIntent = resolveSystemSettingsIntent(wanted);
+        if (settingsIntent != null) {
+            if (launchSettingsIntent(settingsIntent)) {
+                JSObject ret = new JSObject();
+                ret.put("app", "Settings");
+                ret.put("pkg", "com.android.settings");
+                call.resolve(ret);
+            } else {
+                call.reject("Settings open nahi ho paya.");
+            }
             return;
         }
         PackageManager pm = getContext().getPackageManager();

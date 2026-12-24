@@ -9,9 +9,11 @@
  * resolved. Failures say what failed instead of pretending an app opened.
  */
 import { UltronAutomation, type NotificationRow, type TargetApp } from '../../plugins/automation';
-import { DeviceControl } from '../../plugins/device-control';
+import { DeviceControl, type SystemSettingsTarget } from '../../plugins/device-control';
 import { CallsSms } from '../../plugins/calls-sms';
+import { lookupContactsFuzzy } from '../comms/contactMatch';
 import { setPendingComms } from '../comms/pendingComms';
+import { getLastToolEvent, pushContextTurn, recordLastToolEvent } from '../agents/contextBuffer';
 import { summarizeMissedCalls, summarizeSmsInbox } from '../comms/spamCheck';
 import { askAboutImage, askWithMemory, askWithMemoryWithAction, captureScreen, readScreen } from '../orchestrator';
 import { learnRule, recall, remember } from '../memory/brain';
@@ -144,7 +146,132 @@ async function readAlerts(app?: TargetApp): Promise<AgentReply> {
   return { text: `${head}\n${lines.join('\n')}` };
 }
 
+const SETTINGS_LABELS: Record<SystemSettingsTarget, string> = {
+  settings: 'Phone Settings',
+  wifi: 'Wi-Fi Settings',
+  bluetooth: 'Bluetooth Settings',
+  display: 'Display Settings',
+  sound: 'Sound Settings',
+  hotspot: 'Hotspot Settings',
+  dnd: 'Do Not Disturb Settings',
+  storage: 'Storage Settings',
+  battery: 'Battery Settings',
+  apps: 'App Settings',
+  accessibility: 'Accessibility Settings',
+  location: 'Location Settings',
+  developer: 'Developer Options',
+  appInfo: 'App Info Settings',
+};
+
+/**
+ * Maps Android system settings phrases directly to `DeviceControl.openSystemSettings`
+ * targets so phrases like "settings" / "wifi settings" never reject as "Unknown app".
+ */
+export function resolveSettingsAlias(raw: string): SystemSettingsTarget | null {
+  const key = raw.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  switch (key) {
+    case 'settings':
+    case 'setting':
+    case 'phone settings':
+    case 'phone setting':
+    case 'android settings':
+    case 'android setting':
+    case 'system settings':
+    case 'mobile settings':
+    case 'device settings':
+      return 'settings';
+    case 'wifi':
+    case 'wi fi':
+    case 'wifi settings':
+    case 'wi fi settings':
+      return 'wifi';
+    case 'bluetooth':
+    case 'bluetooth settings':
+      return 'bluetooth';
+    case 'accessibility':
+    case 'accessibility settings':
+      return 'accessibility';
+    case 'app settings':
+    case 'apps settings':
+    case 'application settings':
+    case 'applications settings':
+      return 'apps';
+    case 'display settings':
+      return 'display';
+    case 'sound settings':
+      return 'sound';
+    case 'location settings':
+      return 'location';
+    case 'storage settings':
+      return 'storage';
+    case 'battery settings':
+      return 'battery';
+    case 'hotspot':
+    case 'hotspot settings':
+      return 'hotspot';
+    case 'developer options':
+    case 'developer settings':
+      return 'developer';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Deterministic grounded answers for follow-ups about the latest real tool
+ * action (especially phone Contacts lookup provenance and "search nahi kiya").
+ * Prevents LLMs from inventing names like "Javed" or drifting back to older errors.
+ */
+export function answerGroundedToolFollowUp(text: string): string | null {
+  const lastEv = getLastToolEvent();
+  if (!lastEv) return null;
+  const asksNumberSource =
+    /\b(?:ye|yeh|wo|woh|is)\s+number\s+(?:kaise|kahan\s*se|kaha\s*se|kidhar\s*se|kis\s*se)\s*(?:mila|aaya|nikala|liya)/i.test(text) ||
+    /\bnumber\s+(?:kaise|kahan\s*se|kaha\s*se)\s*(?:mila|aaya)/i.test(text) ||
+    /\bwhere\s+did\s+(?:you|u)\s+get\s+(?:that|this)\s+number\b/i.test(text);
+  if (asksNumberSource && lastEv.action === 'contact_lookup') {
+    if (lastEv.ok && lastEv.contactName && lastEv.contactNumber) {
+      return lastEv.source === 'direct phone number'
+        ? `Ye number aapne seedha command me diya tha: ${lastEv.contactNumber}.`
+        : `Ye number aapke phone Contacts se mila hai: ${lastEv.contactName} (${lastEv.contactNumber}).`;
+    }
+    return `Phone Contacts me "${lastEv.query ?? 'contact'}" search kiya tha, par koi matching number nahi mila.`;
+  }
+  const saysDidntSearch =
+    /\b(?:tumne|aapne|tune)\s+(?:contact\s+)?search\s+nahi\s+kiya\b/i.test(text) ||
+    /\bsearch\s+nahi\s+kiya\b/i.test(text) ||
+    /\bdid(?:n't| not)\s+search\b/i.test(text);
+  if (saysDidntSearch && lastEv.action === 'contact_lookup') {
+    if (lastEv.ok && lastEv.contactName) {
+      return `Maine phone Contacts me "${lastEv.query}" search kiya tha — match mila: ${lastEv.contactName} (${lastEv.contactNumber}).`;
+    }
+    return `Maine phone Contacts me "${lastEv.query}" search kiya tha, lekin matching contact nahi mila. Exact naam ya phone number bolo to dobara search karoon.`;
+  }
+  return null;
+}
+
 export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<AgentReply> {
+  const beforeToolAt = getLastToolEvent(0)?.at ?? 0;
+  const reply = await runIntentInner(intent, deps);
+  // Record grounded tool outcome for every non-chat command so follow-ups stay
+  // anchored to the latest real action instead of older errors (like "settings").
+  if (intent.kind !== 'chat') {
+    const afterTool = getLastToolEvent(0);
+    const handlerAlreadyRecorded = !!afterTool && afterTool.at > beforeToolAt;
+    if (!handlerAlreadyRecorded) {
+      const ok = !/(fail|nahi hua|nahi mila|nahi khul|nahi khula|nahi khuli|nahi paya|error|unknown app)/i.test(reply.text);
+      recordLastToolEvent({
+        action: intent.kind,
+        ok,
+        summary: reply.text,
+      });
+    }
+    pushContextTurn('assistant', reply.text, reply.agent ?? getActiveAgentId());
+  }
+  return reply;
+}
+
+async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<AgentReply> {
   const activeAgent = getActiveAgentId();
   switch (intent.kind) {
     case 'switchAgent': {
@@ -653,6 +780,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       }
     }
     case 'openApp': {
+      const sysTarget = resolveSettingsAlias(String(intent.app));
+      if (sysTarget) {
+        return runIntentInner({ kind: 'openSystemSettings', what: sysTarget as Exclude<SystemSettingsTarget, 'appInfo'> }, deps);
+      }
       const label = APP_LABELS[intent.app] ?? intent.app;
       deps.onStatus?.(`${label} khol raha hoon…`);
       try {
@@ -720,6 +851,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       return { text: out.text, pending: out.pending, agent: activeAgent };
     }
     case 'openUnknown': {
+      const sysTarget = resolveSettingsAlias(intent.heard);
+      if (sysTarget) {
+        return runIntentInner({ kind: 'openSystemSettings', what: sysTarget as Exclude<SystemSettingsTarget, 'appInfo'> }, deps);
+      }
       if (isSkillEnabled('open_app')) {
         try {
           const opened = await UltronAutomation.openAppByName({ name: intent.heard });
@@ -822,11 +957,22 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       }
     }
     case 'openSystemSettings': {
+      const label = SETTINGS_LABELS[intent.what] ?? `${intent.what} settings`;
       try {
         await DeviceControl.openSystemSettings({ what: intent.what });
-        return { text: `${intent.what} settings khol diya Boss.` };
+        recordLastToolEvent({ action: 'openSystemSettings', ok: true, summary: `${label} khol diya.`, source: 'Android Settings' });
+        return { text: `${label} khol diya.`, agent: activeAgent };
       } catch (e) {
-        return { text: `Settings nahi khuli: ${short(errMsg(e), 140)}` };
+        // Fallback to native UltronAutomation Settings intent map when DeviceControl bridge isn't available.
+        try {
+          await UltronAutomation.openApp({ app: intent.what as TargetApp });
+          recordLastToolEvent({ action: 'openSystemSettings', ok: true, summary: `${label} khol diya.`, source: 'Android Settings' });
+          return { text: `${label} khol diya.`, agent: activeAgent };
+        } catch {
+          const msg = `Settings nahi khuli: ${short(errMsg(e), 140)}`;
+          recordLastToolEvent({ action: 'openSystemSettings', ok: false, summary: msg, source: 'Android Settings' });
+          return { text: msg, agent: activeAgent };
+        }
       }
     }
     case 'igSkill': {
@@ -876,25 +1022,56 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       const digitsOnly = target.replace(/[^0-9+*#]/g, '');
       let name = target;
       let number = digitsOnly.replace(/[^0-9]/g, '').length >= 5 ? digitsOnly : '';
+      let matchedBy: 'exact' | 'tokens' | 'fuzzy' = 'exact';
+      let alts: string[] = [];
+      let source = 'direct phone number';
       if (!number) {
+        source = 'phone Contacts';
         try {
           const perms = await CallsSms.permissionStatus();
           if (!perms.contacts) {
-            return { text: `${target} ko call karne ke liye Contacts permission allow karo (Device → Calls & SMS), ya seedha number bolo.` };
+            const msg = `${target} ko call karne ke liye Contacts permission allow karo (Device → Calls & SMS), ya seedha number bolo.`;
+            recordLastToolEvent({ action: 'contact_lookup', ok: false, query: target, source, summary: msg });
+            return { text: msg };
           }
-          const res = await CallsSms.searchContacts({ query: target, limit: 3 });
-          if (!res.contacts.length) {
-            return { text: `Contacts me "${target}" nahi mila.` };
+          const matches = await lookupContactsFuzzy(
+            target,
+            async (q, limit) => (await CallsSms.searchContacts({ query: q, limit })).contacts ?? [],
+            4,
+          );
+          if (!matches.length) {
+            const msg = `Phone Contacts me "${target}" ya milta-julta koi contact nahi mila. Exact naam ya number bolo.`;
+            recordLastToolEvent({ action: 'contact_lookup', ok: false, query: target, source, summary: msg });
+            return { text: msg };
           }
-          name = res.contacts[0].name;
-          number = res.contacts[0].number;
+          name = matches[0].name;
+          number = matches[0].number;
+          matchedBy = matches[0].matchedBy;
+          alts = matches.slice(1, 3).map((m) => `${m.name} (${m.number})`);
         } catch (e) {
-          return { text: `Contact lookup fail: ${short(errMsg(e), 140)}` };
+          const msg = `Contact lookup fail: ${short(errMsg(e), 140)}`;
+          recordLastToolEvent({ action: 'contact_lookup', ok: false, query: target, source, summary: msg });
+          return { text: msg };
         }
       }
       setPendingComms({ kind: 'placeCall', name, number });
+      const altNote = alts.length ? ` Dusre matches: ${alts.join(', ')}.` : '';
+      const ask =
+        matchedBy === 'fuzzy'
+          ? `Exact "${target}" nahi mila. Sabse kareebi contact "${name}" (${number}) mila.${altNote} Isse call laga doon? "Haan" ya "Nahi" bolo.`
+          : `${name} (${number}) ko call laga doon? "Haan" ya "Nahi" bolo.${altNote}`;
+      recordLastToolEvent({
+        action: 'contact_lookup',
+        ok: true,
+        query: target,
+        source,
+        contactName: name,
+        contactNumber: number,
+        alternatives: alts,
+        summary: `Contacts search "${target}" -> matched ${name} (${number}) [${matchedBy}].`,
+      });
       return {
-        text: `${name} (${number}) ko call laga doon? "Haan" ya "Nahi" bolo.`,
+        text: ask,
         pending: 'placeCall',
         agent: 'sentinel',
       };
@@ -905,25 +1082,56 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
       const digitsOnly = target.replace(/[^0-9+*#]/g, '');
       let name = target;
       let number = digitsOnly.replace(/[^0-9]/g, '').length >= 5 ? digitsOnly : '';
+      let matchedBy: 'exact' | 'tokens' | 'fuzzy' = 'exact';
+      let alts: string[] = [];
+      let source = 'direct phone number';
       if (!number) {
+        source = 'phone Contacts';
         try {
           const perms = await CallsSms.permissionStatus();
           if (!perms.contacts) {
-            return { text: `${target} ko SMS karne ke liye Contacts permission allow karo (Device → Calls & SMS), ya seedha number bolo.` };
+            const msg = `${target} ko SMS karne ke liye Contacts permission allow karo (Device → Calls & SMS), ya seedha number bolo.`;
+            recordLastToolEvent({ action: 'contact_lookup', ok: false, query: target, source, summary: msg });
+            return { text: msg };
           }
-          const res = await CallsSms.searchContacts({ query: target, limit: 3 });
-          if (!res.contacts.length) {
-            return { text: `Contacts me "${target}" nahi mila.` };
+          const matches = await lookupContactsFuzzy(
+            target,
+            async (q, limit) => (await CallsSms.searchContacts({ query: q, limit })).contacts ?? [],
+            4,
+          );
+          if (!matches.length) {
+            const msg = `Phone Contacts me "${target}" ya milta-julta koi contact nahi mila. Exact naam ya number bolo.`;
+            recordLastToolEvent({ action: 'contact_lookup', ok: false, query: target, source, summary: msg });
+            return { text: msg };
           }
-          name = res.contacts[0].name;
-          number = res.contacts[0].number;
+          name = matches[0].name;
+          number = matches[0].number;
+          matchedBy = matches[0].matchedBy;
+          alts = matches.slice(1, 3).map((m) => `${m.name} (${m.number})`);
         } catch (e) {
-          return { text: `Contact lookup fail: ${short(errMsg(e), 140)}` };
+          const msg = `Contact lookup fail: ${short(errMsg(e), 140)}`;
+          recordLastToolEvent({ action: 'contact_lookup', ok: false, query: target, source, summary: msg });
+          return { text: msg };
         }
       }
       setPendingComms({ kind: 'sendSms', name, number, body });
+      const altNote = alts.length ? ` Dusre matches: ${alts.join(', ')}.` : '';
+      const ask =
+        matchedBy === 'fuzzy'
+          ? `Exact "${target}" nahi mila. Sabse kareebi contact "${name}" (${number}) mila.${altNote} SMS "${short(body, 80)}" bhej doon? "Haan" ya "Nahi" bolo.`
+          : `${name} (${number}) ko SMS "${short(body, 80)}" bhej doon? "Haan" ya "Nahi" bolo.${altNote}`;
+      recordLastToolEvent({
+        action: 'contact_lookup',
+        ok: true,
+        query: target,
+        source,
+        contactName: name,
+        contactNumber: number,
+        alternatives: alts,
+        summary: `Contacts search "${target}" -> matched ${name} (${number}) [${matchedBy}].`,
+      });
       return {
-        text: `${name} (${number}) ko SMS "${short(body, 80)}" bhej doon? "Haan" ya "Nahi" bolo.`,
+        text: ask,
         pending: 'sendSms',
         agent: 'sentinel',
       };
@@ -991,6 +1199,8 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     case 'chat':
     default: {
       if (!intent.text) return { text: `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent };
+      const grounded = answerGroundedToolFollowUp(intent.text);
+      if (grounded) return { text: grounded, agent: activeAgent };
       const aname = loadJarvisSettings().assistantName;
       let cleanText = '';
       let action = null;
@@ -1010,8 +1220,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         if (loadExtendedPrefs().autoGeminiFallback && isSkillEnabled('gemini_fallback')) {
           const fb = await runGeminiWebFallback(intent.text, { onStatus: deps.onStatus });
           if (fb.action) {
-            if (fb.action.action === 'open_app' && fb.action.app in PKG_BY_APP) {
-              return runIntent({ kind: 'openApp', app: fb.action.app as TargetApp }, deps);
+            if (fb.action.action === 'open_app') {
+              const fbSys = resolveSettingsAlias(fb.action.app);
+              if (fbSys) return runIntent({ kind: 'openSystemSettings', what: fbSys as Exclude<SystemSettingsTarget, 'appInfo'> }, deps);
+              if (fb.action.app in PKG_BY_APP) return runIntent({ kind: 'openApp', app: fb.action.app as TargetApp }, deps);
             }
           }
           return { text: fb.text, agent: activeAgent };
@@ -1019,8 +1231,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         throw e;
       }
       if (action) {
-        if (action.action === 'open_app' && action.app in PKG_BY_APP) {
-          return runIntent({ kind: 'openApp', app: action.app as TargetApp }, deps);
+        if (action.action === 'open_app') {
+          const actSys = resolveSettingsAlias(action.app);
+          if (actSys) return runIntent({ kind: 'openSystemSettings', what: actSys as Exclude<SystemSettingsTarget, 'appInfo'> }, deps);
+          if (action.app in PKG_BY_APP) return runIntent({ kind: 'openApp', app: action.app as TargetApp }, deps);
         }
         if (action.action === 'message') {
           return runIntent({ kind: action.app, to: action.to, message: action.message, send: true }, deps);

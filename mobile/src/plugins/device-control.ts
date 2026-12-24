@@ -58,6 +58,7 @@ export type DeviceTelemetry = {
 };
 
 export type SystemSettingsTarget =
+  | 'settings'
   | 'hotspot'
   | 'dnd'
   | 'wifi'

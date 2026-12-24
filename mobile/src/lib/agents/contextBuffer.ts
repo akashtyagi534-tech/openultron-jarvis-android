@@ -17,7 +17,58 @@ export type ContextTurn = {
 export const CONTEXT_WINDOW_TURNS = 13;
 const MAX_TURNS = CONTEXT_WINDOW_TURNS;
 const KEY = 'jarvis.short_context_turns';
+const TOOL_KEY = 'jarvis.last_tool_event';
 let memTurns: ContextTurn[] = [];
+let memTool: LastToolEvent | null | undefined;
+
+export type LastToolEvent = {
+  action: string;
+  ok: boolean;
+  summary: string;
+  query?: string;
+  source?: string;
+  contactName?: string;
+  contactNumber?: string;
+  alternatives?: string[];
+  at: number;
+};
+
+export function recordLastToolEvent(ev: Omit<LastToolEvent, 'at'> & { at?: number }): void {
+  const saved: LastToolEvent = {
+    ...ev,
+    summary: ev.summary.replace(/\s+/g, ' ').trim().slice(0, 260),
+    at: ev.at ?? Date.now(),
+  };
+  memTool = saved;
+  try {
+    localStorage.setItem(TOOL_KEY, JSON.stringify(saved));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getLastToolEvent(maxAgeMs = 10 * 60_000): LastToolEvent | null {
+  if (memTool === undefined) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TOOL_KEY) || 'null') as LastToolEvent | null;
+      memTool = raw && typeof raw.action === 'string' && typeof raw.at === 'number' ? raw : null;
+    } catch {
+      memTool = null;
+    }
+  }
+  if (!memTool) return null;
+  if (maxAgeMs > 0 && Date.now() - memTool.at > maxAgeMs) return null;
+  return memTool;
+}
+
+export function clearLastToolEvent(): void {
+  memTool = null;
+  try {
+    localStorage.removeItem(TOOL_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 function load(): ContextTurn[] {
   if (memTurns.length) return memTurns;
@@ -53,6 +104,7 @@ export function getRecentContextTurns(limit = MAX_TURNS): ContextTurn[] {
 
 export function clearContextTurns(): void {
   memTurns = [];
+  clearLastToolEvent();
   try {
     localStorage.removeItem(KEY);
   } catch {
@@ -73,8 +125,20 @@ export async function getForegroundAppHint(): Promise<string> {
 export async function formatContextWindow(maxChars = 1400): Promise<string> {
   const turns = getRecentContextTurns(MAX_TURNS);
   const fg = await getForegroundAppHint();
+  const lastTool = getLastToolEvent();
   const lines: string[] = [];
   if (fg) lines.push(fg);
+  if (lastTool) {
+    const srcPart = lastTool.source ? ` [source: ${lastTool.source}]` : '';
+    const contactPart =
+      lastTool.contactName && lastTool.contactNumber
+        ? ` [contact: ${lastTool.contactName} (${lastTool.contactNumber})]`
+        : '';
+    lines.push(
+      `[LATEST TOOL RESULT — anchor follow-ups like "kaise mila" or "search nahi kiya" strictly to THIS latest action, NOT older unrelated errors]`,
+    );
+    lines.push(`- ${lastTool.action} (${lastTool.ok ? 'ok' : 'failed'}): ${lastTool.summary}${srcPart}${contactPart}`);
+  }
   if (turns.length) {
     lines.push('Recent conversation (last 10-13 turns; resolve references like "uska naam", "pichle wale mein", "wahi wala", "baaki ka kaam"):');
     for (const t of turns) {

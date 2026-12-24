@@ -34,7 +34,7 @@ export function sanitizeAssistantName(raw: unknown): string {
   const cleaned = raw
     .replace(/[\u0000-\u001f<>"'`]/g, '')
     .replace(/\s+/g, ' ')
-    .replace(/\bdilruba\s*l\s*n\b/gi, 'Dilruba')
+    .replace(/\bdilruba[\s._-]*[il1|]n\b/gi, 'Dilruba')
     .trim()
     .slice(0, 24);
   return cleaned || DEFAULT_ASSISTANT_NAME;
