@@ -1,5 +1,17 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## JARVIS ULTRA Planning Docs + Data Saver, Trend Scanner, Swarm Manager, Local AI Fit & Sentiment (`v1.2.50`)
+- **Backup Baseline:** Prior release `v1.2.49` (commit `544bed7`). All existing Phase 1–8 features, 9 core agents, Dilruba voice ID `06llJPvI62CjqSWOX9Gp`, VelvetVoice Voice Lab and in-app updater retained.
+- **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched). No new dependencies.
+- **Phase 0 Docs:** Added root-level `REPOSITORY_AUDIT.md`, `ARCHITECTURE.md`, `IMPLEMENTATION_ROADMAP.md` and updated `FEATURE_STATUS.md` with honest status labels for every module.
+- **Smart Data Saver (`lib/ai/dataSaver.ts`):** Data-saver settings (text-only mode, Wi-Fi-only large downloads, context compression, history window, image resolution cap, response-length caps, daily USD budget, answer cache), usage report (today / week / month / per-provider / per-model, clearly labelled estimates), `requestGuard()` budget/token guard, `compressConversation()` and a bounded 30-minute TTL answer cache.
+- **Trend Scanner (`lib/web/trends.ts`):** Classifies trends into categories, de-duplicates by normalised title + token overlap, scores relevance using recency/interests/source diversity, generates video ideas, persists scan config and up to 20 reports. Scans run through existing `multiEngineSearch()` connectors; background scheduling is not enabled yet.
+- **Federated Swarm Node Manager (`lib/ecosystem/swarm.ts`):** Local protocol + registry for node enrollment with one-time pairing code, per-node revocable tokens, constant-time token check, heartbeats + offline sweep, resource/capability reports, per-node permission grants, least-loaded capable task assignment, bounded failure retries/reassignment, and audit log. **Live TLS network transport is not included** — no traffic is sent; this is clearly labelled in the UI.
+- **Local AI compatibility (`lib/local/engine.ts`):** Model catalog (Gemma/Phi/Qwen/SmolVLM), device fit assessment from RAM/storage/battery, tier + lightweight mode, explicit download consent, hybrid routing decision. **On-device inference runtime is not bundled** (`runtimeAvailable: false`) and the UI states this honestly.
+- **Sentiment & stress signal (`lib/personal/sentiment.ts`):** Opt-in heuristic English/Hinglish text sentiment with confidence + signals, and a voice-stress estimate from energy samples; both always carry a non-medical disclaimer and can be disabled.
+- **Settings UI (`components/JarvisUltraPanel.tsx`):** New **JARVIS ULTRA** section in Settings with five tabs: Data Saver, Trends, Swarm, Local AI, Sentiment.
+- **Tests:** Added `dataSaver.test.ts` (6), `trends.test.ts` (5), `swarm.test.ts` (8), `engine.test.ts` (4), `sentiment.test.ts` (5). Full suite: **603/603 passing**; `tsc -b` clean; Vite production build + `cap sync android` verified.
+
 ## VelvetVoice Cloud Voice Cloning, Voice Lab & In-App Release Updater (`v1.2.47`)
 - **Backup Baseline:** Prior release `v1.2.46` (commit `b7ef2df`); existing Phase 1–7 features, 9 core agents, Dilruba voice/avatar, and 13 Instagram skills retained.
 - **Permissions Note:** Zero new Android permissions added (`AndroidManifest.xml` untouched).

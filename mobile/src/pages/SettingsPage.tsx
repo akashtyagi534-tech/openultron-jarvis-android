@@ -41,6 +41,7 @@ import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Deskt
 import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
 import { VoiceLabPanel } from '../components/VoiceLabPanel';
 import { JarvisUpdatePanel } from '../components/JarvisUpdatePanel';
+import { JarvisUltraPanel } from '../components/JarvisUltraPanel';
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs } from '../lib/jarvis-prefs';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
@@ -979,6 +980,11 @@ export function SettingsPage() {
           {/* Voice Lab — VelvetVoice cloning / design / test speech */}
           <Section title="Voice Lab">
             <VoiceLabPanel />
+          </Section>
+
+          {/* JARVIS ULTRA — Data Saver, Trends, Swarm, Local AI, Sentiment */}
+          <Section title="JARVIS ULTRA">
+            <JarvisUltraPanel />
           </Section>
 
           {/* Data */}
