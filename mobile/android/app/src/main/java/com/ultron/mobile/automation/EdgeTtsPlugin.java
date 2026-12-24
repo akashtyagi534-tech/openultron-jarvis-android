@@ -453,7 +453,9 @@ public class EdgeTtsPlugin extends Plugin {
 
     private static String sanitizeText(String raw) {
         if (raw == null) return "";
-        String clean = raw.replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]", " ")
+        String clean = raw
+                .replaceAll("(?i)<break\\s+[^>]*\\/?>", " ")
+                .replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]", " ")
                 .replaceAll("\\s+", " ")
                 .trim();
         return clean.length() > MAX_TEXT_CHARS ? clean.substring(0, MAX_TEXT_CHARS) : clean;

@@ -34,7 +34,7 @@ import { JARVIS_SETTINGS_EVENT, loadJarvisSettings, saveJarvisSettings, type Jar
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs, type ExtendedJarvisPrefs } from '../lib/jarvis-prefs';
 import { buildMorningBriefing, shouldAutoRunMorningBriefing } from '../lib/agent/morningBriefing';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../lib/identity';
-import { speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
+import { chunkForSmoothSpeech, speakAsAgent, stopAgentSpeech } from '../lib/elevenlabs';
 import { ACTIVE_AGENT_EVENT, buildAgentSystemPrompt, getActiveAgentId, getAgent, type AgentDef, type AgentId } from '../lib/agents/registry';
 import { formatContextWindow, pushContextTurn } from '../lib/agents/contextBuffer';
 import { permanentMemoryContext } from '../lib/memory/permanentMemory';
@@ -1181,10 +1181,14 @@ export function UltronPage() {
         spokenRef.current = shown;
         replyRef.current = shown;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
-        let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-          speak(m[1]);
-          pending = pending.slice(m[0].length);
+        // On Android (Edge Neural TTS), avoid opening a new WebSocket per sentence mid-stream;
+        // send the complete reply (or <=250-char chunks) once streaming ends for smooth continuous speech.
+        if (!onPhone()) {
+          let m: RegExpMatchArray | null;
+          while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
+            speak(m[1]);
+            pending = pending.slice(m[0].length);
+          }
         }
       };
       // The brain adds live data, Gmail, PC control, memory and reminders,
@@ -1281,7 +1285,16 @@ export function UltronPage() {
         if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `Ignored “${text}” (my own voice).` }]);
       }
-      if (!looksLikeRawJson(full)) speak(pending);
+      if (!looksLikeRawJson(full)) {
+        if (onPhone()) {
+          const cleanFullSpeech = cleanForSpeech(full, s.creator, aname, allowBackend);
+          for (const chunk of chunkForSmoothSpeech(cleanFullSpeech, 250)) {
+            speak(chunk);
+          }
+        } else {
+          speak(pending);
+        }
+      }
       await playing;
 
       // If an AI chat reply emitted a structured tool action JSON, execute it silently
@@ -1357,7 +1370,7 @@ export function UltronPage() {
       spokenRef.current = shown;
       go('speaking');
       const activeSpeaker = getActiveAgentId();
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
+      for (const part of chunkForSmoothSpeech(shown, 250)) {
         if (runId !== runIdRef.current) return;
         if (onPhone()) {
           await speakAsAgent(part, activeSpeaker, /[\u0900-\u097f]/.test(part) ? 'hi-IN' : s.lang).catch(() => undefined);

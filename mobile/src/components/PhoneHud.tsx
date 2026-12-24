@@ -204,6 +204,9 @@ export function PhoneHud(p: {
   };
 
   const isDilruba = activeAgent.id === 'dilruba';
+  const displayAgentName = (
+    activeAgent.id === 'jarvis' ? p.assistantName : activeAgent.name
+  ).replace(/\bdilruba\s*l\s*n\b/gi, 'Dilruba');
   const activeAccent = isDilruba ? '#ff5c9c' : activeAgent.id === 'jarvis' ? theme.accent : activeAgent.accent;
   const activeAccent2 = isDilruba ? '#ff80b5' : theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#ff9a2e' : theme.accent2;
   const stateLabel = isDilruba && phase === 'thinking' ? 'Dilruba soch rahi hai...' : state;
@@ -323,7 +326,7 @@ export function PhoneHud(p: {
         <span className="ph-agent-text">
           {agentEv
             ? `${agentEv.fromAgent ? `${agentEv.fromAgent.toUpperCase()} → ` : ''}${agentEv.label}`
-            : `9 Agents · ${activeAgent.name} active · Tap to manage voices`}
+            : `9 Agents · ${displayAgentName} active · Tap to manage voices`}
         </span>
       </button>
 
@@ -443,12 +446,12 @@ export function PhoneHud(p: {
         >
           <Camera size={20} />
         </button>
-        <label className="sr-only" htmlFor="ph-input">Message {p.assistantName}</label>
+        <label className="sr-only" htmlFor="ph-input">Message {displayAgentName}</label>
         <input
           id="ph-input"
           value={p.draft}
           onChange={(e) => p.onDraft(e.target.value)}
-          placeholder={p.vision ? 'Camera mein kya dikh raha hai?' : `Ask ${p.assistantName}…`}
+          placeholder={p.vision ? 'Camera mein kya dikh raha hai?' : `Ask ${displayAgentName}…`}
           autoComplete="off"
           enterKeyHint="send"
         />

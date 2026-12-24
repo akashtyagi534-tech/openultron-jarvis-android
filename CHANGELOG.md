@@ -1,5 +1,10 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Dilruba Natural Flow, Smooth Edge-TTS Speech & Typo Fix (`v1.2.42`)
+- **Removed Repetitive "Bolo Boss" Opener (`identity.ts`, `personaConfig.ts`, `registry.ts`):** Updated system prompts so replies sound like a natural conversational friend instead of starting every message with `"Bolo Boss"` / `"Haan ji Boss"`, and added `stripLeadingForcedOpener()` when meaningful prose follows.
+- **Smooth Continuous Speech (`elevenlabs.ts`, `UltronPage.tsx`, `speechHumanizer.ts`, `EdgeTtsPlugin.java`):** Added `chunkForSmoothSpeech(text, 250)` so short replies never split per sentence/comma/colon into separate Edge-TTS WebSocket calls; removed artificial `<break time="..."/>` pauses and choppy ellipses; tuned `hi-IN-SwaraNeural` default to `rate: 1.04`, `pitch: +3%` (auto-upgrading old `0.98` / `+4%` default).
+- **Typo Auto-Heal (`fuzzy.ts`, `registry.ts`, `PhoneHud.tsx`):** Automatically heals `"Dilrubaln"` → `"Dilruba"` in both stored settings/overrides and live UI labels (`"Dilruba active"` and `"Ask Dilruba…"`).
+
 ## Keyless Microsoft Edge Neural TTS Upgrade (`v1.2.41`)
 - **Direct On-Device Edge-TTS (`EdgeTtsDrm.java`, `EdgeTtsPlugin.java`, `edge-tts.ts`):** Replaced ElevenLabs HTTP calls (no more HTTP 401 quota popups) with a free, unlimited, keyless pure-Java RFC 6455 TLS WebSocket client using Edge v2 `Sec-MS-GEC` tokens, SSML prosody (`rate`/`pitch`), and native `MediaPlayer` playback. Strict `3000 ms` connect/handshake timeout with automatic clock-skew retry; zero new Gradle dependencies and zero new Android permissions.
 - **9 Distinct Natural Neural Voices (`elevenlabs.ts`):** `Dilruba` (`hi-IN-SwaraNeural`, rate `0.98`, pitch `+4%`), `Hacker` (`hi-IN-MadhurNeural`, `1.02`, `-3%`), `Spidey` (`en-IN-PrabhatNeural`, `1.08`, `+2%`), `Thunder` (`en-US-GuyNeural`, `0.95`, `-8%`), `Vision` (`en-IN-NeerjaNeural`), `Biz` (`en-US-AriaNeural`), `Jarvis` (`en-GB-RyanNeural`), `Sentinel` (`en-GB-SoniaNeural`), `Ultron` (`en-US-ChristopherNeural`).

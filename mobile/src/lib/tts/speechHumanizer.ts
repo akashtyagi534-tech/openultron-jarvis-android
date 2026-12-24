@@ -27,44 +27,16 @@ export function stripSpeechTags(text: string): string {
     .trim();
 }
 
-/** Transforms dry text into naturally paced spoken Hindi/Hinglish for ElevenLabs. */
+/** Transforms dry text into smooth spoken Hindi/Hinglish without artificial `<break>` pauses. */
 export function humanizeSpeech(
   raw: string,
-  agentId: AgentId,
-  opts: HumanizeOptions = {},
+  _agentId: AgentId,
+  _opts: HumanizeOptions = {},
 ): string {
-  let out = raw
+  return raw
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(TAG_STRIP_RE, ' ')
     .replace(/[*_#`>~]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!out) return '';
-
-  // Gentle natural pauses before Hinglish discourse pivots so speech breathes naturally.
-  out = out
-    .replace(/\s+(lekin|magar|par|aur haan|waise|sunno|suno|dekho|matlab|actually|toh)\s+/gi, ' ... $1 ')
-    .replace(/:\s+/g, ' — ');
-
-  if (agentId === 'dilruba') {
-    if (opts.allowAudioTags) {
-      if (/thak|tired|miss|pyaar|pyar|dil|shaam/i.test(out)) {
-        out = `[sighs] ${out}`;
-      } else if (/haha|cute|sweet|gaana|muskaan/i.test(out)) {
-        out = `[chuckles] ${out}`;
-      }
-      out = out.replace(/\. (?=[A-Za-z\u0900-\u097f])/g, '. <break time="0.35s" /> ');
-    } else {
-      out = out.replace(/\. (?=[A-Za-z\u0900-\u097f])/g, '... ');
-    }
-  } else if (agentId === 'ultron') {
-    if (opts.allowAudioTags) {
-      out = out.replace(/\. (?=[A-Za-z\u0900-\u097f])/g, '. <break time="0.45s" /> ');
-    } else {
-      out = out.replace(/\. (?=[A-Za-z\u0900-\u097f])/g, ' — ');
-    }
-  } else if (agentId === 'jarvis' && opts.allowAudioTags) {
-    out = out.replace(/\. (?=[A-Za-z\u0900-\u097f])/g, '. <break time="0.3s" /> ');
-  }
-
-  return out.replace(/\s+/g, ' ').trim();
 }

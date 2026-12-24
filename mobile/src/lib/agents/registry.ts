@@ -245,10 +245,10 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     roleHi: 'Warm & Romantic Companion — pyaar bhare, soft andaaz me baat kare, shayari/music aur har tool chalaye.',
     accent: '#ff5c9c',
     aliases: ['dilruba', 'दिलरुबा', 'dilrooba'],
-    switchGreeting: 'Dilruba online hai, Boss. Boliye, kya karoon?',
+    switchGreeting: 'Hey, Dilruba online hai. Bataiye, kya karein?',
     tools: [...SHARED_TOOLS],
     defaultPrompt: PERSONA_PROMPTS.dilruba,
-    sampleLine: 'Haan ji Boss… Dilruba hazir hai. Boliye, aaj aapke liye kaun sa gaana bajaoon ya kya kaam karoon?',
+    sampleLine: 'Hey, main Dilruba hoon. Aaj koi pyaara sa gaana sunna hai ya kisi cheez me madad chahiye?',
     enabled: true,
   },
 ];
@@ -292,9 +292,13 @@ export function loadAgents(): AgentDef[] {
   const over = loadAgentOverrides();
   return DEFAULT_AGENTS.map((a) => {
     const o = over[a.id];
+    const healedName =
+      typeof o?.name === 'string' && o.name.trim()
+        ? o.name.trim().replace(/\bdilruba\s*l\s*n\b/gi, 'Dilruba').slice(0, 24)
+        : a.name;
     return {
       ...a,
-      name: typeof o?.name === 'string' && o.name.trim() ? o.name.trim().slice(0, 24) : a.name,
+      name: healedName || a.name,
       enabled: a.locked ? true : typeof o?.enabled === 'boolean' ? o.enabled : a.enabled,
       role: typeof o?.role === 'string' && o.role.trim() ? o.role.trim() : a.role,
       defaultPrompt: typeof o?.systemPrompt === 'string' && o.systemPrompt.trim() ? o.systemPrompt.trim() : a.defaultPrompt,

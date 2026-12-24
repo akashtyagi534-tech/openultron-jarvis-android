@@ -36,6 +36,7 @@ import {
   DEFAULT_AGENT_VOICES,
   EDGE_VOICE_OPTIONS,
   ELEVENLABS_ERROR_EVENT,
+  chunkForSmoothSpeech,
   formatPitchPct,
   loadVoiceConfigs,
   resetAllAgentVoices,
@@ -78,7 +79,7 @@ describe('Edge Neural TTS 9-agent keyless engine', () => {
     expect(EDGE_VOICE_OPTIONS).toHaveLength(9);
     expect(fallbackPairs.size).toBe(9);
 
-    expect(all.dilruba).toMatchObject({ voiceId: 'hi-IN-SwaraNeural', speed: 0.98, pitchPct: 4, gender: 'F' });
+    expect(all.dilruba).toMatchObject({ voiceId: 'hi-IN-SwaraNeural', speed: 1.04, pitchPct: 3, gender: 'F' });
     expect(all.hacker).toMatchObject({ voiceId: 'hi-IN-MadhurNeural', speed: 1.02, pitchPct: -3, gender: 'M' });
     expect(all.spidey).toMatchObject({ voiceId: 'en-IN-PrabhatNeural', speed: 1.08, pitchPct: 2, gender: 'M' });
     expect(all.thunder).toMatchObject({ voiceId: 'en-US-GuyNeural', speed: 0.95, pitchPct: -8, gender: 'M' });
@@ -115,17 +116,27 @@ describe('Edge Neural TTS 9-agent keyless engine', () => {
   });
 
   it('speaks via keyless EdgeTts plugin first without requiring any API key', async () => {
-    const res = await speakAsAgent('Namaste Boss, Dilruba ready hai', 'dilruba', 'hi-IN');
+    const res = await speakAsAgent('Bolo Boss, Dilruba ready hai', 'dilruba', 'hi-IN');
     expect(res.engine).toBe('edge');
     expect(mockEdgeSpeak).toHaveBeenCalledWith(
       expect.objectContaining({
+        text: 'Dilruba ready hai',
         voice: 'hi-IN-SwaraNeural',
-        rate: 0.98,
-        pitchPct: 4,
+        rate: 1.04,
+        pitchPct: 3,
         lang: 'hi-IN',
       }),
     );
     expect(mockSpeakNative).not.toHaveBeenCalled();
+
+    // Smooth chunking: short replies with commas/colons/sentences stay ONE continuous TTS call.
+    const shortReply = 'Haan, bilkul: aaj mausam mast hai! Koi gaana chalayein?';
+    expect(chunkForSmoothSpeech(shortReply, 250)).toEqual([shortReply]);
+    // Long replies > 250 chars split cleanly at sentence boundaries.
+    const longReply = `${'Yeh ek lamba jawab hai. '.repeat(14)}Aakhir me sab ready hai.`;
+    const parts = chunkForSmoothSpeech(longReply, 250);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.every((p) => p.length <= 250)).toBe(true);
   });
 
   it('silently falls back to Android built-in TTS with zero 401/error events when offline or timed out (>3s)', async () => {
@@ -140,7 +151,7 @@ describe('Edge Neural TTS 9-agent keyless engine', () => {
     expect(mockSpeakNative).toHaveBeenCalledWith(
       'System offline test',
       'hi-IN',
-      expect.objectContaining({ preferFemale: true, pitch: 1.04, rate: 0.98 }),
+      expect.objectContaining({ preferFemale: true, pitch: 1.03, rate: 1.04 }),
     );
   });
 

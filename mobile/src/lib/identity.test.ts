@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from './identity';
+import { assistantIdentityPrompt, extractStructuredAction, stripLeadingForcedOpener, stripVendorSelfIntro, userAskedBackendApi } from './identity';
+import { sanitizeAssistantName } from './voice/fuzzy';
 
 describe('identity — strict prompt & safe vendor filter', () => {
-  it('injects the configured assistant name and tool-action rule', () => {
+  it('injects the configured assistant name without forcing "Bolo Boss" openers', () => {
     const p = assistantIdentityPrompt('Jarvis');
     expect(p).toContain('You are Jarvis');
+    expect(p).toContain('Do NOT start every reply with "Bolo Boss"');
     expect(p).toContain('NOT Nemotron');
     expect(p).toContain('structured tool action JSON');
+    expect(stripLeadingForcedOpener('Bolo Boss, aaj ka plan ready hai.')).toBe('Aaj ka plan ready hai.');
+    expect(stripLeadingForcedOpener('Haan ji Boss, main sun rahi hoon.')).toBe('Main sun rahi hoon.');
+    expect(sanitizeAssistantName('Dilrubaln')).toBe('Dilruba');
   });
 
   it('never alters ordinary contact names like Neelam', () => {

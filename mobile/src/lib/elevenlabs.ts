@@ -14,13 +14,15 @@ import { onPhone, speakNative, stopNative } from './phone';
 import { UltronAutomation } from '../plugins/automation';
 import { EdgeTts } from '../plugins/edge-tts';
 import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
+import { stripLeadingForcedOpener } from './identity';
 import { stripSpeechTags } from './tts/speechHumanizer';
 import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
 export const DILRUBA_DEFAULT_VOICE_ID = 'hi-IN-SwaraNeural';
-const VOICE_CONFIG_KEY = 'jarvis.edge.voices.v1';
+const VOICE_CONFIG_KEY = 'jarvis.edge.voices.v2';
+const LEGACY_EDGE_CONFIG_KEY = 'jarvis.edge.voices.v1';
 const LEGACY_VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v4';
 export const ELEVENLABS_CHANGED_EVENT = 'jarvis:elevenlabs-changed';
 export const ELEVENLABS_ERROR_EVENT = 'jarvis:elevenlabs-error';
@@ -75,13 +77,13 @@ export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
     voiceName: 'Swara (Hindi · F)',
     lang: 'hi-IN',
     gender: 'F',
-    speed: 0.98,
-    pitchPct: 4,
+    speed: 1.04,
+    pitchPct: 3,
     stability: 0.38,
     similarityBoost: 0.78,
     style: 0.55,
-    fallbackPitch: 1.04,
-    fallbackRate: 0.98,
+    fallbackPitch: 1.03,
+    fallbackRate: 1.04,
     enabled: true,
   },
   hacker: {
@@ -226,11 +228,17 @@ export function clearVoiceCache(): void {
 export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
   const out = {} as Record<AgentId, AgentVoiceConfig>;
   let saved: Record<string, Partial<AgentVoiceConfig>> = {};
+  let legacyEdge: Record<string, Partial<AgentVoiceConfig>> = {};
   let legacySaved: Record<string, Partial<AgentVoiceConfig>> = {};
   try {
     saved = JSON.parse(localStorage.getItem(VOICE_CONFIG_KEY) ?? '{}') as typeof saved;
   } catch {
     saved = {};
+  }
+  try {
+    legacyEdge = JSON.parse(localStorage.getItem(LEGACY_EDGE_CONFIG_KEY) ?? '{}') as typeof legacyEdge;
+  } catch {
+    legacyEdge = {};
   }
   try {
     legacySaved = JSON.parse(localStorage.getItem(LEGACY_VOICE_CONFIG_KEY) ?? '{}') as typeof legacySaved;
@@ -239,14 +247,17 @@ export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
   }
   for (const id of AGENT_IDS) {
     const def = DEFAULT_AGENT_VOICES[id];
-    const row = saved[id];
+    const row = saved[id] ?? legacyEdge[id];
     const leg = legacySaved[id];
     const candidateId = typeof row?.voiceId === 'string' ? row.voiceId.trim() : '';
     const isNeural = candidateId.includes('Neural');
     const voiceId = isNeural ? candidateId : def.voiceId;
     const opt = findEdgeOption(voiceId);
-    const speed = clamp(Number(row?.speed ?? leg?.speed), 0.7, 1.3, def.speed);
-    const pitchPct = Math.round(clamp(Number(row?.pitchPct), -20, 20, def.pitchPct ?? 0));
+    // Upgrade Dilruba cleanly from old v1 default (0.98 / +4) to smoother (1.04 / +3).
+    const isOldDilrubaDefault =
+      !saved[id] && id === 'dilruba' && Number(legacyEdge[id]?.speed) === 0.98 && Number(legacyEdge[id]?.pitchPct) === 4;
+    const speed = isOldDilrubaDefault ? def.speed : clamp(Number(row?.speed ?? leg?.speed), 0.7, 1.3, def.speed);
+    const pitchPct = isOldDilrubaDefault ? (def.pitchPct ?? 0) : Math.round(clamp(Number(row?.pitchPct), -20, 20, def.pitchPct ?? 0));
     const derivedPitch = clamp(Number((1 + pitchPct / 100).toFixed(2)), 0.7, 1.3, def.fallbackPitch ?? 1.0);
     out[id] = {
       voiceId,
@@ -258,8 +269,12 @@ export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
       stability: clamp(Number(row?.stability ?? leg?.stability), 0, 1, def.stability),
       similarityBoost: clamp(Number(row?.similarityBoost ?? leg?.similarityBoost), 0, 1, def.similarityBoost ?? 0.76),
       style: clamp(Number(row?.style ?? leg?.style), 0, 1, def.style ?? 0.45),
-      fallbackPitch: clamp(Number(row?.fallbackPitch), 0.65, 1.35, row?.pitchPct !== undefined ? derivedPitch : (def.fallbackPitch ?? derivedPitch)),
-      fallbackRate: clamp(Number(row?.fallbackRate), 0.7, 1.3, row?.speed !== undefined ? speed : (def.fallbackRate ?? speed)),
+      fallbackPitch: isOldDilrubaDefault
+        ? (def.fallbackPitch ?? derivedPitch)
+        : clamp(Number(row?.fallbackPitch), 0.65, 1.35, row?.pitchPct !== undefined ? derivedPitch : (def.fallbackPitch ?? derivedPitch)),
+      fallbackRate: isOldDilrubaDefault
+        ? (def.fallbackRate ?? speed)
+        : clamp(Number(row?.fallbackRate), 0.7, 1.3, row?.speed !== undefined ? speed : (def.fallbackRate ?? speed)),
       enabled: typeof row?.enabled === 'boolean' ? row.enabled : (typeof leg?.enabled === 'boolean' ? leg.enabled : def.enabled),
     };
   }
@@ -365,6 +380,58 @@ export function stopAgentSpeech(): void {
   }
 }
 
+/**
+ * Keep short/medium replies as ONE continuous SSML/TTS call (never split on
+ * commas, colons, or short sentences). Only split when text exceeds `maxChars`
+ * (default 250) on a clean sentence or whitespace boundary.
+ */
+export function chunkForSmoothSpeech(text: string, maxChars = 250): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+  const sentences = clean.match(/[^.!?।]+[.!?।]*/g) ?? [clean];
+  const chunks: string[] = [];
+  let current = '';
+  for (const rawPart of sentences) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (!current) {
+      if (part.length <= maxChars) {
+        current = part;
+      } else {
+        // Long single sentence without period: split strictly on word spaces.
+        for (const word of part.split(' ')) {
+          if (!current) current = word;
+          else if (`${current} ${word}`.length <= maxChars) current = `${current} ${word}`;
+          else {
+            chunks.push(current);
+            current = word;
+          }
+        }
+      }
+    } else if (`${current} ${part}`.length <= maxChars) {
+      current = `${current} ${part}`;
+    } else {
+      chunks.push(current);
+      if (part.length <= maxChars) {
+        current = part;
+      } else {
+        current = '';
+        for (const word of part.split(' ')) {
+          if (!current) current = word;
+          else if (`${current} ${word}`.length <= maxChars) current = `${current} ${word}`;
+          else {
+            chunks.push(current);
+            current = word;
+          }
+        }
+      }
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
 export type SpeakResult = { engine: 'edge' | 'native' | 'web'; fallbackReason?: string };
 
 /**
@@ -395,7 +462,9 @@ export async function speakAsAgent(
   await muteMic(true);
   try {
     const voice = loadVoiceConfigs()[norm];
-    const nativeSafe = stripSpeechTags(raw);
+    const nativeSafe = stripLeadingForcedOpener(stripSpeechTags(raw));
+    const chunks = chunkForSmoothSpeech(nativeSafe, 250);
+    if (!chunks.length) return { engine: 'native' };
     const hasDevanagari = /[\u0900-\u097f]/.test(nativeSafe);
     const fallbackLocale =
       hasDevanagari || voice.lang === 'hi-IN'
@@ -404,36 +473,46 @@ export async function speakAsAgent(
           ? 'en-IN'
           : (voice.lang || 'en-IN');
 
+    let usedEdge = false;
     // Primary engine on Android: keyless Microsoft Edge Neural TTS WebSocket.
     if (onPhone() && voice.enabled && voice.voiceId) {
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
-        const res = await EdgeTts.speak({
-          text: nativeSafe,
-          voice: voice.voiceId,
-          rate: voice.speed,
-          pitchPct: voice.pitchPct ?? 0,
-          lang: voice.lang || fallbackLocale,
-        });
-        if (mine !== playbackSeq || res?.cancelled) return { engine: 'edge' };
-        if (res?.ok) return { engine: 'edge' };
+        for (const chunk of chunks) {
+          if (mine !== playbackSeq) return { engine: 'edge' };
+          const res = await EdgeTts.speak({
+            text: chunk,
+            voice: voice.voiceId,
+            rate: voice.speed,
+            pitchPct: voice.pitchPct ?? 0,
+            lang: voice.lang || fallbackLocale,
+          });
+          if (mine !== playbackSeq || res?.cancelled) return { engine: 'edge' };
+          if (!res?.ok) throw new Error('Edge-TTS playback incomplete');
+          usedEdge = true;
+        }
+        return { engine: 'edge' };
       } catch {
         // Silent offline fallback to Android built-in TTS (no 401/error popups).
       } finally {
         stopCadence();
       }
       if (mine !== playbackSeq) return { engine: 'edge' };
+      if (usedEdge) return { engine: 'edge' };
     }
 
     // Offline fallback on Android: built-in TextToSpeech with matched locale/gender/pitch/rate.
     if (onPhone()) {
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
-        await speakNative(nativeSafe, fallbackLocale, {
-          pitch: voice.fallbackPitch ?? 1.0,
-          rate: voice.fallbackRate ?? voice.speed,
-          preferFemale: voice.gender === 'F',
-        }).catch(() => undefined);
+        for (const chunk of chunks) {
+          if (mine !== playbackSeq) break;
+          await speakNative(chunk, fallbackLocale, {
+            pitch: voice.fallbackPitch ?? 1.0,
+            rate: voice.fallbackRate ?? voice.speed,
+            preferFemale: voice.gender === 'F',
+          }).catch(() => undefined);
+        }
       } finally {
         stopCadence();
       }

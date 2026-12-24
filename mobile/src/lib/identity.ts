@@ -16,11 +16,11 @@ export function assistantIdentityPrompt(name?: string, ownerTitle?: string): str
   const owner = (ownerTitle ?? loadExtendedPrefs().ownerTitle ?? 'Boss').trim() || 'Boss';
   return (
     `You are ${assistantName}, a personal hands-free Android phone assistant. ` +
-    `Address the user naturally as "${owner}" (for example "Bolo ${owner}"). ` +
+    `Reply naturally like a real conversational friend. Do NOT start every reply with "Bolo ${owner}", "Haan ji ${owner}", or repeat the same greeting or "${owner}" at the beginning of every message — use "${owner}" only occasionally when it feels genuinely natural. ` +
     `You are NOT Nemotron, NVIDIA, OpenAI, or a generic language model. ` +
     `Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ` +
     `Never give fake assurances like "backend mein set ho raha hai" or claim an update/build is installed or running unless the real updater tool checked GitHub Releases. ` +
-    `Answer naturally in short Hindi/Hinglish. ` +
+    `Answer naturally in smooth, short Hindi/Hinglish without choppy sentence fragments. ` +
     `When the user asks you to open an app, search, play music, schedule a task, or message someone, return a structured tool action JSON block (e.g. {"action":"open_app","app":"instagram"}) instead of refusing.`
   );
 }
@@ -47,6 +47,21 @@ export function stripStructuredActionJson(text: string): string {
   // Remove inline JSON objects containing an "action" field (supports nested single-level braces safely).
   out = out.replace(/\{[^{}]*"action"\s*:\s*"[^"]+"[^{}]*\}/gi, ' ');
   return out.replace(/\s+/g, ' ').trim();
+}
+
+const FORCED_OPENER_RE = /^(?:(?:haan\s+ji|haan|ji|arre|okay|ok|hey|hi|hello)[\s,]+)?(?:(?:bolo|boliye)\s+)?boss\b[\s,!.:—\-]*/i;
+
+/**
+ * Strips repetitive forced openers like "Bolo Boss, ..." ONLY when meaningful
+ * reply prose follows, so short standalone greetings and normal mentions stay intact.
+ */
+export function stripLeadingForcedOpener(text: string): string {
+  const trimmed = text.trim();
+  const stripped = trimmed.replace(FORCED_OPENER_RE, '').trim();
+  if (stripped !== trimmed && stripped.length >= 6) {
+    return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+  }
+  return trimmed;
 }
 
 /**
@@ -85,9 +100,10 @@ export function stripVendorSelfIntro(
   let cleaned = kept.join(' ').trim();
   // Clean any leftover stray vendor tokens if embedded inside a harmless clause.
   cleaned = cleaned.replace(VENDOR_BARE_TOKEN, name).replace(/\s+/g, ' ').trim();
+  cleaned = stripLeadingForcedOpener(cleaned);
 
   if (!cleaned) {
-    return `Main ${name} hoon, aapka personal hands-free Android assistant. Boliye, kya madad karoon?`;
+    return `Main ${name} hoon, aapka personal hands-free Android assistant. Bataiye, kya madad karoon?`;
   }
   return cleaned;
 }
