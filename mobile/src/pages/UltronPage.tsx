@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, History, Mic, MicOff, Paperclip, Send, Settings2, Square, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, GitBranch, History, Mic, MicOff, Paperclip, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -17,6 +17,7 @@ import { PhoneHud, useBack, type PhoneLook, type Sheet } from '../components/Pho
 import { AgentsPipelineTab } from '../components/AgentsPipelineTab';
 import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileExtras } from '../components/MobileExtras';
+import { GitHubRepoRegistryDialog, OPEN_REPO_DIALOG_EVENT } from '../components/GitHubRepoRegistryDialog';
 import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
 import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
@@ -330,6 +331,12 @@ export function UltronPage() {
     };
   }, []);
   const [showSettings, setShowSettings] = useState(false);
+  const [repoDialog, setRepoDialog] = useState(false);
+  useEffect(() => {
+    const open = () => setRepoDialog(true);
+    window.addEventListener(OPEN_REPO_DIALOG_EVENT, open);
+    return () => window.removeEventListener(OPEN_REPO_DIALOG_EVENT, open);
+  }, []);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() =>
     // The tour is about the PC (and records your voice in the browser): not on the phone.
@@ -2404,6 +2411,13 @@ export function UltronPage() {
                 <Mic size={16} aria-hidden /> {settings.autoListen ? 'Hands-free on' : 'Hands-free'}
               </button>
             )}
+            <button
+              className="jv-vis-pill"
+              onClick={() => setRepoDialog(true)}
+              title="GitHub Repo Registry — add a repo URL and secure GITHUB_TOKEN"
+            >
+              <GitBranch size={16} aria-hidden /> GitHub Repo Registry
+            </button>
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
               <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision mode'}
             </button>
@@ -2584,6 +2598,8 @@ export function UltronPage() {
       </form>
       </>
       )}
+
+      {repoDialog && <GitHubRepoRegistryDialog onClose={() => setRepoDialog(false)} />}
 
       {actions && (
         <div className="jv-scrim" onClick={() => setActions(null)}>

@@ -8,6 +8,7 @@ import {
   CloudSun,
   Ear,
   EarOff,
+  GitBranch,
   Image,
   MessageCircle,
   MessageSquareText,
@@ -42,6 +43,7 @@ import { BlueprintHelmet } from './BlueprintHelmet';
 import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
+import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string };
@@ -285,6 +287,15 @@ export function PhoneHud(p: {
         >
           {p.wakeWord ? <Ear size={11} aria-hidden /> : <EarOff size={11} aria-hidden />}
           {p.wakeWord ? 'WAKE ON' : 'FREE TALK'}
+        </button>
+        <button
+          type="button"
+          className="ph-pill ph-repo-btn"
+          onClick={openGitHubRepoDialog}
+          aria-label="Open GitHub Repo Registry"
+          title="GitHub Repo Registry — add a repo URL and secure GITHUB_TOKEN"
+        >
+          <GitBranch size={11} aria-hidden /> GITHUB REPO
         </button>
         {p.onToggleBgService && (
           <button
@@ -600,6 +611,7 @@ const CSS = `
 .ph-wake-btn.on{background:color-mix(in srgb,var(--acc) 20%,rgba(0,0,0,.4));border-color:var(--acc);color:#fff}
 .ph-wake-btn.free{background:rgba(61,245,139,.18);border-color:rgba(61,245,139,.55);color:#b9ffd5}
 .ph-tools-btn{background:var(--acc);color:#021018;border-color:transparent}
+.ph-repo-btn{background:color-mix(in srgb,var(--acc) 22%,rgba(0,0,0,.4));border-color:var(--acc);color:#fff}
 .ph-ram-pill{gap:5px;border-color:color-mix(in srgb,var(--acc2) 45%,transparent);color:#ffd29d}
 .ph-ram-bars{display:inline-flex;gap:1.5px;align-items:flex-end;height:11px}
 .ph-ram-bars i{width:3px;height:100%;border-radius:1px;background:rgba(255,154,46,.18)}

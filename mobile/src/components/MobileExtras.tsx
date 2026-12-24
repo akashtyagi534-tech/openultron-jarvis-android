@@ -34,6 +34,7 @@ import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabiliti
 import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 import { PortalDeviceControlCard } from './PortalDeviceControlCard';
+import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -47,6 +48,19 @@ export function MobileExtras() {
   return (
     <div className="mx">
       <style>{CSS}</style>
+      <section className="mx-sec" aria-label="GitHub Repo Registry">
+        <header className="mx-head">
+          <h3>GitHub Repo Registry</h3>
+        </header>
+        <p className="mx-hint">
+          Add a GitHub repo URL and secure GITHUB_TOKEN. Read-only ingestion stores the repo in repo_registry.json.
+        </p>
+        <div className="mx-actions">
+          <button type="button" className="mx-primary" onClick={openGitHubRepoDialog}>
+            Open GitHub Repo Registry
+          </button>
+        </div>
+      </section>
       <OnboardingChecklist />
       <SecurityAndSyncSettings />
       <PortalDeviceControlCard />

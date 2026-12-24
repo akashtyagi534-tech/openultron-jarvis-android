@@ -1,5 +1,10 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## GitHub Repo Registry visible on Android main screen (`v1.2.53`)
+- **Root cause:** On Android (`onPhone()` true), `main.tsx` renders only `UltronPage` → `PhoneHud`; the `JarvisUltraPanel` (and its Repos tab) was mounted only in desktop `SettingsPage`, which is never rendered on Android. The Settings drawer in `UltronPage` rendered `MobileExtras` without `JarvisUltraPanel` either.
+- **Fix:** Added `components/GitHubRepoRegistryDialog.tsx` (repo URL + secure `GITHUB_TOKEN` password input, read-only ingest into `repo_registry.json`, export JSON, registry list/remove). Added an always-visible **GITHUB REPO** pill on the Android `PhoneHud` main screen and a **GitHub Repo Registry** button at the top of the Settings drawer (`MobileExtras`), both opening the dialog directly. Also added a main-screen pill for the non-phone HUD. No existing UI or logic changed; zero new permissions/dependencies.
+- **Tests:** Added `GitHubRepoRegistryDialog.test.tsx`; full suite **647/647 passing**, `tsc -b` clean, Vite build + `cap sync android` clean.
+
 ## JARVIS ULTRA v3.0 — GitHub Repo Registry, 3-Tier Resolver, Targeted-Default Swarm, Identity Guard & Posting Advisor (`v1.2.52`)
 - **Backup Baseline:** Prior release `v1.2.50` (commit `1e3ae1b`). All existing features, 9 core agents, Dilruba voice ID `06llJPvI62CjqSWOX9Gp`, Voice Lab and updater retained.
 - **Permissions Note:** Zero new Android permissions and no new dependencies (`AndroidManifest.xml` untouched).
