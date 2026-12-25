@@ -5,6 +5,8 @@ import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Build;
@@ -60,6 +62,35 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     public static void setHandoffListener(HandoffListener listener) {
         handoffListener = listener;
+    }
+
+    // ---- Pro Mode: screen-aware live step queue ----
+    public interface ProStatusListener {
+        void onProStatus(String status, int step, int total, boolean done, boolean ok, String message);
+    }
+
+    private static volatile ProStatusListener proStatusListener = null;
+    private static volatile boolean proCancelled = false;
+    private static volatile boolean proRunning = false;
+    private static volatile String proStatus = "";
+    private static final int PRO_MAX_ATTEMPTS = 3;
+    private static final long PRO_SETTLE_MS = 520L;
+    private static final String[] WHATSAPP_PKGS = new String[]{"com.whatsapp", "com.whatsapp.w4b"};
+
+    public static void setProStatusListener(ProStatusListener listener) {
+        proStatusListener = listener;
+    }
+
+    public void cancelProQueue() {
+        proCancelled = true;
+    }
+
+    public boolean isProQueueRunning() {
+        return proRunning;
+    }
+
+    public String proQueueStatus() {
+        return proStatus;
     }
 
     public static UltronAccessibilityService get() {
@@ -1139,8 +1170,9 @@ public class UltronAccessibilityService extends AccessibilityService {
         return best[0];
     }
 
-    /** True once a WhatsApp chat composer input box is visible on screen. */
+    /** True once a WhatsApp chat composer input box is visible on screen in WhatsApp itself. */
     public boolean isWhatsAppChatOpen() {
+        if (!isWhatsAppActive()) return false;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
         for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
@@ -1156,44 +1188,83 @@ public class UltronAccessibilityService extends AccessibilityService {
         return !idLow.contains("search") && r.centerY() > h / 3;
     }
 
-    /** Focus the bottom chat composer (never the top search box), type/paste message, and clear clipboard. */
+    /**
+     * Find the chat message composer ONLY (WhatsApp :id/entry or the lowest
+     * editable below the screen's top third). Never returns a search bar.
+     */
+    private AccessibilityNodeInfo findMessageBoxStrict(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
+            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+            if (nodes != null && !nodes.isEmpty() && nodes.get(0) != null && nodes.get(0).isEnabled()) {
+                return nodes.get(0);
+            }
+        }
+        int h = getResources().getDisplayMetrics().heightPixels;
+        AccessibilityNodeInfo lowest = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
+        if (lowest == null) return null;
+        String idLow = lowest.getViewIdResourceName() == null ? "" : lowest.getViewIdResourceName().toLowerCase();
+        if (idLow.contains("search")) return null;
+        Rect r = new Rect();
+        lowest.getBoundsInScreen(r);
+        if (r.centerY() <= h / 3) return null;
+        String hint = lowest.getHintText() == null ? "" : lowest.getHintText().toString().toLowerCase();
+        String desc = lowest.getContentDescription() == null ? "" : lowest.getContentDescription().toString().toLowerCase();
+        if (hint.contains("search") || desc.contains("search")) return null;
+        return lowest;
+    }
+
+    /** Focus the bottom chat composer (never the top search box), type/paste message, verify, and clear clipboard. */
     public boolean focusAndTypeMessageBox(String text) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
-        AccessibilityNodeInfo box = null;
-        for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
-            List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
-            if (nodes != null && !nodes.isEmpty()) {
-                box = nodes.get(0);
-                break;
-            }
-        }
-        if (box == null) {
-            box = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
-        }
+        AccessibilityNodeInfo box = findMessageBoxStrict(root);
         if (box == null) return false;
         if (PortalSafetyGuard.isSensitiveNode(box)) return false;
         glideCursorToNode(box);
         pulseCursor();
         box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         box.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Bundle clearArgs = new Bundle();
+        clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-        if (box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
-        JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
-        if (ime != null && ime.hasInputConnection()) {
-            JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
-            if (r == JarvisKeyboardIME.InputResult.VERIFIED
-                    || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
-                return true;
+        boolean ok = box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        if (!ok) {
+            JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+            if (ime != null && ime.hasInputConnection()) {
+                JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
+                if (r == JarvisKeyboardIME.InputResult.VERIFIED
+                        || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
+                    ok = true;
+                }
             }
         }
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm == null) return false;
-        cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
-        boolean ok = box.performAction(AccessibilityNodeInfo.ACTION_PASTE);
-        scheduleClipboardClear(cm);
-        return ok;
+        if (!ok) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
+            ok = box.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            scheduleClipboardClear(cm);
+        }
+        if (!ok) return false;
+        SystemClock.sleep(180L);
+        String now = getComposerText();
+        return textsMatch(now, text);
+    }
+
+    private static boolean textsMatch(String a, String b) {
+        if (a == null || b == null) return false;
+        String x = a.trim();
+        String y = b.trim();
+        if (x.isEmpty() || y.isEmpty()) return false;
+        if (x.equalsIgnoreCase(y) || x.toLowerCase().contains(y.toLowerCase()) || y.toLowerCase().contains(x.toLowerCase())) {
+            return true;
+        }
+        String nx = normName(x);
+        String ny = normName(y);
+        return !nx.isEmpty() && !ny.isEmpty() && (nx.equals(ny) || nx.contains(ny) || ny.contains(nx));
     }
 
     private void findComposerRightButton(
@@ -1326,5 +1397,750 @@ public class UltronAccessibilityService extends AccessibilityService {
             if (clickByIdSuffix(n.getChild(i), suffix, depth + 1)) return true;
         }
         return false;
+    }
+
+    // ============================================================================
+    // Pro Mode: screen & app verification + sequential live step queue
+    // ============================================================================
+
+    private static String normName(String s) {
+        if (s == null) return "";
+        return s.toLowerCase()
+                .replaceAll("[^\\p{L}\\p{N}]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static boolean isWhatsAppPkg(String pkg) {
+        if (pkg == null) return false;
+        for (String p : WHATSAPP_PKGS) {
+            if (p.equals(pkg)) return true;
+        }
+        return false;
+    }
+
+    public boolean isWhatsAppActive() {
+        return isWhatsAppPkg(activePackage());
+    }
+
+    private void emitProStatus(String status, int step, int total, boolean done, boolean ok, String message) {
+        proStatus = status == null ? "" : status;
+        ProStatusListener l = proStatusListener;
+        if (l != null) {
+            try {
+                l.onProStatus(proStatus, step, total, done, ok, message == null ? "" : message);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Verify WhatsApp is the active app; if not, launch it, wait ~500ms+ and re-verify. */
+    public boolean ensureWhatsAppActive() {
+        if (isWhatsAppActive()) return true;
+        String pkg = null;
+        PackageManager pm = getPackageManager();
+        for (String p : WHATSAPP_PKGS) {
+            try {
+                if (pm.getLaunchIntentForPackage(p) != null) {
+                    pkg = p;
+                    break;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (pkg == null) pkg = WHATSAPP_PKGS[0];
+        try {
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch == null) return false;
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(launch);
+        } catch (Exception e) {
+            return false;
+        }
+        long deadline = SystemClock.uptimeMillis() + 3600L;
+        while (SystemClock.uptimeMillis() < deadline && !proCancelled) {
+            if (isWhatsAppActive()) {
+                SystemClock.sleep(560L);
+                return isWhatsAppActive();
+            }
+            SystemClock.sleep(250L);
+        }
+        return isWhatsAppActive();
+    }
+
+    private static boolean isGenericHeaderLabel(String low) {
+        if (low.isEmpty()) return true;
+        if (low.matches("^\\d{1,2}[:.]\\d{2}.*$")) return true;
+        return low.equals("whatsapp") || low.equals("chats") || low.equals("chat") || low.equals("calls")
+                || low.equals("updates") || low.equals("communities") || low.equals("settings")
+                || low.equals("search") || low.equals("ask meta ai or search") || low.equals("new chat")
+                || low.equals("meta ai") || low.equals("you") || low.equals("back") || low.equals("menu")
+                || low.equals("more options") || low.equals("camera") || low.equals("video call")
+                || low.equals("voice call") || low.equals("call") || low.equals("attach")
+                || low.equals("emoji") || low.equals("profile photo") || low.equals("status");
+    }
+
+    private static boolean headerMatchesContact(String header, String contact) {
+        String h = normName(header);
+        String c = normName(contact);
+        if (h.isEmpty() || c.isEmpty()) return false;
+        if (h.equals(c) || h.contains(c) || c.contains(h)) return true;
+        String[] tokens = c.split(" ");
+        int hit = 0;
+        int counted = 0;
+        for (String t : tokens) {
+            if (t.length() < 2) continue;
+            counted++;
+            if (h.contains(t)) hit++;
+        }
+        return counted > 0 && hit == counted;
+    }
+
+    /** Visible title in WhatsApp's top app bar (chat contact name or screen title). */
+    public String whatsAppHeaderTitle() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return "";
+        for (String base : new String[]{"com.whatsapp:id/", "com.whatsapp.w4b:id/"}) {
+            for (String suffix : new String[]{"conversation_contact_name", "conversation_title", "title"}) {
+                try {
+                    List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(base + suffix);
+                    if (nodes != null) {
+                        for (AccessibilityNodeInfo n : nodes) {
+                            if (n == null) continue;
+                            String t = n.getText() == null ? "" : n.getText().toString().trim();
+                            if (t.isEmpty() && n.getContentDescription() != null) {
+                                t = n.getContentDescription().toString().trim();
+                            }
+                            if (!t.isEmpty() && !isGenericHeaderLabel(t.toLowerCase())) return t;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        int h = getResources().getDisplayMetrics().heightPixels;
+        ScoredNode best = new ScoredNode();
+        scoreHeaderTitle(root, h, best, 0);
+        if (best.node != null) {
+            String t = best.node.getText() == null ? "" : best.node.getText().toString().trim();
+            if (t.isEmpty() && best.node.getContentDescription() != null) {
+                t = best.node.getContentDescription().toString().trim();
+            }
+            return t;
+        }
+        return "";
+    }
+
+    private void scoreHeaderTitle(AccessibilityNodeInfo n, int screenH, ScoredNode best, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            if (!n.isEditable()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                boolean inTopBand = r.width() > 0 && r.height() > 0
+                        && r.top >= 30 && r.centerY() > screenH * 0.035 && r.centerY() < screenH * 0.20;
+                if (inTopBand) {
+                    String txt = n.getText() == null ? "" : n.getText().toString().trim();
+                    String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+                    String label = !txt.isEmpty() ? txt : desc;
+                    if (!label.isEmpty() && label.length() <= 60) {
+                        String low = label.toLowerCase();
+                        if (!isGenericHeaderLabel(low)) {
+                            String idLow = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase();
+                            int score = 1;
+                            if (idLow.contains("conversation") || idLow.contains("contact")
+                                    || idLow.contains("title") || idLow.contains("name")) score += 6;
+                            if (n.isClickable() || hasClickableParent(n)) score += 2;
+                            if (txt.isEmpty()) score -= 1;
+                            if (score > best.score) {
+                                best.score = score;
+                                best.node = n;
+                                best.bounds = r;
+                            }
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                scoreHeaderTitle(n.getChild(i), screenH, best, depth + 1);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** True when inside a WhatsApp chat with this contact's top header visible. */
+    public boolean isInChatWith(String contact) {
+        if (!isWhatsAppChatOpen()) return false;
+        if (contact == null || contact.trim().isEmpty()) return true;
+        return headerMatchesContact(whatsAppHeaderTitle(), contact);
+    }
+
+    /** Poll until the opened chat's top header matches the contact (or timeout / cancel). */
+    private boolean waitForChatWith(String contact, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(400L, timeoutMs);
+        do {
+            if (isInChatWith(contact)) return true;
+            if (proCancelled) return false;
+            // Wrong chat opened: go back to the list immediately instead of waiting it out.
+            if (isWhatsAppChatOpen() && !headerMatchesContact(whatsAppHeaderTitle(), contact)) {
+                pressAction(GLOBAL_ACTION_BACK);
+                SystemClock.sleep(500L);
+                return false;
+            }
+            SystemClock.sleep(220L);
+        } while (System.currentTimeMillis() < deadline);
+        return isInChatWith(contact);
+    }
+
+    private boolean isWhatsAppChatListVisible() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        if (isWhatsAppChatOpen()) return false;
+        for (String id : new String[]{
+                "com.whatsapp:id/menuitem_search", "com.whatsapp.w4b:id/menuitem_search",
+                "com.whatsapp:id/my_search_bar", "com.whatsapp.w4b:id/my_search_bar"
+        }) {
+            try {
+                List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+                if (nodes != null && !nodes.isEmpty()) return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return findSearchControl(root) != null;
+    }
+
+    /** Return to WhatsApp's Chats list from a chat/other screen, bounded to at most 3 backs. */
+    public boolean ensureWhatsAppChatList() {
+        if (!ensureWhatsAppActive()) return false;
+        for (int i = 0; i < 3; i++) {
+            if (proCancelled) return false;
+            if (isWhatsAppChatOpen()) {
+                pressAction(GLOBAL_ACTION_BACK);
+                SystemClock.sleep(520L);
+                continue;
+            }
+            if (isWhatsAppChatListVisible()) return true;
+            // Not in a chat and not on the list (e.g. contact info / settings): go back once.
+            pressAction(GLOBAL_ACTION_BACK);
+            SystemClock.sleep(520L);
+            if (!isWhatsAppActive()) return ensureWhatsAppActive();
+        }
+        SystemClock.sleep(320L);
+        return isWhatsAppActive() && (!isWhatsAppChatOpen() || isWhatsAppChatListVisible());
+    }
+
+    private AccessibilityNodeInfo findSearchBoxStrict(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        for (String id : new String[]{
+                "com.whatsapp:id/search_src_text", "com.whatsapp.w4b:id/search_src_text",
+                "com.whatsapp:id/search_field", "com.whatsapp:id/search_input",
+                "com.whatsapp:id/search_bar_edit_text", "android:id/search_src_text"
+        }) {
+            try {
+                List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+                if (nodes != null) {
+                    for (AccessibilityNodeInfo n : nodes) {
+                        if (n != null && isEditableNode(n) && !PortalSafetyGuard.isSensitiveNode(n)) return n;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        int h = getResources().getDisplayMetrics().heightPixels;
+        AccessibilityNodeInfo best = null;
+        int bestScore = 0;
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(root);
+        int guard = 0;
+        while (!stack.isEmpty() && guard++ < 800) {
+            AccessibilityNodeInfo cur = stack.remove(stack.size() - 1);
+            if (cur == null) continue;
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                try {
+                    stack.add(cur.getChild(i));
+                } catch (Exception ignored) {
+                }
+            }
+            if (!isEditableNode(cur) || PortalSafetyGuard.isSensitiveNode(cur)) continue;
+            String idLow = cur.getViewIdResourceName() == null ? "" : cur.getViewIdResourceName().toLowerCase();
+            if (idLow.endsWith(":id/entry")) continue; // WhatsApp message composer
+            String hint = cur.getHintText() == null ? "" : cur.getHintText().toString().toLowerCase();
+            String desc = cur.getContentDescription() == null ? "" : cur.getContentDescription().toString().toLowerCase();
+            Rect r = new Rect();
+            try {
+                cur.getBoundsInScreen(r);
+            } catch (Exception ignored) {
+            }
+            if (r.width() <= 0 || r.height() <= 0) continue;
+            boolean searchWords = idLow.contains("search") || hint.contains("search") || desc.contains("search");
+            boolean topArea = r.centerY() < h * 0.34;
+            int score = 0;
+            if (searchWords) score += 10;
+            if (topArea) score += 4;
+            if (r.centerY() > h * 0.45) score -= 10;
+            if (score > bestScore) {
+                bestScore = score;
+                best = cur;
+            }
+        }
+        return best;
+    }
+
+    /** Type into the SEARCH bar only (never the chat message box). Taps the search icon first if needed. */
+    public boolean focusAndTypeSearchBox(String text) {
+        if (text == null || text.trim().isEmpty()) return false;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo box = findSearchBoxStrict(root);
+        if (box == null) {
+            if (!tapSearchBar()) return false;
+            SystemClock.sleep(640L);
+            root = getRootInActiveWindow();
+            box = findSearchBoxStrict(root);
+            if (box == null) {
+                SystemClock.sleep(260L);
+                root = getRootInActiveWindow();
+                box = findSearchBoxStrict(root);
+            }
+        }
+        if (box == null || PortalSafetyGuard.isSensitiveNode(box)) return false;
+        glideCursorToNode(box);
+        pulseCursor();
+        box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        box.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Bundle clearArgs = new Bundle();
+        clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        boolean ok = box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        if (!ok) {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
+                    ok = box.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                    scheduleClipboardClear(cm);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!ok) return false;
+        SystemClock.sleep(160L);
+        AccessibilityNodeInfo root2 = getRootInActiveWindow();
+        AccessibilityNodeInfo box2 = findSearchBoxStrict(root2);
+        if (box2 == null) return true;
+        CharSequence now = box2.getText();
+        String nowStr = now == null ? "" : now.toString().trim();
+        return nowStr.isEmpty() || textsMatch(nowStr, text);
+    }
+
+    private void scoreClickNode(AccessibilityNodeInfo n, String lowQuery, ScoredNode best, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            if (!n.isEditable()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0 && !isHeaderOrSearchNode(n, r)) {
+                    String txt = n.getText() == null ? "" : n.getText().toString().trim();
+                    String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+                    String label = !txt.isEmpty() ? txt : desc;
+                    String low = label.toLowerCase();
+                    if (!label.isEmpty() && lowQuery != null && !lowQuery.isEmpty()) {
+                        int score = 0;
+                        if (low.equals(lowQuery)) score = 100;
+                        else if (low.startsWith(lowQuery)) score = 82;
+                        else if (low.contains(lowQuery)) score = 64;
+                        else if (lowQuery.length() >= 4 && low.contains(lowQuery.split(" ")[0])) score = 34;
+                        if (score > 0) {
+                            // Prefer compact labels (avoid tapping a whole paragraph containing the word).
+                            if (low.length() > lowQuery.length() + 36) score -= 25;
+                            String idLow = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase();
+                            if (isContactRowId(idLow)) score += 16;
+                            if (n.isClickable() || hasClickableParent(n)) score += 8;
+                            if (score > best.score) {
+                                best.score = score;
+                                best.node = n;
+                                best.bounds = r;
+                            }
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                scoreClickNode(n.getChild(i), lowQuery, best, depth + 1);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Click a visible node whose text/contentDescription matches (case-insensitive, partial). */
+    public boolean clickVisibleMatch(String query) {
+        if (query == null || query.trim().isEmpty()) return false;
+        String lowQuery = query.trim().toLowerCase();
+        // Contact rows get the proven Order-Bot selector first.
+        if (tapBestContactRow(query)) return true;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        ScoredNode best = new ScoredNode();
+        scoreClickNode(root, lowQuery, best, 0);
+        if (best.node == null) return false;
+        if (clickSelfOrParent(best.node)) return true;
+        if (best.bounds != null && best.bounds.width() > 0 && best.bounds.height() > 0) {
+            return tap(best.bounds.centerX(), best.bounds.centerY());
+        }
+        return false;
+    }
+
+    /** Search a contact inside WhatsApp's search bar, tap the result, and verify the chat header. */
+    private boolean searchAndOpenContact(String contact) {
+        if (contact == null || contact.trim().isEmpty()) return false;
+        if (!ensureWhatsAppChatList()) return false;
+        if (!tapSearchBar()) {
+            SystemClock.sleep(450L);
+            if (!tapSearchBar()) return false;
+        }
+        SystemClock.sleep(640L);
+        if (!focusAndTypeSearchBox(contact)) {
+            if (!tapSearchBar()) return false;
+            SystemClock.sleep(600L);
+            if (!focusAndTypeSearchBox(contact)) return false;
+        }
+        long deadline = System.currentTimeMillis() + 3600L;
+        while (System.currentTimeMillis() < deadline && !proCancelled) {
+            SystemClock.sleep(420L);
+            if (tapBestContactRow(contact)) {
+                return waitForChatWith(contact, 2800L);
+            }
+        }
+        return false;
+    }
+
+    /** Open a WhatsApp chat for contact with clean search + header verification (up to 3 attempts). */
+    public boolean openChatWithVerification(String contact) {
+        if (contact == null || contact.trim().isEmpty()) return isWhatsAppChatOpen();
+        if (!ensureWhatsAppActive()) return false;
+        for (int attempt = 0; attempt < PRO_MAX_ATTEMPTS; attempt++) {
+            if (proCancelled) return false;
+            if (isInChatWith(contact)) return true;
+            if (searchAndOpenContact(contact)) return true;
+            if (!isWhatsAppActive()) ensureWhatsAppActive();
+        }
+        return isInChatWith(contact);
+    }
+
+    private boolean proFindAndClick(String text, boolean whatsapp, String contact, int attempt) {
+        if (text == null || text.trim().isEmpty()) return false;
+        boolean contactTarget = whatsapp && contact != null && !contact.trim().isEmpty()
+                && headerMatchesContact(contact, text);
+        if (whatsapp) {
+            if (!ensureWhatsAppActive()) return false;
+            if (contactTarget && isWhatsAppChatOpen()) {
+                if (isInChatWith(text)) return true;
+                // Wrong chat is open: go Back to the Chats list, re-read root, then find target.
+                pressAction(GLOBAL_ACTION_BACK);
+                SystemClock.sleep(540L);
+            }
+        }
+        if (clickVisibleMatch(text)) {
+            if (contactTarget) {
+                if (waitForChatWith(text, 2400L)) return true;
+            } else {
+                return true;
+            }
+        }
+        if (contactTarget && attempt >= PRO_MAX_ATTEMPTS) {
+            return searchAndOpenContact(text);
+        }
+        if (attempt < PRO_MAX_ATTEMPTS) {
+            boolean scrolled = scroll("forward");
+            SystemClock.sleep(520L);
+            if (scrolled && clickVisibleMatch(text)) {
+                if (contactTarget) {
+                    return waitForChatWith(text, 2400L);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean proTypeInBox(String text, String box, boolean whatsapp, String contact) {
+        if (text == null || text.trim().isEmpty()) return false;
+        boolean searchBox = box != null && box.toLowerCase().contains("search");
+        if (searchBox) {
+            if (whatsapp) {
+                if (!ensureWhatsAppActive()) return false;
+                if (isWhatsAppChatOpen()) {
+                    pressAction(GLOBAL_ACTION_BACK);
+                    SystemClock.sleep(520L);
+                }
+            }
+            return focusAndTypeSearchBox(text);
+        }
+        // Message box: never fall back to a search bar or a different chat.
+        if (whatsapp) {
+            if (!ensureWhatsAppActive()) return false;
+            if (!isWhatsAppChatOpen()) {
+                if (contact != null && !contact.trim().isEmpty() && openChatWithVerification(contact)) {
+                    // Chat with verified header is open now.
+                } else {
+                    return false;
+                }
+            } else if (contact != null && !contact.trim().isEmpty() && !isInChatWith(contact)) {
+                if (!openChatWithVerification(contact)) return false;
+            }
+            if (!isWhatsAppChatOpen()) return false;
+        }
+        boolean typed = focusAndTypeMessageBox(text);
+        if (!typed) return false;
+        SystemClock.sleep(160L);
+        String now = getComposerText();
+        return !now.isEmpty() && textsMatch(now, text);
+    }
+
+    /** Click Send, then verify BOTH that the click fired AND the message box cleared. */
+    public boolean clickSendAndVerify() {
+        if (!isWhatsAppActive()) return false;
+        if (!isWhatsAppChatOpen()) return false;
+        String before = getComposerText();
+        if (before.isEmpty()) {
+            SystemClock.sleep(160L);
+            before = getComposerText();
+        }
+        if (before.isEmpty()) return false; // nothing verified in composer -> never claim sent
+        for (int attempt = 0; attempt < PRO_MAX_ATTEMPTS; attempt++) {
+            if (proCancelled) return false;
+            boolean clicked = clickSendButton();
+            if (!clicked) {
+                SystemClock.sleep(320L);
+                continue;
+            }
+            SystemClock.sleep(attempt == 0 ? 460L : 380L);
+            String after = getComposerText();
+            if (after.isEmpty()) return true; // verified: composer cleared
+        }
+        return false;
+    }
+
+    private boolean proClickSend(boolean whatsapp, String contact) {
+        if (whatsapp) {
+            if (!ensureWhatsAppActive()) return false;
+            if (!isWhatsAppChatOpen()) return false;
+            if (contact != null && !contact.trim().isEmpty() && !isInChatWith(contact)) {
+                // Never send in the wrong chat.
+                return false;
+            }
+        }
+        return clickSendAndVerify();
+    }
+
+    private String screenSignature() {
+        String pkg = activePackage();
+        String text = screenText();
+        return (pkg == null ? "" : pkg) + "|" + (text == null ? 0 : text.hashCode()) + ":" + (text == null ? 0 : text.length());
+    }
+
+    private static String proStepStatus(int index, int total, String action, String text, String box, String contact) {
+        String prefix = "Step " + index + "/" + total + ": ";
+        String who = contact == null ? "" : contact.trim();
+        if ("BACK".equals(action)) return prefix + "Back...";
+        if ("HOME".equals(action)) return prefix + "Home...";
+        if ("SCROLL_DOWN".equals(action)) {
+            return prefix + "Scrolling" + (who.isEmpty() ? "" : " for " + who) + "...";
+        }
+        if ("SCROLL_UP".equals(action)) {
+            return prefix + "Scrolling up" + (who.isEmpty() ? "" : " for " + who) + "...";
+        }
+        if ("OPEN_WHATSAPP".equals(action)) return prefix + "Opening WhatsApp...";
+        if ("FIND_AND_CLICK".equals(action)) return prefix + "Looking for " + (text == null ? "" : text.trim()) + "...";
+        if ("TYPE_IN_BOX".equals(action)) {
+            boolean search = box != null && box.toLowerCase().contains("search");
+            return prefix + (search ? "Typing in search bar..." : "Typing message...");
+        }
+        if ("CLICK_SEND".equals(action)) return prefix + "Sending...";
+        return prefix + "Working...";
+    }
+
+    private static String proStepFailure(String action, String text, String box, String contact) {
+        if ("FIND_AND_CLICK".equals(action)) {
+            String target = text == null ? "" : text.trim();
+            if (target.isEmpty()) target = contact == null ? "Target" : contact.trim();
+            return target + " nahi mila, kripya manually check karein.";
+        }
+        if ("TYPE_IN_BOX".equals(action)) {
+            if (box != null && box.toLowerCase().contains("search")) {
+                return "Search bar nahi mila, kripya manually check karein.";
+            }
+            return "Message box nahi mila, kripya manually check karein.";
+        }
+        if ("CLICK_SEND".equals(action)) {
+            return "Send nahi hua — message box clear nahi hua, kripya manually check karein.";
+        }
+        if ("OPEN_WHATSAPP".equals(action)) {
+            return "WhatsApp open nahi ho paya, kripya manually check karein.";
+        }
+        if ("BACK".equals(action)) return "Back action nahi hua.";
+        if ("SCROLL_DOWN".equals(action) || "SCROLL_UP".equals(action)) return "Screen scroll nahi hua.";
+        return "Live action poora nahi hua.";
+    }
+
+    private boolean executeProStep(String action, String text, String box, boolean whatsapp,
+                                   String contact, int attempt, int index, int total) {
+        switch (action) {
+            case "BACK":
+                return pressAction(GLOBAL_ACTION_BACK);
+            case "HOME":
+                return pressAction(GLOBAL_ACTION_HOME);
+            case "SCROLL_DOWN":
+                return scroll("forward");
+            case "SCROLL_UP":
+                return scroll("back");
+            case "OPEN_WHATSAPP":
+                return ensureWhatsAppActive();
+            case "FIND_AND_CLICK":
+                return proFindAndClick(text, whatsapp, contact, attempt);
+            case "TYPE_IN_BOX":
+                return proTypeInBox(text, box, whatsapp, contact);
+            case "CLICK_SEND":
+                return proClickSend(whatsapp, contact);
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Sequential live action queue: ONE step at a time -> settle 400-700ms ->
+     * re-read rootInActiveWindow / verify -> next step. Max 3 attempts per step.
+     * Returns {ok, cancelled, message, stepsRun, total, lastAction}.
+     */
+    public JSONObject runStepQueue(JSONArray steps, String appHint, String contact) {
+        JSONObject out = new JSONObject();
+        int total = steps == null ? 0 : steps.length();
+        if (steps == null || total == 0) {
+            try {
+                out.put("ok", false);
+                out.put("cancelled", false);
+                out.put("message", "Koi live step nahi mila.");
+                out.put("stepsRun", 0);
+                out.put("total", 0);
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+        proCancelled = false;
+        proRunning = true;
+        String contactName = contact == null ? "" : contact.trim();
+        String hint = appHint == null ? "" : appHint.trim().toLowerCase();
+        boolean whatsapp = hint.contains("whatsapp");
+        if (!whatsapp) {
+            for (int i = 0; i < total; i++) {
+                JSONObject s = steps.optJSONObject(i);
+                if (s == null) continue;
+                String a = s.optString("action", "").toUpperCase();
+                if ("CLICK_SEND".equals(a) || "OPEN_WHATSAPP".equals(a)) {
+                    whatsapp = true;
+                    break;
+                }
+            }
+        }
+        int completed = 0;
+        String failMessage = "";
+        boolean cancelled = false;
+        boolean didSend = false;
+        String lastAction = "";
+        String firstAction = "";
+        JSONObject firstStep = steps.optJSONObject(0);
+        if (firstStep != null) firstAction = firstStep.optString("action", "").toUpperCase();
+        try {
+            // Pre-launch WhatsApp before app-specific steps, but never before a leading BACK:
+            // launching then immediately pressing Back would just exit WhatsApp again.
+            // Every WhatsApp-specific step still re-verifies the live package + header itself.
+            if (whatsapp && !"BACK".equals(firstAction)) {
+                emitProStatus("Checking WhatsApp...", 0, total, false, false, "");
+                if (!ensureWhatsAppActive()) {
+                    failMessage = "WhatsApp open nahi ho paya, kripya manually check karein.";
+                }
+            }
+            if (failMessage.isEmpty()) {
+                for (int i = 0; i < total; i++) {
+                    if (proCancelled) {
+                        cancelled = true;
+                        failMessage = "Live action cancel kar diya.";
+                        break;
+                    }
+                    JSONObject st = steps.optJSONObject(i);
+                    String action = st == null ? "" : st.optString("action", "").toUpperCase();
+                    String text = st == null ? "" : st.optString("text", st.optString("value", ""));
+                    String box = st == null ? "" : st.optString("box", st.optString("mode", ""));
+                    if ("TYPE_IN_BOX".equals(action) && box.isEmpty()) {
+                        box = (text != null && text.toLowerCase().contains("search")) ? "search" : "message";
+                    }
+                    lastAction = action;
+                    String status = proStepStatus(i + 1, total, action, text, box, contactName);
+                    emitProStatus(status, i + 1, total, false, false, "");
+                    int maxAttempts = "CLICK_SEND".equals(action) ? 1 : PRO_MAX_ATTEMPTS;
+                    boolean ok = false;
+                    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                        if (proCancelled) {
+                            cancelled = true;
+                            break;
+                        }
+                        String beforeSig = screenSignature();
+                        ok = executeProStep(action, text, box, whatsapp, contactName, attempt, i + 1, total);
+                        if (ok) {
+                            // Wait 400-700ms and re-read rootInActiveWindow before the next step.
+                            SystemClock.sleep(PRO_SETTLE_MS + (attempt * 45L));
+                            AccessibilityNodeInfo afterRoot = getRootInActiveWindow();
+                            if (afterRoot == null && !"CLICK_SEND".equals(action)) ok = false;
+                            String afterSig = screenSignature();
+                            boolean verifyChange = "BACK".equals(action) || "SCROLL_DOWN".equals(action)
+                                    || "SCROLL_UP".equals(action);
+                            if (verifyChange && beforeSig.equals(afterSig) && attempt < maxAttempts) {
+                                ok = false; // step did not change the screen: retry, never loop forever
+                            }
+                        } else {
+                            SystemClock.sleep(320L);
+                        }
+                        if (!ok && attempt < maxAttempts && !proCancelled) {
+                            emitProStatus(status + " (retry " + attempt + "/" + (maxAttempts - 1) + ")",
+                                    i + 1, total, false, false, "");
+                        }
+                    }
+                    if (cancelled || proCancelled) {
+                        cancelled = true;
+                        failMessage = "Live action cancel kar diya.";
+                        break;
+                    }
+                    if (!ok) {
+                        failMessage = proStepFailure(action, text, box, contactName);
+                        break;
+                    }
+                    completed = i + 1;
+                    if ("CLICK_SEND".equals(action)) didSend = true;
+                }
+            }
+        } catch (Exception e) {
+            failMessage = "Live action error: " + (e.getMessage() == null ? "unknown" : e.getMessage());
+        } finally {
+            proRunning = false;
+            proCancelled = false;
+        }
+        boolean success = failMessage.isEmpty() && completed >= total;
+        String message;
+        if (cancelled) message = "Live action cancel kar diya.";
+        else if (!success) message = failMessage.isEmpty() ? "Live action poora nahi hua." : failMessage;
+        else message = didSend ? "Bhej diya." : "Kaam ho gaya.";
+        try {
+            out.put("ok", success);
+            out.put("cancelled", cancelled);
+            out.put("message", message);
+            out.put("stepsRun", completed);
+            out.put("total", total);
+            out.put("lastAction", lastAction);
+            out.put("sent", didSend && success);
+        } catch (Exception ignored) {
+        }
+        emitProStatus(message, completed, total, true, success, message);
+        return out;
     }
 }

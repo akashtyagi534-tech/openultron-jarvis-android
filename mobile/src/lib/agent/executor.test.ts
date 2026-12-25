@@ -176,6 +176,29 @@ describe('executor — honest real-tool behaviour', () => {
     expect(reply.text).not.toContain('Bhej doon?');
   });
 
+  it('never claims "Bhej diya" unless native send verification passes', async () => {
+    mocked.whatsappCompose.mockResolvedValue(undefined);
+    mocked.whatsappSend.mockResolvedValueOnce({ sent: false, cleared: false });
+    const failed = await runIntent(
+      { kind: 'whatsapp', to: 'Amit', message: 'hi', send: false },
+      { confirm: async () => true },
+    );
+    expect(failed.text).toContain('Send verify nahi hua');
+    expect(failed.text).not.toContain('Bhej diya');
+
+    mocked.whatsappSend.mockRejectedValueOnce(new Error('Send nahi hua — message box clear nahi hua.'));
+    const rejected = await runIntent(
+      { kind: 'whatsapp', to: 'Amit', message: 'hi', send: false },
+      { confirm: async () => true },
+    );
+    expect(rejected.text).toContain('Send nahi hua');
+    expect(rejected.text).not.toContain('Bhej diya');
+
+    mocked.whatsappSend.mockResolvedValueOnce({ sent: true, cleared: true });
+    const ok = await runIntent({ kind: 'whatsapp', to: 'Amit', message: 'hi', send: false }, { confirm: async () => true });
+    expect(ok.text).toBe('Bhej diya.');
+  });
+
   it('suggests a likely app for a misheard app name', async () => {
     const reply = await runIntent({
       kind: 'openUnknown',

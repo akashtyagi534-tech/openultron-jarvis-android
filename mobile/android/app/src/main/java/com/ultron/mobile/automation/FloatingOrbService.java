@@ -88,6 +88,17 @@ public class FloatingOrbService extends Service {
         stopLoopListener = r;
     }
 
+    /** Live AccessibilityService connection state, so the orb never looks alive while automation is off. */
+    public static boolean isAccessibilitySynced() {
+        return UltronAccessibilityService.get() != null;
+    }
+
+    /** Short, clean Pro Mode status line on the overlay (never raw accessibility label dumps). */
+    public static void setLiveStatus(String line, boolean active) {
+        voiceState = active ? "THINKING" : "IDLE";
+        updateHud("PRO MODE", line == null ? "" : line, "#22e6ff", active && line != null && !line.trim().isEmpty());
+    }
+
     /** Show/hide a crisp 1-tap STOP pill floating over games/apps while Visual Agent runs. */
     public static void setVisualLoopActive(boolean active, String label) {
         visualLoopActive = active;
@@ -366,7 +377,11 @@ public class FloatingOrbService extends Service {
             long t = android.os.SystemClock.uptimeMillis();
             float pulse = (float) (0.5 + 0.5 * Math.sin(t / 180.0));
             int base = FloatingOrbService.accent;
-            if ("SPEAKING".equals(st)) {
+            boolean accessibilityLive = FloatingOrbService.isAccessibilitySynced();
+            if (!accessibilityLive) {
+                // Synced with AccessibilityService.get(): dim neutral orb when automation is disconnected.
+                base = Color.rgb(120, 128, 145);
+            } else if ("SPEAKING".equals(st)) {
                 // Locked-mic indicator: warm rose/crimson ring so Boss sees mic is locked during TTS.
                 base = Color.rgb(255, 72, 118);
             } else if ("THINKING".equals(st)) {
@@ -410,6 +425,11 @@ public class FloatingOrbService extends Service {
                 ring.setStrokeWidth((("LISTENING".equals(st) ? 2.6f : 2f)) * getResources().getDisplayMetrics().density);
                 ring.setColor(Color.argb("LISTENING".equals(st) ? 240 : 200, Color.red(base), Color.green(base), Color.blue(base)));
                 canvas.drawCircle(r, r, r * ("LISTENING".equals(st) ? 0.90f + 0.04f * pulse : 0.9f), ring);
+            }
+            if (!accessibilityLive) {
+                ring.setStrokeWidth(1.6f * getResources().getDisplayMetrics().density);
+                ring.setColor(Color.argb(150, 170, 176, 190));
+                canvas.drawLine(r * 0.66f, r * 0.66f, r * 1.34f, r * 1.34f, ring);
             }
             // Battery saver: throttle orb redraw to 1 Hz while IDLE, 60ms (~16 fps) while active.
             long nextDelay = "IDLE".equals(st) ? 1000L : 60L;

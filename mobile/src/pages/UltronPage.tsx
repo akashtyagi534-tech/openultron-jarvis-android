@@ -24,7 +24,7 @@ import { SuperAgent } from '../components/SuperAgent';
 import { JOIN_WAR_ROOM_EVENT, WAR_ROOM_OPEN_EVENT, onOpenJarvis, onOrbVoice, type JarvisTab, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
 import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
-import { voiceLoop } from '../lib/voice/loop';
+import { cleanSpokenReply, voiceLoop } from '../lib/voice/loop';
 import { parseCommand, yesNo } from '../lib/voice/commands';
 import {
   formatClipDuration,
@@ -302,6 +302,7 @@ export function UltronPage() {
     setPendingAction(v);
   }, []);
   const [bgRunning, setBgRunning] = useState(false);
+  const [accessibilityLive, setAccessibilityLive] = useState(false);
   const bgBusyRef = useRef(false);
   const [agentsSubTab, setAgentsSubTab] = useState<'agents' | 'meet' | 'board' | 'knowledge'>('agents');
   const [autoStartMeet, setAutoStartMeet] = useState<'standup' | 'cocreate' | null>(null);
@@ -1122,10 +1123,14 @@ export function UltronPage() {
         spokenRef.current = shown;
         replyRef.current = shown;
         go('speaking');
+        // Never read raw accessibility label dumps aloud; keep only short clean speech.
+        const spoken = cleanSpokenReply(shown, 600);
         if (onPhone()) {
-          await speakAsAgent(shown, agentId ?? getActiveAgentId(), /[\u0900-\u097f]/.test(shown) ? 'hi-IN' : s.lang).catch(() => undefined);
-        } else {
-          await playBrowser(shown, runId);
+          if (spoken) {
+            await speakAsAgent(spoken, agentId ?? getActiveAgentId(), /[\u0900-\u097f]/.test(spoken) ? 'hi-IN' : s.lang).catch(() => undefined);
+          }
+        } else if (spoken) {
+          await playBrowser(spoken, runId);
         }
         if (runId !== runIdRef.current) return;
         markSpoke();
@@ -1176,7 +1181,11 @@ export function UltronPage() {
             const res = await startPendingRepeatTap();
             await localReply(res.summary);
           } else if (currentPending === 'sendWhatsApp') {
-            await UltronAutomation.whatsappSend();
+            const sent = await UltronAutomation.whatsappSend();
+            if (sent && (sent.sent === false || sent.cleared === false)) {
+              await localReply('Send verify nahi hua — message box clear nahi hua, kripya manually check karein.');
+              return;
+            }
             await localReply('Bhej diya.');
           } else if (currentPending === 'sendInstagram') {
             await UltronAutomation.instagramSend();
@@ -1583,7 +1592,9 @@ export function UltronPage() {
       spokenRef.current = shown;
       go('speaking');
       const activeSpeaker = getActiveAgentId();
-      for (const part of chunkForSmoothSpeech(shown, 250)) {
+      // Speak only clean text — strip raw accessibility label dumps (e.g. "Radio Group All filter, 99+...").
+      const spoken = cleanSpokenReply(shown, 600);
+      for (const part of spoken ? chunkForSmoothSpeech(spoken, 250) : []) {
         if (runId !== runIdRef.current) return;
         if (onPhone()) {
           await speakAsAgent(part, activeSpeaker, /[\u0900-\u097f]/.test(part) ? 'hi-IN' : s.lang).catch(() => undefined);
@@ -1630,7 +1641,11 @@ export function UltronPage() {
           const res = await startPendingRepeatTap();
           void announce(res.summary);
         } else if (action === 'sendWhatsApp') {
-          await UltronAutomation.whatsappSend();
+          const sent = await UltronAutomation.whatsappSend();
+          if (sent && (sent.sent === false || sent.cleared === false)) {
+            void announce('Send verify nahi hua — message box clear nahi hua, kripya manually check karein.');
+            return;
+          }
           void announce('Bhej diya.');
         } else if (action === 'sendInstagram') {
           await UltronAutomation.instagramSend();
@@ -1914,13 +1929,18 @@ export function UltronPage() {
       void Promise.all([
         UltronAutomation.jarvisStatus().catch(() => null),
         UltronAutomation.orbStatus().catch(() => null),
-      ]).then(([j, o]) => setBgRunning(!!(j?.running || o?.running)));
+      ]).then(([j, o]) => {
+        setBgRunning(!!(j?.running || o?.running));
+        // Live sync with AccessibilityService.get() != null so the orb/toggle never lies.
+        setAccessibilityLive(!!o?.accessibility);
+      });
     };
     sync();
     const stopSub = UltronAutomation.addListener('visualAgentStop', () => {
       cancelRiskyCountdown();
       stopVisualAgent();
-      say({ role: 'system', text: 'Visual Agent STOP button dabaya gaya — ruk gaya.' });
+      void UltronAutomation.cancelProQueue?.().catch(() => undefined);
+      say({ role: 'system', text: 'Live action STOP button dabaya gaya — ruk gaya.' });
     });
     const id = window.setInterval(sync, 12000);
     return () => {
@@ -2270,6 +2290,7 @@ export function UltronPage() {
         UltronAutomation.jarvisStatus().catch(() => null),
         UltronAutomation.orbStatus().catch(() => null),
       ]);
+      setAccessibilityLive(!!o?.accessibility);
       const liveRunning = !!(j?.running || o?.running);
       if (liveRunning) {
         await voiceLoop.stop().catch(() => undefined);
@@ -2281,7 +2302,14 @@ export function UltronPage() {
       await voiceLoop.start(jpRef.current.wakeWord);
       await UltronAutomation.showOrb().catch(() => undefined);
       setBgRunning(true);
-      say({ role: 'system', text: 'Continuous background voice + orb active across apps.' });
+      const after = await UltronAutomation.orbStatus().catch(() => null);
+      if (after) setAccessibilityLive(!!after.accessibility);
+      say({
+        role: 'system',
+        text: after?.accessibility
+          ? 'Continuous background voice + orb active across apps.'
+          : 'Background voice + orb active, par Accessibility service OFF hai — live screen actions ke liye Settings me On karein.',
+      });
     } catch (e) {
       say({ role: 'system', text: `Background mic/orb start failed: ${(e as Error)?.message || String(e)}` });
     } finally {
@@ -2302,8 +2330,14 @@ export function UltronPage() {
       const r = await readScreen().catch(() => null);
       if (r?.text) {
         const shown = `Screen text (${r.pkg}): ${r.text.slice(0, 400)}`;
-        say({ role: 'ultron', text: shown });
-        void speakAsAgent(shown, activeId, jpRef.current.ttsLang);
+        const spoken = cleanSpokenReply(shown, 500);
+        if (spoken) {
+          say({ role: 'ultron', text: shown });
+          void speakAsAgent(spoken, activeId, jpRef.current.ttsLang);
+        } else {
+          // Raw accessibility label dump — never read it aloud.
+          say({ role: 'system', text: 'Screen labels raw hain — saaf text nahi mila. Screen Vision try karein.' });
+        }
       } else {
         say({ role: 'system', text: 'Screen Vision failed — Accessibility ya MediaProjection permission enable karo.' });
       }
@@ -2796,6 +2830,7 @@ export function UltronPage() {
                 void onScreenVision();
               }}
               bgRunning={bgRunning}
+              accessibilityLive={accessibilityLive}
               onToggleBgService={() => void toggleBgService()}
               brainMode={extPrefs.brainMode}
               onToggleBrainMode={() => {

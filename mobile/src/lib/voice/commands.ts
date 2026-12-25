@@ -18,7 +18,7 @@ import {
 } from '../agents/registry';
 import { routeTaskAgent } from '../agents/taskRouting';
 import { autocorrectTranscriptText } from './autocorrect';
-import { matchLocalCommand } from './localRouter';
+import { matchLocalCommand, type ProLiveStep } from './localRouter';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -101,6 +101,7 @@ export type Intent =
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'nav'; action: 'back' | 'home' }
   | { kind: 'searchType'; text: string; mode: 'search' | 'type' }
+  | { kind: 'liveQueue'; steps: ProLiveStep[]; app?: 'whatsapp'; contact?: string }
   | { kind: 'pressSend' }
   | { kind: 'mediaGesture'; action: 'like' | 'togglePlay' }
   | { kind: 'autonomousGoal'; goal: string }
@@ -233,6 +234,14 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     }
     if (localCommand.kind === 'search_type') {
       return { kind: 'searchType', text: localCommand.text, mode: localCommand.mode };
+    }
+    if (localCommand.kind === 'step_queue') {
+      return {
+        kind: 'liveQueue',
+        steps: localCommand.steps,
+        ...(localCommand.app ? { app: localCommand.app } : {}),
+        ...(localCommand.contact ? { contact: localCommand.contact } : {}),
+      };
     }
   }
 

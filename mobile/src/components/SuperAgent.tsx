@@ -159,7 +159,7 @@ type MicState = 'granted' | 'denied' | 'prompt' | 'unknown';
 export function OnboardingChecklist() {
   useLang();
   const [status, setStatus] = useState<AutomationStatus | null>(null);
-  const [orb, setOrb] = useState<{ permission: boolean; running: boolean } | null>(null);
+  const [orb, setOrb] = useState<{ permission: boolean; running: boolean; accessibility?: boolean } | null>(null);
   const [batteryOk, setBatteryOk] = useState<boolean>(false);
   const [poolCount, setPoolCount] = useState<number | null>(null);
   const [mic, setMic] = useState<MicState>('unknown');
@@ -330,7 +330,7 @@ function VoiceTab() {
   useLang();
   const [ls, setLs] = useState<LoopState>(() => voiceLoop.getState());
   const [status, setStatus] = useState<JarvisStatus | null>(null);
-  const [orb, setOrb] = useState<{ permission: boolean; running: boolean } | null>(null);
+  const [orb, setOrb] = useState<{ permission: boolean; running: boolean; accessibility?: boolean } | null>(null);
   const [prefs, setPrefs] = useState<JarvisSettings>(loadJarvisSettings);
   const [nameDraft, setNameDraft] = useState(() => loadJarvisSettings().assistantName);
   const [text, setText] = useState('');
@@ -726,6 +726,15 @@ function VoiceTab() {
             <span className={orb?.running ? 'sa-dot on' : 'sa-dot'} />
             <span>
               {bi('Orb', 'Orb')}: <b>{orb?.running ? bi('showing', 'dikh raha hai') : bi('hidden', 'chhupa hai')}</b>
+            </span>
+            <span className={orb?.accessibility ? 'sa-dot on' : 'sa-dot'} />
+            <span>
+              {bi('Accessibility', 'Accessibility')}:{' '}
+              <b>
+                {orb?.accessibility
+                  ? bi('connected (live)', 'connected (live)')
+                  : bi('off — live actions need it', 'off — live actions ke liye On karo')}
+              </b>
             </span>
           </div>
           <div className="sa-row">

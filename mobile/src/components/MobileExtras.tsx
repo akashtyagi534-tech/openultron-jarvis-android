@@ -47,6 +47,8 @@ const when = (ts: number): string =>
 export type MobileExtrasProps = {
   onScreenVision?: () => void;
   bgRunning?: boolean;
+  /** Live AccessibilityService.get() != null sync from native orbStatus(). */
+  accessibilityLive?: boolean;
   onToggleBgService?: () => void;
   brainMode?: 'cloud' | 'privacy';
   onToggleBrainMode?: () => void;
@@ -99,9 +101,19 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
               </button>
             )}
             {p.onToggleBgService && (
-              <button type="button" className="mx-secondary" onClick={p.onToggleBgService}>
+              <button
+                type="button"
+                className="mx-secondary"
+                data-accessibility={p.accessibilityLive ? 'live' : 'off'}
+                onClick={p.onToggleBgService}
+              >
                 {p.bgRunning ? 'Orb + BG voice: ON' : 'Orb + BG voice: OFF'}
               </button>
+            )}
+            {p.onToggleBgService && !p.accessibilityLive && (
+              <p className="mx-hint" role="status">
+                Accessibility service OFF hai — orb dikhega par live screen actions tab tak nahi chalenge. Settings me Ultron On karein.
+              </p>
             )}
             {p.onToggleBrainMode && (
               <button type="button" className="mx-secondary" onClick={p.onToggleBrainMode}>

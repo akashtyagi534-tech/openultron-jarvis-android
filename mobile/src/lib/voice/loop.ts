@@ -56,11 +56,47 @@ const short = (s: string, n = 220): string => (s.length > n ? `${s.slice(0, n)}�
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+const ACCESSIBILITY_JUNK_RE =
+  /\b(?:radio\s*group|unselected|not\s*selected|checkbox|switch|toggle|tab\s*\d?|button|all\s*filter|filter|unread|99\+|notifications?|content\s*description|view\s*id|clickable|scrollable|editable|enabled|disabled|selected)\b/i;
+
+/** True when text looks like a raw accessibility label dump instead of a human reply. */
+export function isAccessibilityLabelJunk(text: string): boolean {
+  const raw = (text || '').trim();
+  if (!raw) return false;
+  const hits = raw.match(new RegExp(ACCESSIBILITY_JUNK_RE.source, 'gi')) || [];
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (/^(?:radio\s*group|all\s*filter|99\+)/i.test(raw)) return true;
+  return hits.length >= 2 || (hits.length >= 1 && tokens.length > 24);
+}
+
+/**
+ * Never read raw accessibility label dumps aloud. Keeps short clean status
+ * lines and final results intact; strips junk label lines from screen dumps.
+ */
+export function cleanSpokenReply(text: string, maxLen = 320): string {
+  const raw = (text || '').replace(/\r/g, '').trim();
+  if (!raw) return '';
+  if (!isAccessibilityLabelJunk(raw)) return short(raw.replace(/\s+/g, ' '), maxLen);
+  const lines = raw
+    .split(/\n+/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(
+      (l) =>
+        l.length >= 2 &&
+        l.length <= 140 &&
+        !isAccessibilityLabelJunk(l) &&
+        !/^[•\-–—\d\s+.,:;()/]+$/.test(l) &&
+        !/^(?:all|chat|chats|status|updates|calls|communities)$/i.test(l),
+    );
+  return lines.length ? short(lines.slice(0, 2).join('. '), maxLen) : '';
+}
+
 export class VoiceLoop {
   private running = false;
   private wake = true;
   private handle?: PluginListenerHandle;
   private partialHandle?: PluginListenerHandle;
+  private liveHandle?: PluginListenerHandle;
   private lastEarlyOpen = { app: '', at: 0 };
   private lastProcessed = { text: '', at: 0 };
   private lastWakeAt = 0;
@@ -130,15 +166,29 @@ export class VoiceLoop {
     } catch {
       this.partialHandle = undefined;
     }
+    try {
+      // Pro Mode live queue status: short "Step 2/5: ..." line on overlay/HUD.
+      this.liveHandle = await UltronAutomation.addListener('liveStatus', (e) => {
+        const line = (e?.status || '').trim();
+        if (!line) return;
+        this.overlay(line);
+        if (!e.done) this.set({ state: this.running ? 'thinking' : 'off', reply: line });
+      });
+    } catch {
+      this.liveHandle = undefined;
+    }
   }
 
   private async detach(): Promise<void> {
     const h = this.handle;
     const ph = this.partialHandle;
+    const lh = this.liveHandle;
     this.handle = undefined;
     this.partialHandle = undefined;
+    this.liveHandle = undefined;
     await h?.remove().catch(() => undefined);
     await ph?.remove().catch(() => undefined);
+    await lh?.remove().catch(() => undefined);
   }
 
   private nativeOpts() {
@@ -222,7 +272,9 @@ export class VoiceLoop {
   private async say(text: string, agentId?: AgentId): Promise<void> {
     if (!text) return;
     const prefs = loadJarvisSettings();
-    const safe = stripVendorSelfIntro(short(text, 600), prefs.assistantName);
+    // Only speak short clean status/final results — never raw accessibility label dumps.
+    const safe = cleanSpokenReply(stripVendorSelfIntro(short(text, 600), prefs.assistantName), 600);
+    if (!safe) return;
     const speaker = agentId ?? getActiveAgentId();
     await speakAsAgent(safe, speaker, prefs.ttsLang).catch(() => undefined);
   }
@@ -320,6 +372,8 @@ export class VoiceLoop {
       const line = result.text;
       this.turn(result.ok ? 'jarvis' : 'system', line);
       this.overlay(line);
+      // Compound live queue speaks ONLY the short clean final result (statuses stay on overlay).
+      if (localAction.kind === 'step_queue') await this.say(line);
       this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: line });
       void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
       return;
@@ -498,7 +552,10 @@ export class VoiceLoop {
     try {
       let msg = 'Bhej diya.';
       if (action === 'sendWhatsApp') {
-        await UltronAutomation.whatsappSend();
+        const sent = await UltronAutomation.whatsappSend();
+        if (sent && (sent.sent === false || sent.cleared === false)) {
+          throw new Error('Send verify nahi hua — message box clear nahi hua.');
+        }
       } else if (action === 'sendInstagram') {
         await UltronAutomation.instagramSend();
         msg = 'Instagram par bhej diya.';

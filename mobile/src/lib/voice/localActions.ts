@@ -55,6 +55,8 @@ function successText(action: LocalRunnableAction): string {
       return 'Home.';
     case 'search_type':
       return action.mode === 'search' ? `${action.text} search kar diya` : 'Done';
+    case 'step_queue':
+      return 'Done';
   }
 }
 
@@ -80,6 +82,21 @@ export async function executeLocalAction(action: LocalRunnableAction): Promise<L
       case 'search_type':
         await UltronAutomation.searchOrType({ text: action.text });
         break;
+      case 'step_queue': {
+        if (typeof UltronAutomation.runProQueue !== 'function') {
+          return { ok: false, text: 'Live step queue native bridge available nahi hai.' };
+        }
+        const res = await UltronAutomation.runProQueue({
+          steps: action.steps,
+          ...(action.app ? { app: action.app } : {}),
+          ...(action.contact ? { contact: action.contact } : {}),
+        });
+        const text = (res?.message || '').trim() || (res?.ok ? 'Done.' : 'Live action poora nahi hua.');
+        if (!res || res.ok === false) {
+          return { ok: false, text };
+        }
+        return { ok: true, text };
+      }
     }
     return { ok: true, text: successText(action) };
   } catch (e) {
@@ -87,7 +104,7 @@ export async function executeLocalAction(action: LocalRunnableAction): Promise<L
     if (isAccessibilityOff(e, message)) {
       return { ok: false, text: ACCESSIBILITY_OFF_MESSAGE };
     }
-    if (action.kind === 'search_type' && isNoInputField(e, message)) {
+    if ((action.kind === 'search_type' || action.kind === 'step_queue') && isNoInputField(e, message)) {
       return { ok: false, text: NO_INPUT_FIELD_MESSAGE };
     }
     if (!message) {

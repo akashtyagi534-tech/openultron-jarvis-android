@@ -576,7 +576,14 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         const ok = await deps.confirm(`Bhej doon? ${draft}`);
         if (!ok) return { text: 'Theek hai, nahi bheja. Message draft me rakha hai.', agent: activeAgent };
         try {
-          await UltronAutomation.whatsappSend();
+          const sent = await UltronAutomation.whatsappSend();
+          // Never claim success unless native CLICK_SEND + composer-cleared verification passed.
+          if (sent && (sent.sent === false || sent.cleared === false)) {
+            return {
+              text: 'Send verify nahi hua — message box clear nahi hua, kripya manually check karein.',
+              agent: activeAgent,
+            };
+          }
         } catch (e) {
           return { text: `Send nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
         }
@@ -894,6 +901,15 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
     }
     case 'searchType': {
       const res = await executeLocalAction({ kind: 'search_type', text: intent.text, mode: intent.mode });
+      return { text: res.text, agent: activeAgent };
+    }
+    case 'liveQueue': {
+      const res = await executeLocalAction({
+        kind: 'step_queue',
+        steps: intent.steps,
+        ...(intent.app ? { app: intent.app } : {}),
+        ...(intent.contact ? { contact: intent.contact } : {}),
+      });
       return { text: res.text, agent: activeAgent };
     }
     case 'pressSend': {

@@ -4,6 +4,7 @@ import {
   NO_INPUT_FIELD_MESSAGE,
   cleanLocalQuery,
   matchLocalCommand,
+  parseLiveStepQueue,
 } from './localRouter';
 
 describe('localRouter — zero-LLM scroll / navigation / active-app search & type', () => {
@@ -128,6 +129,49 @@ describe('localRouter — zero-LLM scroll / navigation / active-app search & typ
     });
     expect(matchLocalCommand('type karo')).toBeNull();
     expect(matchLocalCommand('likho')).toBeNull();
+  });
+
+  it('parses compound live commands into an ordered StepQueue (Pro Mode)', () => {
+    const queue = matchLocalCommand(
+      'back button dabao, scroll karo, Amit Big Basket pe click karo, hi likho aur send karo',
+    );
+    expect(queue).toEqual({
+      kind: 'step_queue',
+      app: 'whatsapp',
+      contact: 'Amit Big Basket',
+      steps: [
+        { action: 'BACK' },
+        { action: 'SCROLL_DOWN' },
+        { action: 'FIND_AND_CLICK', text: 'Amit Big Basket' },
+        { action: 'TYPE_IN_BOX', text: 'hi', box: 'message' },
+        { action: 'CLICK_SEND' },
+      ],
+    });
+    expect(parseLiveStepQueue('scroll karo, back dabao')?.steps).toEqual([
+      { action: 'SCROLL_DOWN' },
+      { action: 'BACK' },
+    ]);
+  });
+
+  it('distinguishes the search bar from the message box in a compound queue', () => {
+    const queue = parseLiveStepQueue(
+      'WhatsApp kholo, search bar me Amit Big Basket likho, Amit Big Basket pe click karo, hi likho aur send karo',
+    );
+    expect(queue?.steps).toEqual([
+      { action: 'OPEN_WHATSAPP' },
+      { action: 'TYPE_IN_BOX', text: 'Amit Big Basket', box: 'search' },
+      { action: 'FIND_AND_CLICK', text: 'Amit Big Basket' },
+      { action: 'TYPE_IN_BOX', text: 'hi', box: 'message' },
+      { action: 'CLICK_SEND' },
+    ]);
+    expect(queue).toMatchObject({ kind: 'step_queue', app: 'whatsapp', contact: 'Amit Big Basket' });
+  });
+
+  it('does not hijack single-step or WhatsApp-send intents into the live queue', () => {
+    expect(parseLiveStepQueue('back button dabao')).toBeNull();
+    expect(parseLiveStepQueue('WhatsApp open karo aur Amit Big Basket ko hi send karo')).toBeNull();
+    expect(parseLiveStepQueue('mere phone mein WhatsApp kholo aur Neelam ko hay bhejo')).toBeNull();
+    expect(parseLiveStepQueue('note likho: kal meeting')).toBeNull();
   });
 
   it('exports the exact honest failure messages', () => {

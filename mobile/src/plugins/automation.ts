@@ -69,6 +69,35 @@ export type AntiGravityHandoffEvent = {
   message: string;
 };
 
+export type ProLiveStep =
+  | { action: 'BACK' }
+  | { action: 'HOME' }
+  | { action: 'SCROLL_DOWN' }
+  | { action: 'SCROLL_UP' }
+  | { action: 'OPEN_WHATSAPP' }
+  | { action: 'FIND_AND_CLICK'; text: string }
+  | { action: 'TYPE_IN_BOX'; text: string; box: 'search' | 'message' }
+  | { action: 'CLICK_SEND' };
+
+export type ProQueueResult = {
+  ok: boolean;
+  cancelled?: boolean;
+  message: string;
+  stepsRun?: number;
+  total?: number;
+  sent?: boolean;
+  lastAction?: string;
+};
+
+export type LiveStatusEvent = {
+  status: string;
+  step: number;
+  total: number;
+  done: boolean;
+  ok: boolean;
+  message: string;
+};
+
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
 export interface UltronAutomationPlugin {
   status(): Promise<AutomationStatus>;
@@ -119,6 +148,11 @@ export interface UltronAutomationPlugin {
   setVisualLoopActive(options: { active: boolean; label?: string }): Promise<void>;
   actionSignature(): Promise<{ pkg: string; sig: string; text: string }>;
 
+  // Pro Mode screen-aware live step queue (one step at a time, verified, cancelable)
+  runProQueue(options: { steps: ProLiveStep[]; app?: 'whatsapp'; contact?: string }): Promise<ProQueueResult>;
+  cancelProQueue(): Promise<void>;
+  proStatus(): Promise<{ running: boolean; status: string; accessibility: boolean }>;
+
   // On-device Boss Voiceprint Lock (`SpeakerVerifier.java`)
   getVoiceLockStatus(): Promise<{ enabled: boolean; enrolled: boolean; samples: number; threshold: number; bypassActive: boolean }>;
   setVoiceLockConfig(options: { enabled?: boolean; threshold?: number }): Promise<{ enabled: boolean; threshold: number }>;
@@ -145,15 +179,15 @@ export interface UltronAutomationPlugin {
   // floating orb + pass-through HUD overlay
   showOrb(): Promise<void>;
   hideOrb(): Promise<void>;
-  orbStatus(): Promise<{ permission: boolean; running: boolean }>;
+  orbStatus(): Promise<{ permission: boolean; running: boolean; accessibility?: boolean; proRunning?: boolean }>;
   /** Update the non-touchable overlay transcript (passes touches through to other apps). */
   updateOverlay(options: { title?: string; line?: string; color?: string; visible?: boolean }): Promise<void>;
   /** One-shot check for a tap on the floating orb (cold start and warm resume). */
   consumeOrbVoice(): Promise<{ orbVoice: boolean }>;
 
-  // WhatsApp (compose never sends; send only after confirmation)
+  // WhatsApp (compose never sends; send resolves only after click + composer verified clear)
   whatsappCompose(options: { to?: string; message: string }): Promise<void>;
-  whatsappSend(): Promise<void>;
+  whatsappSend(): Promise<{ sent?: boolean; cleared?: boolean } | void>;
 
   // Instagram DM (compose never sends; send only after confirmation)
   instagramCompose(options: { to?: string; message: string }): Promise<void>;
@@ -193,6 +227,7 @@ export interface UltronAutomationPlugin {
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'voicePartial', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'visualAgentStop', cb: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'liveStatus', cb: (data: LiveStatusEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'antiGravityHandoff', cb: (data: AntiGravityHandoffEvent) => void): Promise<PluginListenerHandle>;
 }
 

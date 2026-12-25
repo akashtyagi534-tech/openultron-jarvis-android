@@ -87,7 +87,26 @@ public class UltronAutomationPlugin extends Plugin {
             o.put("text", text);
             notifyListeners("voicePartial", o);
         });
-        FloatingOrbService.setStopLoopListener(() -> notifyListeners("visualAgentStop", new JSObject()));
+        FloatingOrbService.setStopLoopListener(() -> {
+            // Orb STOP pill: immediately cancel any running Pro Mode queue too.
+            UltronAccessibilityService running = UltronAccessibilityService.get();
+            if (running != null) running.cancelProQueue();
+            FloatingOrbService.setVisualLoopActive(false, "STOP");
+            FloatingOrbService.setLiveStatus("", false);
+            notifyListeners("visualAgentStop", new JSObject());
+        });
+        // Pro Mode live status: short clean step lines on the overlay + liveStatus event (never raw labels).
+        UltronAccessibilityService.setProStatusListener((status, step, total, done, ok, message) -> {
+            FloatingOrbService.setLiveStatus(status, !done);
+            JSObject o = new JSObject();
+            o.put("status", status == null ? "" : status);
+            o.put("step", step);
+            o.put("total", total);
+            o.put("done", done);
+            o.put("ok", ok);
+            o.put("message", message == null ? "" : message);
+            new Handler(Looper.getMainLooper()).post(() -> notifyListeners("liveStatus", o));
+        });
         // One-time Anti Gravity handoff outcome (sent / failed / expired) from the
         // AccessibilityService; forwarded to the HUD on the main thread.
         UltronAccessibilityService.setHandoffListener((ok, stage, message) -> {
@@ -102,12 +121,18 @@ public class UltronAutomationPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         UltronAccessibilityService.setHandoffListener(null);
+        UltronAccessibilityService.setProStatusListener(null);
         UltronAccessibilityService svc = UltronAccessibilityService.get();
-        if (svc != null) svc.cancelAntiGravityHandoff();
+        if (svc != null) {
+            svc.cancelAntiGravityHandoff();
+            svc.cancelProQueue();
+        }
         UltronNotificationListener.setHook(null);
         JarvisVoiceService.setHook(null);
         JarvisVoiceService.setPartialHook(null);
         FloatingOrbService.setStopLoopListener(null);
+        FloatingOrbService.setVisualLoopActive(false, "STOP");
+        FloatingOrbService.setLiveStatus("", false);
         worker.shutdownNow();
     }
 
@@ -574,6 +599,81 @@ public class UltronAutomationPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("permission", Settings.canDrawOverlays(getContext()));
         ret.put("running", FloatingOrbService.running);
+        // Live sync with AccessibilityService instance: the HUD/orb toggle can show the real state.
+        ret.put("accessibility", UltronAccessibilityService.get() != null);
+        ret.put("proRunning", UltronAccessibilityService.get() != null
+                && UltronAccessibilityService.get().isProQueueRunning());
+        call.resolve(ret);
+    }
+
+    // ------------------------------------------------------------ Pro Mode queue
+    /**
+     * Run an ordered live step queue natively: one step at a time, settle
+     * 400-700ms, re-read rootInActiveWindow, max 3 attempts/step, cancelable
+     * from the floating STOP pill. Steps: BACK, HOME, SCROLL_DOWN, SCROLL_UP,
+     * OPEN_WHATSAPP, FIND_AND_CLICK{text}, TYPE_IN_BOX{text,box}, CLICK_SEND.
+     */
+    @PluginMethod
+    public void runProQueue(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibilityLocal(call);
+        if (svc == null) return;
+        final JSArray steps;
+        try {
+            steps = call.getArray("steps");
+        } catch (Exception e) {
+            call.reject("Live steps padh nahi paya.");
+            return;
+        }
+        if (steps == null || steps.length() == 0) {
+            call.reject("Koi live step nahi mila.");
+            return;
+        }
+        final String app = call.getString("app", "");
+        final String contact = call.getString("contact", "");
+        call.setKeepAlive(true);
+        FloatingOrbService.setVisualLoopActive(true, "STOP");
+        worker.execute(() -> {
+            try {
+                JSONObject res = svc.runStepQueue(steps, app, contact);
+                FloatingOrbService.setVisualLoopActive(false, "STOP");
+                if (res == null) {
+                    call.reject("Live action poora nahi hua.");
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", res.optBoolean("ok", false));
+                ret.put("cancelled", res.optBoolean("cancelled", false));
+                ret.put("message", res.optString("message", ""));
+                ret.put("stepsRun", res.optInt("stepsRun", 0));
+                ret.put("total", res.optInt("total", 0));
+                ret.put("sent", res.optBoolean("sent", false));
+                ret.put("lastAction", res.optString("lastAction", ""));
+                call.resolve(ret);
+            } catch (Exception e) {
+                FloatingOrbService.setVisualLoopActive(false, "STOP");
+                FloatingOrbService.setLiveStatus("", false);
+                call.reject(e.getMessage() == null ? "Live action poora nahi hua." : e.getMessage());
+            }
+        });
+    }
+
+    /** Stop/Cancel button for Pro Mode live actions. */
+    @PluginMethod
+    public void cancelProQueue(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        if (svc != null) svc.cancelProQueue();
+        FloatingOrbService.setVisualLoopActive(false, "STOP");
+        FloatingOrbService.setLiveStatus("", false);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void proStatus(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        JSObject ret = new JSObject();
+        ret.put("running", svc != null && svc.isProQueueRunning());
+        ret.put("status", svc == null ? "" : svc.proQueueStatus());
+        ret.put("accessibility", svc != null);
         call.resolve(ret);
     }
 
@@ -1134,14 +1234,20 @@ public class UltronAutomationPlugin extends Plugin {
                     sleep(250);
                 }
                 sleep(600);
-                if (!to.isEmpty() && !openChatByName(svc, to)) throw new Exception("Contact nahi mila: " + to);
+                if (!to.isEmpty()) {
+                    if (!openChatByName(svc, to)) {
+                        throw new Exception(to + " nahi mila, kripya manually check karein.");
+                    }
+                } else if (!message.isEmpty() && !svc.ensureWhatsAppActive()) {
+                    // Never type a message while some other app is in front.
+                    throw new Exception("WhatsApp open nahi ho paya, kripya manually check karein.");
+                }
                 if (!message.isEmpty()) {
                     sleep(400);
-                    boolean typed = svc.focusAndTypeMessageBox(message)
-                            || svc.pasteAndClear(message)
-                            || svc.typeText(message);
+                    // Message goes ONLY into the verified chat composer (never a search bar or wrong chat).
+                    boolean typed = svc.focusAndTypeMessageBox(message);
                     if (!typed) {
-                        throw new Exception("Message box nahi mila. Pehle kisi chat ko kholo.");
+                        throw new Exception("Message box nahi mila ya text set nahi hua — kripya manually check karein.");
                     }
                 }
                 call.resolve();
@@ -1151,7 +1257,10 @@ public class UltronAutomationPlugin extends Plugin {
         });
     }
 
-    /** Press the send button. Only after the user confirmed the drafted message. */
+    /**
+     * Press Send only after explicit user confirmation, and resolve ONLY when
+     * the click fired AND the WhatsApp composer actually cleared. Never fakes "sent".
+     */
     @PluginMethod
     public void whatsappSend(PluginCall call) {
         final UltronAccessibilityService svc = needAccessibility(call);
@@ -1159,30 +1268,19 @@ public class UltronAutomationPlugin extends Plugin {
         call.setKeepAlive(true);
         worker.execute(() -> {
             try {
-                String before = svc.getComposerText();
-                boolean sent = false;
-                for (int attempt = 0; attempt < 3 && !sent; attempt++) {
-                    sleep(attempt == 0 ? 250 : 400);
-                    sent = svc.clickSendButton();
-                }
-                if (!sent) throw new Exception("Send button nahi mila.");
-                sleep(380);
-                String after = svc.getComposerText();
-                if (!before.isEmpty() && after.equals(before)) {
-                    // Retry click once if composer still holds the exact unsent text.
-                    svc.clickSendButton();
-                    sleep(320);
-                    after = svc.getComposerText();
-                    if (after.equals(before)) {
-                        throw new Exception("Send button tap hua, par message box clear nahi hua.");
-                    }
+                sleep(220);
+                boolean sent = svc.clickSendAndVerify();
+                if (!sent) {
+                    call.reject("Send nahi hua — message box clear nahi hua ya chat open nahi hai, kripya manually check karein.",
+                            "SEND_NOT_VERIFIED");
+                    return;
                 }
                 JSObject ret = new JSObject();
                 ret.put("sent", true);
-                ret.put("cleared", before.isEmpty() || !after.equals(before));
+                ret.put("cleared", true);
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject(e.getMessage());
+                call.reject(e.getMessage() == null ? "Send nahi hua." : e.getMessage());
             }
         });
     }
@@ -1197,31 +1295,9 @@ public class UltronAutomationPlugin extends Plugin {
     private boolean openChatByName(UltronAccessibilityService svc, String name) throws Exception {
         if (name.isEmpty()) return true; // already in a chat
         if (isStrayWord(name)) throw new Exception("Sahi contact naam batao (e.g. Ayush).");
-        // Order-bot flow: tap search bar (view IDs -> labels -> descriptions), clear & type clean contact name.
-        if (svc.tapSearchBar()) sleep(650);
-        else {
-            sleep(500);
-            if (svc.tapSearchBar()) sleep(650);
-        }
-        if (!svc.clearAndTypeText(name) && !svc.pasteAndClear(name) && !svc.typeText(name)) return false;
-        // Poll the live search results list up to 3.5s until the exact/best matching contact row appears.
-        boolean tapped = false;
-        long resultsDeadline = System.currentTimeMillis() + 3500L;
-        while (System.currentTimeMillis() < resultsDeadline) {
-            sleep(450);
-            if (svc.tapBestContactRow(name)) {
-                tapped = true;
-                break;
-            }
-        }
-        if (!tapped) return false;
-        // Wait for the chat screen composer box to render before typing the message.
-        long chatDeadline = System.currentTimeMillis() + 2600L;
-        while (System.currentTimeMillis() < chatDeadline) {
-            if (svc.isWhatsAppChatOpen()) return true;
-            sleep(250);
-        }
-        return true;
+        // Verify app + Chats list, search via the search bar ONLY, open the row,
+        // then verify the top header matches the contact (retries up to 3).
+        return svc.openChatWithVerification(name);
     }
 
     // ---------------------------------------------------------- Instagram
