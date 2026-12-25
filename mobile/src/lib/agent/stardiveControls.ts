@@ -12,6 +12,7 @@
  *  4. In-memory Recent Taps diagnostics ring buffer (max 20 newest-first)
  */
 import type { TargetApp } from '../../plugins/automation';
+import { matchLocalCommand } from '../voice/localRouter';
 import type { VisualAction } from './visualAgent';
 import type { VisualMacroStep } from './visualMacros';
 
@@ -28,26 +29,14 @@ export type InstantCommand = 'stop' | 'home' | 'back' | 'scroll_down' | 'scroll_
 
 const LEADING_WAKE_RE = /^(?:(?:hey|hi|hello|ok|okay|arre|suno)\s+)?(?:jarvis|ultron|dilruba|spidey|thunder|vision|hacker|biz|sentinel)[,\s]+/i;
 
+/**
+ * Backwards-compatible simple instant-command matcher. Delegates to the shared
+ * local router (which also handles active-app search/type for the voice loop).
+ */
 export function matchInstantVoiceCommand(raw: string): InstantCommand | null {
-  const cleaned = raw
-    .trim()
-    .replace(LEADING_WAKE_RE, '')
-    .replace(/[.!?।,]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
-  if (!cleaned) return null;
-  if (cleaned.split(' ').length > 4) return null;
-
-  if (/^(?:stop|ruko|ruk jao|rok do|cancel|chup|band karo|abort)$/.test(cleaned)) return 'stop';
-  if (/^(?:home|go home|home screen|home jao|ghar|ghar jao)$/.test(cleaned)) return 'home';
-  if (/^(?:back|go back|peeche|piche|peeche jao|piche jao|wapas|wapas jao)$/.test(cleaned)) return 'back';
-  if (/^(?:scroll down|down|neeche scroll|niche scroll|neeche karo|niche karo|scroll niche|scroll neeche|aur neeche)$/.test(cleaned)) {
-    return 'scroll_down';
-  }
-  if (/^(?:scroll up|up|upar scroll|upar karo|scroll upar|aur upar)$/.test(cleaned)) {
-    return 'scroll_up';
-  }
-  return null;
+  const hit = matchLocalCommand(raw);
+  if (!hit || hit.kind === 'search_type') return null;
+  return hit.kind;
 }
 
 // ------------------------------------------------ 2. Early-Start Safe Actions + Streaming Lines

@@ -83,6 +83,8 @@ export interface UltronAutomationPlugin {
   tap(options: { text?: string; x?: number; y?: number }): Promise<void>;
   scroll(options?: { direction?: 'forward' | 'back' }): Promise<void>;
   typeText(options: { text: string }): Promise<void>;
+  /** Focus the active app's input field (or tap Search icon first) and set text via AccessibilityService. */
+  searchOrType(options: { text: string }): Promise<{ ok?: boolean; via?: 'set_text' | 'paste' } | void>;
   press(options: { action: 'back' | 'home' | 'recents' }): Promise<void>;
   openApp(options: { app: TargetApp }): Promise<void>;
   /** Opens an http(s) URL in the default handler (e.g. YouTube search). Resolves with how it opened. */

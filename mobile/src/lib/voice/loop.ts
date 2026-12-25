@@ -19,9 +19,10 @@ import { setPendingRepeatTap, startPendingRepeatTap, stopRepeatTapAutomation } f
 import {
   cancelRiskyCountdown,
   matchEarlyStartSafeOpen,
-  matchInstantVoiceCommand,
   runRiskyCountdown,
 } from '../agent/stardiveControls';
+import { matchLocalCommand } from './localRouter';
+import { executeLocalAction } from './localActions';
 import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { stripVendorSelfIntro } from '../identity';
@@ -291,11 +292,13 @@ export class VoiceLoop {
     const norm = text.toLowerCase().replace(/\s+/g, ' ');
     if (this.lastProcessed.text === norm && nowMs - this.lastProcessed.at < 1500) return;
     this.lastProcessed = { text: norm, at: nowMs };
-    // Instant zero-LLM voice commands & interrupts (`stop`, `home`, `back`, `scroll down/up`).
-    const instant = matchInstantVoiceCommand(text);
-    if (instant) {
+    // Fast local router — runs BEFORE pending/LLM/web search. Scroll, nav,
+    // active-app search/type and stop execute through AccessibilityService only;
+    // replies are immediate short text with no TTS delay.
+    const localAction = matchLocalCommand(text);
+    if (localAction) {
       this.turn('you', text);
-      if (instant === 'stop') {
+      if (localAction.kind === 'stop') {
         cancelRiskyCountdown();
         stopVisualAgent();
         stopRepeatTapAutomation();
@@ -313,27 +316,11 @@ export class VoiceLoop {
         void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
         return;
       }
-      try {
-        if (instant === 'home') await UltronAutomation.press({ action: 'home' });
-        else if (instant === 'back') await UltronAutomation.press({ action: 'back' });
-        else if (instant === 'scroll_down') await UltronAutomation.scrollDown();
-        else await UltronAutomation.scrollUp();
-        const label =
-          instant === 'scroll_down'
-            ? 'Scrolled down.'
-            : instant === 'scroll_up'
-              ? 'Scrolled up.'
-              : instant === 'home'
-                ? 'Home.'
-                : 'Back.';
-        this.turn('system', label);
-        this.overlay(label);
-        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: label });
-      } catch (e) {
-        const m = errMsg(e);
-        this.turn('system', `Nahi ho paya: ${short(m, 180)}`);
-        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: m });
-      }
+      const result = await executeLocalAction(localAction);
+      const line = result.text;
+      this.turn(result.ok ? 'jarvis' : 'system', line);
+      this.overlay(line);
+      this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: line });
       void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
       return;
     }

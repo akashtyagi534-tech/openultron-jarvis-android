@@ -684,7 +684,7 @@ public class UltronAutomationPlugin extends Plugin {
 
     @PluginMethod
     public void press(PluginCall call) {
-        UltronAccessibilityService svc = needAccessibility(call);
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
         if (svc == null) return;
         int action;
         switch (call.getString("action", "back")) {
@@ -693,6 +693,40 @@ public class UltronAutomationPlugin extends Plugin {
             default: action = AccessibilityService.GLOBAL_ACTION_BACK;
         }
         resolveOk(call, svc.pressAction(action), "Android refused that action.");
+    }
+
+    /**
+     * Active-app search/type with zero LLM: focuses an editable field (or taps
+     * a search icon then waits ~300ms), fills it with ACTION_SET_TEXT, and only
+     * falls back to clipboard + ACTION_PASTE when ACTION_SET_TEXT returns false.
+     */
+    @PluginMethod
+    public void searchOrType(PluginCall call) {
+        final String text = call.getString("text", "");
+        if (text == null || text.trim().isEmpty()) {
+            call.reject("Text khali hai.");
+            return;
+        }
+        final UltronAccessibilityService svc = needAccessibilityLocal(call);
+        if (svc == null) return;
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                int res = svc.searchOrType(text);
+                if (res == 1 || res == 2) {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("via", res == 1 ? "set_text" : "paste");
+                    call.resolve(ret);
+                } else if (res == 0) {
+                    call.reject("Screen par search bar ya input box nahi mila.", "NO_INPUT_FIELD");
+                } else {
+                    call.reject("Search bar mila, par text type nahi ho paya.", "TYPE_FAILED");
+                }
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Type nahi ho paya." : e.getMessage());
+            }
+        });
     }
 
     // ------------------------------------------------------- app bridge
@@ -1707,7 +1741,7 @@ public class UltronAutomationPlugin extends Plugin {
 
     @PluginMethod
     public void scrollDown(PluginCall call) {
-        UltronAccessibilityService svc = needAccessibility(call);
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
         if (svc == null) return;
         String pkg = svc.activePackage();
         boolean isReelApp = pkg != null && (pkg.contains("instagram") || pkg.contains("youtube") || pkg.contains("tiktok") || pkg.contains("josh") || pkg.contains("moj"));
@@ -1717,7 +1751,7 @@ public class UltronAutomationPlugin extends Plugin {
 
     @PluginMethod
     public void scrollUp(PluginCall call) {
-        UltronAccessibilityService svc = needAccessibility(call);
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
         if (svc == null) return;
         String pkg = svc.activePackage();
         boolean isReelApp = pkg != null && (pkg.contains("instagram") || pkg.contains("youtube") || pkg.contains("tiktok") || pkg.contains("josh") || pkg.contains("moj"));
@@ -1823,6 +1857,19 @@ public class UltronAutomationPlugin extends Plugin {
             // Clean, actionable prompt: the UI turns this into "Enable Accessibility" CTA.
             call.reject(
                     "Accessibility is off. Turn on Ultron under Android accessibility settings.",
+                    "ACCESSIBILITY_OFF");
+            return null;
+        }
+        svc.ensureCursorOverlay();
+        return svc;
+    }
+
+    /** Same connection check with the exact honest Hinglish message for local scroll/nav/search/type commands. */
+    private UltronAccessibilityService needAccessibilityLocal(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        if (svc == null) {
+            call.reject(
+                    "Accessibility service connected nahi hai — ek baar Settings me Off karke On karein.",
                     "ACCESSIBILITY_OFF");
             return null;
         }

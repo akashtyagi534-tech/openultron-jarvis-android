@@ -33,6 +33,17 @@ describe('stardiveControls — Android UX & safety adaptations', () => {
     expect(matchInstantVoiceCommand('back')).toBe('back');
     expect(matchInstantVoiceCommand('scroll down')).toBe('scroll_down');
     expect(matchInstantVoiceCommand('scroll up')).toBe('scroll_up');
+    expect(matchInstantVoiceCommand('next reel')).toBe('scroll_down');
+    expect(matchInstantVoiceCommand('reel scroll')).toBe('scroll_down');
+    expect(matchInstantVoiceCommand('aage badhao')).toBe('scroll_down');
+    expect(matchInstantVoiceCommand('upar scroll')).toBe('scroll_up');
+    expect(matchInstantVoiceCommand('piche')).toBe('scroll_up');
+    expect(matchInstantVoiceCommand('previous reel')).toBe('scroll_up');
+    expect(matchInstantVoiceCommand('back jao')).toBe('back');
+    expect(matchInstantVoiceCommand('go back')).toBe('back');
+    expect(matchInstantVoiceCommand('home jao')).toBe('home');
+    expect(matchInstantVoiceCommand('search karo Virat Kohli')).toBeNull();
+    expect(matchInstantVoiceCommand('type karo hello')).toBeNull();
     expect(matchInstantVoiceCommand('Instagram open karke neeche scroll karo')).toBeNull();
   });
 

@@ -21,6 +21,8 @@ vi.mock('../../plugins/automation', () => ({
     doubleTapCenter: vi.fn(async () => undefined),
     scrollDown: vi.fn(async () => undefined),
     scrollUp: vi.fn(async () => undefined),
+    searchOrType: vi.fn(async () => ({ ok: true, via: 'set_text' })),
+    press: vi.fn(async () => undefined),
     playMusic: vi.fn(),
     askApp: vi.fn(),
     setAssistantName: vi.fn(async () => undefined),
@@ -364,6 +366,56 @@ describe('executor — honest real-tool behaviour', () => {
     expect(mocked.doubleTapCenter).toHaveBeenCalledTimes(1);
     await runIntent(parseCommand('pause karo'));
     expect(mocked.tapCenter).toHaveBeenCalledTimes(1);
+  });
+
+  it('executes active-app search/type and back/home locally with honest failures', async () => {
+    const search = await runIntent(parseCommand('upar search bar me Virat Kohli search karo'));
+    expect(mocked.searchOrType).toHaveBeenCalledWith({ text: 'Virat Kohli' });
+    expect(search.text).toBe('Virat Kohli search kar diya');
+
+    const typed = await runIntent(parseCommand('type karo hello boss'));
+    expect(mocked.searchOrType).toHaveBeenLastCalledWith({ text: 'hello boss' });
+    expect(typed.text).toBe('Done');
+
+    const typedLikho = await runIntent(parseCommand('likho hello boss'));
+    expect(mocked.searchOrType).toHaveBeenLastCalledWith({ text: 'hello boss' });
+    expect(typedLikho.text).toBe('Done');
+
+    const suffix = await runIntent(parseCommand('lofi songs search karo'));
+    expect(mocked.searchOrType).toHaveBeenLastCalledWith({ text: 'lofi songs' });
+    expect(suffix.text).toBe('lofi songs search kar diya');
+
+    await runIntent(parseCommand('back jao'));
+    expect(mocked.press).toHaveBeenCalledWith({ action: 'back' });
+    await runIntent(parseCommand('home jao'));
+    expect(mocked.press).toHaveBeenCalledWith({ action: 'home' });
+
+    mocked.searchOrType.mockRejectedValueOnce(
+      Object.assign(new Error('Accessibility is off. Turn on Ultron under Android accessibility settings.'), {
+        code: 'ACCESSIBILITY_OFF',
+      }),
+    );
+    const off = await runIntent(parseCommand('search karo hello'));
+    expect(off.text).toBe('Accessibility service connected nahi hai — ek baar Settings me Off karke On karein.');
+
+    mocked.searchOrType.mockRejectedValueOnce(
+      Object.assign(new Error('Screen par search bar ya input box nahi mila.'), { code: 'NO_INPUT_FIELD' }),
+    );
+    const noField = await runIntent(parseCommand('likho hello'));
+    expect(noField.text).toBe('Screen par search bar ya input box nahi mila.');
+
+    mocked.scrollDown.mockRejectedValueOnce(
+      new Error('Accessibility service connected nahi hai — ek baar Settings me Off karke On karein.'),
+    );
+    const scrollOff = await runIntent(parseCommand('next reel'));
+    expect(scrollOff.text).toBe(
+      'Accessibility service connected nahi hai — ek baar Settings me Off karke On karein.',
+    );
+
+    mocked.scrollUp.mockRejectedValueOnce(new Error('Could not scroll up.'));
+    const scrollFail = await runIntent(parseCommand('previous reel'));
+    expect(scrollFail.text).toBe('Could not scroll up.');
+    expect(scrollFail.text).not.toContain('Scroll kar diya');
   });
 });
 

@@ -736,14 +736,146 @@ public class UltronAccessibilityService extends AccessibilityService {
         return t == null ? "" : t.toString().trim();
     }
 
+    private static boolean isEditableNode(AccessibilityNodeInfo n) {
+        if (n == null || !n.isEnabled()) return false;
+        String cls = n.getClassName() == null ? "" : n.getClassName().toString();
+        return n.isEditable() || "android.widget.EditText".equals(cls);
+    }
+
     private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo n, int depth) {
         if (n == null || depth > 40) return null;
-        if (n.isEditable() && n.isEnabled()) return n;
+        if (isEditableNode(n)) return n;
         for (int i = 0; i < n.getChildCount(); i++) {
             AccessibilityNodeInfo found = findEditable(n.getChild(i), depth + 1);
             if (found != null) return found;
         }
         return null;
+    }
+
+    /** Find an editable input field for active-app search/type (skips password/sensitive fields). */
+    private AccessibilityNodeInfo findSearchEditable(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        if (isEditableNode(n) && !PortalSafetyGuard.isSensitiveNode(n)) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findSearchEditable(n.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** Locate a visible search button/icon by text, contentDescription, or view id. */
+    private AccessibilityNodeInfo findSearchControl(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        AccessibilityNodeInfo best = null;
+        int bestScore = 0;
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(root);
+        int guard = 0;
+        while (!stack.isEmpty() && guard++ < 800) {
+            AccessibilityNodeInfo cur = stack.remove(stack.size() - 1);
+            if (cur == null) continue;
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                try {
+                    stack.add(cur.getChild(i));
+                } catch (Exception ignored) {
+                }
+            }
+            if (!cur.isEnabled() || isEditableNode(cur)) continue;
+            String text = cur.getText() == null ? "" : cur.getText().toString().trim();
+            String desc = cur.getContentDescription() == null ? "" : cur.getContentDescription().toString().trim();
+            String id = cur.getViewIdResourceName() == null ? "" : cur.getViewIdResourceName();
+            String label = (text + " " + desc).toLowerCase();
+            String idLow = id.toLowerCase();
+            int score = 0;
+            if (idLow.contains("menuitem_search") || idLow.contains("search_button")
+                    || idLow.contains("search_action") || idLow.contains("search_icon")) {
+                score = 12;
+            } else if (label.contains("ask meta ai or search")) {
+                score = 11;
+            } else if (label.matches("(?s)^\\s*(?:search|खोजें|search\\.\\.\\.|search…)\\s*$")) {
+                score = 10;
+            } else if (label.contains("search") || label.contains("खोजें")) {
+                score = 7;
+            } else if (idLow.contains("search") && !idLow.contains("src_text")
+                    && !idLow.contains("search_src") && !idLow.contains("edit")) {
+                score = 6;
+            }
+            if (score == 0) continue;
+            if (cur.isClickable() || hasClickableParent(cur)) score += 2;
+            else score -= 2;
+            Rect r = new Rect();
+            try {
+                cur.getBoundsInScreen(r);
+            } catch (Exception ignored) {
+            }
+            if (r.width() <= 0 || r.height() <= 0) continue;
+            if (score > bestScore) {
+                bestScore = score;
+                best = cur;
+            }
+        }
+        return best;
+    }
+
+    private boolean clickSearchControl(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo control = findSearchControl(root);
+        if (control == null) return false;
+        glideCursorToNode(control);
+        pulseCursor();
+        if (control.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        // Click the clickable parent/icon container, or fall back to a tap gesture.
+        return clickSelfOrParent(control);
+    }
+
+    /**
+     * Search/type in the active app:
+     *  A. Find an editable field (isEditable or EditText). If none, click the
+     *     search button/icon, wait ~300ms, re-read rootInActiveWindow.
+     *  B. Focus the field (ACTION_FOCUS + ACTION_CLICK) and fill it with
+     *     ACTION_SET_TEXT.
+     *  C. Only when ACTION_SET_TEXT returns false: clipboard + ACTION_PASTE.
+     *
+     * @return 0 = no editable field/search icon, 1 = set text ok, 2 = paste ok,
+     *         -1 = input field found but text insertion failed.
+     */
+    public int searchOrType(String text) {
+        if (text == null || text.trim().isEmpty()) return -1;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo edit = findSearchEditable(root, 0);
+        if (edit == null) {
+            if (!clickSearchControl(root)) return 0;
+            SystemClock.sleep(320L);
+            root = getRootInActiveWindow();
+            edit = findSearchEditable(root, 0);
+            if (edit == null) {
+                // Give an app-opened search screen one short extra frame to settle.
+                SystemClock.sleep(220L);
+                root = getRootInActiveWindow();
+                edit = findSearchEditable(root, 0);
+            }
+            if (edit == null) return 0;
+        }
+        glideCursorToNode(edit);
+        pulseCursor();
+        edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        edit.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return 1;
+
+        // C. Fallback ONLY when ACTION_SET_TEXT returned false: clipboard + paste.
+        edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        edit.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return -1;
+            cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
+            boolean pasted = edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            scheduleClipboardClear(cm);
+            return pasted ? 2 : -1;
+        } catch (Exception ignored) {
+            return -1;
+        }
     }
 
     public boolean typeText(String text) {

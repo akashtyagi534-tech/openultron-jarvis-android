@@ -18,6 +18,7 @@ import {
 } from '../agents/registry';
 import { routeTaskAgent } from '../agents/taskRouting';
 import { autocorrectTranscriptText } from './autocorrect';
+import { matchLocalCommand } from './localRouter';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -98,6 +99,8 @@ export type Intent =
   | { kind: 'playstoreReview'; raw: string; repoSlug?: string; notes?: string }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
+  | { kind: 'nav'; action: 'back' | 'home' }
+  | { kind: 'searchType'; text: string; mode: 'search' | 'type' }
   | { kind: 'pressSend' }
   | { kind: 'mediaGesture'; action: 'like' | 'togglePlay' }
   | { kind: 'autonomousGoal'; goal: string }
@@ -216,6 +219,22 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const clean = autocorrectTranscriptText(stripWake(raw, assistantName));
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
+
+  // 0. Zero-LLM local Android controls: scroll / back / home and active-app
+  // search/type. App-targeted searches ("youtube me ... search karo") and
+  // WhatsApp/notes/etc. commands are excluded by the router and keep their
+  // dedicated intents below.
+  const localCommand = matchLocalCommand(clean);
+  if (localCommand) {
+    if (localCommand.kind === 'scroll_down') return { kind: 'scroll', direction: 'down' };
+    if (localCommand.kind === 'scroll_up') return { kind: 'scroll', direction: 'up' };
+    if (localCommand.kind === 'back' || localCommand.kind === 'home') {
+      return { kind: 'nav', action: localCommand.kind };
+    }
+    if (localCommand.kind === 'search_type') {
+      return { kind: 'searchType', text: localCommand.text, mode: localCommand.mode };
+    }
+  }
 
   // 0a0. Live Voice "War Room" (Google Meet standup) — route ANY meeting / chat room /
   // war room / sabko bulao / meeting arrange phrase BEFORE WhatsApp or app-open matchers!

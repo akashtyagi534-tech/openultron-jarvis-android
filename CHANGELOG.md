@@ -1,5 +1,17 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Fast local Accessibility command router — scroll / nav / active-app search & type (`v1.2.61`)
+- `lib/voice/localRouter.ts` (new) + `lib/voice/localActions.ts` (new): pure, case-insensitive English/Hindi/Hinglish router that runs before any Gemini/web-search call for scroll down (`reel scroll`, `next reel`, `niche scroll`, `scroll down`, `real scroll`, `aage badhao`), scroll up (`upar scroll`, `scroll up`, `piche`, `previous reel`), navigation (`back jao` / `go back`, `home jao`), stop, and active-app search/type (`search karo <query>`, `upar search bar me <query> search karo`, `type karo <text>`, `likho <text>`, `<name> search karo`) with filler stripping (`upar`, `search bar me`, `karo`, `type`, `likho`).
+- `lib/voice/loop.ts`: local router executes first and replies with an immediate short confirmation (`Done`, `<query> search kar diya`, `Scrolled down.`, etc.) with no LLM call and no extra TTS delay; failures are reported honestly.
+- `lib/voice/commands.ts`: new `nav` and `searchType` intents at the top of `parseCommand` (before agent handoff/LLM), so JARVIS/Dilruba voice and typed commands route locally; app-targeted YouTube/WhatsApp/notes searches keep priority. `lib/agent/stardiveControls.ts` now delegates instant matching to the shared router.
+- `lib/agent/executor.ts`: executes `scroll`/`nav`/`searchType` via the native bridge and returns exact honest failures:
+  - Accessibility service not connected → `Accessibility service connected nahi hai — ek baar Settings me Off karke On karein.`
+  - No editable field/search icon → `Screen par search bar ya input box nahi mila.`
+- `android/.../UltronAccessibilityService.java`: `searchOrType()` finds an editable field (`isEditable` or `android.widget.EditText`, skipping sensitive fields); if none, clicks a Search button/icon via `ACTION_CLICK`, waits ~320ms and re-reads `rootInActiveWindow`; focuses field (`ACTION_FOCUS` + `ACTION_CLICK`); inserts via `ACTION_SET_TEXT`; clipboard + `ACTION_PASTE` fallback only when `ACTION_SET_TEXT` returns false (clipboard auto-cleared). `scrollDown`/`scrollUp` continue to use `reelSwipe` (`dispatchGesture`) / `scroll`.
+- `android/.../UltronAutomationPlugin.java`: new `searchOrType` plugin method; `scrollDown`/`scrollUp`/`press`/`searchOrType` now reject with the exact honest Hinglish accessibility-off message/code `ACCESSIBILITY_OFF`; `NO_INPUT_FIELD` when no field/icon is found.
+- `plugins/automation.ts`: added `searchOrType({ text })` typing.
+- Tests: new `lib/voice/localRouter.test.ts` plus expanded `commands.test.ts`, `stardiveControls.test.ts`, `executor.test.ts` (phrase matching, query extraction, local execution, honest failures).
+
 ## Screen-vision trigger hardening + completed status label + VAD failure backoff (`v1.2.60`)
 - `lib/voice/commands.ts`: generic text questions like "iska matlab kya hai" no longer match screen vision; MediaProjection capture triggers only on explicit screen/visual prompts ("screen dekho", "yeh dekho", "is reel/video …", "kya dikh raha hai", "what's on screen"). Added regression tests in `commands.test.ts`.
 - `components/WarRoomMeetView.tsx`: Daytime Agent Tasks renders the stored `done` state as **completed** so UI labels match `pending / running / completed / failed`.

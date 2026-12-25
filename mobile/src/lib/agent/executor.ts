@@ -29,6 +29,7 @@ import { runDailyContentPipeline, loadContentPipelineConfig } from '../social/co
 import { runIgSkill } from '../social/igSkills';
 import { checkProjectProgress, delegateToProjectApp } from './projectDelegator';
 import { APP_LABELS, type Intent } from '../voice/commands';
+import { executeLocalAction } from '../voice/localActions';
 import { sanitizeAssistantName } from '../voice/fuzzy';
 import { formatMathResult } from '../offline/math';
 import { timeReply } from '../offline/time';
@@ -881,13 +882,19 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       return { text: res.summary, agent: res.pausedForApproval ? 'sentinel' : activeAgent };
     }
     case 'scroll': {
-      try {
-        if (intent.direction === 'down') await UltronAutomation.scrollDown();
-        else await UltronAutomation.scrollUp();
-        return { text: intent.direction === 'down' ? 'Scroll kar diya Boss.' : 'Upar scroll kar diya Boss.', agent: activeAgent };
-      } catch (e) {
-        return { text: `Scroll nahi hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
-      }
+      const res = await executeLocalAction({ kind: intent.direction === 'down' ? 'scroll_down' : 'scroll_up' });
+      return {
+        text: res.ok ? (intent.direction === 'down' ? 'Scroll kar diya Boss.' : 'Upar scroll kar diya Boss.') : res.text,
+        agent: activeAgent,
+      };
+    }
+    case 'nav': {
+      const res = await executeLocalAction({ kind: intent.action });
+      return { text: res.text, agent: activeAgent };
+    }
+    case 'searchType': {
+      const res = await executeLocalAction({ kind: 'search_type', text: intent.text, mode: intent.mode });
+      return { text: res.text, agent: activeAgent };
     }
     case 'pressSend': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';

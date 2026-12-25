@@ -105,8 +105,38 @@ describe('parseCommand', () => {
     });
   });
 
-  it('extracts web searches', () => {
+  it('extracts web searches and active-app search/type commands', () => {
     expect(parseCommand('search karo best phone under 20000')).toEqual({
+      kind: 'searchType',
+      text: 'best phone under 20000',
+      mode: 'search',
+    });
+    expect(parseCommand('upar search bar me Virat Kohli search karo')).toEqual({
+      kind: 'searchType',
+      text: 'Virat Kohli',
+      mode: 'search',
+    });
+    expect(parseCommand('type karo hello world')).toEqual({
+      kind: 'searchType',
+      text: 'hello world',
+      mode: 'type',
+    });
+    expect(parseCommand('likho hello boss')).toEqual({
+      kind: 'searchType',
+      text: 'hello boss',
+      mode: 'type',
+    });
+    expect(parseCommand('Dilruba, search karo Virat Kohli')).toEqual({
+      kind: 'searchType',
+      text: 'Virat Kohli',
+      mode: 'search',
+    });
+    expect(parseCommand('Jarvis type karo hello')).toEqual({
+      kind: 'searchType',
+      text: 'hello',
+      mode: 'type',
+    });
+    expect(parseCommand('search best phone under 20000')).toEqual({
       kind: 'search',
       query: 'best phone under 20000',
     });
