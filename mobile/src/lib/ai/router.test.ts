@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   advance,
+  askLiveBrain,
   askRouted,
   assertSecureEndpoint,
   checkProviderHealth,
@@ -269,5 +270,89 @@ describe('askRouted', () => {
     expect(streamed.text).toBe('Hello Boss');
     expect(deltas).toEqual(['Hello ', 'Boss']);
     expect(streamed.via).toMatch(/DeepSeek/);
+  });
+});
+
+describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
+  it('calls native generateContent with google_search grounded tools and parses candidates', async () => {
+    await savePool(pool());
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { body: string }) => {
+        calls.push({ url, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { text: 'Delhi me aaj mausam saaf rahega, 24°C.', thought: false },
+                  ],
+                },
+                groundingMetadata: {
+                  groundingChunks: [{ web: { uri: 'https://weather.example/delhi' } }],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 9 },
+          }),
+        };
+      }),
+    );
+
+    const res = await askLiveBrain('Aaj Delhi ka mausam kaisa hai?', { system: 'Short jawab do.' });
+    expect(res.grounded).toBe(true);
+    expect(res.text).toContain('Delhi me aaj mausam');
+    expect(res.via).toContain('gemini-2.5-flash');
+    expect(res.via).toContain('Google Search');
+    expect(res.sources).toEqual(['https://weather.example/delhi']);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toContain('/v1beta/models/gemini-2.5-flash:generateContent');
+    expect(calls[0].url).toContain('key=gem-key-111111');
+    expect(calls[0].body.tools).toEqual([{ google_search: {} }]);
+    expect(calls[0].body.contents).toEqual([
+      { parts: [{ text: 'Aaj Delhi ka mausam kaisa hai?' }] },
+    ]);
+    const sys = calls[0].body.systemInstruction as { parts: Array<{ text: string }> };
+    expect(sys.parts[0].text).toContain('Short jawab do.');
+    expect(sys.parts[0].text).toContain('Google Search');
+  });
+
+  it('falls back to the normal cloud-first router when grounded Gemini fails', async () => {
+    await savePool(pool());
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.includes(':generateContent')) {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({ error: { message: 'grounding unavailable' } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: 'Fallback answer.' } }],
+            usage: { prompt_tokens: 5, completion_tokens: 3 },
+          }),
+        };
+      }),
+    );
+
+    const res = await askLiveBrain('Aaj ka news kya hai?');
+    expect(res.grounded).toBe(false);
+    expect(res.text).toBe('Fallback answer.');
+    expect(res.sources).toEqual([]);
+    expect(res.via).toContain('Gemini');
+    expect(calls[0]).toContain(':generateContent');
+    expect(calls[1]).toContain('/chat/completions');
   });
 });

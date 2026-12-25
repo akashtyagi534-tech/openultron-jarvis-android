@@ -193,8 +193,115 @@ export function gemmaArgs(messages: Msg[], image: string | null) {
 
 const PATIENCE = 20_000; // a cloud that says nothing for this long hands over to the next
 
+// ------------------------------------------- Live Brain (Gemini + Search)
+/**
+ * Live Brain Router: Gemini 2.5 Flash with **Google Search Grounding**
+ * (`tools: [{ google_search: {} }]`). Used for every non-offline query on the
+ * phone so live questions (news, weather, prices, tenders) are answered from
+ * real web results instead of stale model memory.
+ */
+export const LIVE_BRAIN_MODEL = 'gemini-2.5-flash';
+const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const LIVE_BRAIN_SYSTEM =
+  'Tum Dilruba ho — smart, fast Hinglish assistant. Live sawalon ka jawab Google Search tool se dhoondh kar short aur clear do. Agar phone control ka task aaye toh confirm karke turant execute karo.';
+
+/** Build the native Gemini `generateContent` body from chat messages. */
+export function geminiGroundingBody(messages: Msg[], image: string | null): Record<string, unknown> {
+  const systemMsgs = messages
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content)
+    .join('\n\n')
+    .trim();
+  const system = /Google Search/i.test(systemMsgs)
+    ? systemMsgs
+    : [systemMsgs, LIVE_BRAIN_SYSTEM].filter(Boolean).join('\n\n');
+  const talk = messages.filter((m) => m.role !== 'system');
+  const lastIdx = talk.length - 1;
+  const contents = talk.map((m, i) => {
+    const parts: Record<string, unknown>[] = [{ text: m.content }];
+    if (image && i === lastIdx) {
+      const m2 = /^data:([^;]+);base64,(.*)$/.exec(image);
+      if (m2) parts.push({ inline_data: { mime_type: m2[1], data: m2[2] } });
+    }
+    return { role: m.role === 'assistant' ? 'model' : 'user', parts };
+  });
+  return {
+    contents,
+    // Google Search Grounding: live info, news, weather, prices and tenders.
+    tools: [{ google_search: {} }],
+    systemInstruction: { parts: [{ text: system }] },
+    generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
+  };
+}
+
+/** One line of Gemini's native SSE stream -> its text delta. */
+export function geminiSseText(line: string): string | null {
+  if (!line.startsWith('data:')) return null;
+  const raw = line.slice(5).trim();
+  if (!raw || raw === '[DONE]') return null;
+  let j: {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+    error?: { message?: string };
+  };
+  try {
+    j = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (j.error) throw new Error(j.error.message || 'stream error');
+  const parts = j.candidates?.[0]?.content?.parts ?? [];
+  const text = parts
+    .filter((p) => !p.thought)
+    .map((p) => p.text ?? '')
+    .join('');
+  return text || null;
+}
+
+async function* answerGroundedGoogle(
+  route: Extract<Route, { url: string }>,
+  messages: Msg[],
+  image: string | null,
+  signal: AbortSignal,
+): AsyncGenerator<string> {
+  const url = `${GEMINI_NATIVE_BASE}/models/${LIVE_BRAIN_MODEL}:streamGenerateContent?alt=sse&key=${encodeURIComponent(route.key)}`;
+  const quiet = new AbortController();
+  const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
+  const both = AbortSignal.any([signal, quiet.signal]);
+  const body = JSON.stringify(geminiGroundingBody(messages, image));
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal: both,
+    });
+    if (!r.ok || !r.body) throw new Error(String(r.status));
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    let any = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (buf + value).split('\n');
+      buf = lines.pop() ?? '';
+      for (const line of lines) {
+        const text = geminiSseText(line);
+        if (!text) continue;
+        clearTimeout(timer);
+        any = true;
+        yield text;
+      }
+    }
+    if (!any) throw new Error('Live Brain se khali jawab aaya.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function* answer(route: Route, messages: Msg[], image: string | null, signal: AbortSignal): AsyncGenerator<string> {
   if (!('url' in route)) return yield* native('gemma', gemmaArgs(messages, image), signal);
+  // Google = Live Brain: native Gemini 2.5 Flash with Google Search grounding.
+  if (route.name === 'Google') return yield* answerGroundedGoogle(route, messages, image, signal);
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
   const both = AbortSignal.any([signal, quiet.signal]);

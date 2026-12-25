@@ -10,7 +10,7 @@
  * Keys never leave the phone except to the provider the user chose.
  */
 import { answer, pcKeys, routes, type Route } from './brain';
-import { askRoutedCloudFirst, loadPool, verifyAnswerClaims } from './ai/router';
+import { askLiveBrain, loadPool, verifyAnswerClaims } from './ai/router';
 import { getSpecialistSubRole, type SpecialistRoleId } from './agents/specialistRoles';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi, type StructuredToolAction } from './identity';
 import { loadJarvisSettings } from './jarvis-settings';
@@ -174,13 +174,18 @@ export async function askWithMemoryWithAction(
   const ext = loadExtendedPrefs();
   const routingMode = specialist?.preferredRouting ?? ext.aiRoutingMode;
   let raw: string;
+  let groundedSources: string[] = [];
   if (ext.brainMode === 'privacy') {
     raw = await askLocalLlm(prompt, { system, signal: opts.signal });
   } else {
     const pool = await loadPool().catch(() => []);
     if (pool.length) {
       try {
-        raw = (await askRoutedCloudFirst(prompt, { system, image: opts.image ?? null, routingMode })).text;
+        // Live Brain: Gemini + Google Search grounding for live queries (news,
+        // weather, prices, tenders); falls back to the normal cloud-first router.
+        const live = await askLiveBrain(prompt, { system, image: opts.image ?? null, routingMode });
+        raw = live.text;
+        groundedSources = live.sources;
       } catch (poolError) {
         try {
           raw = await askCloud(prompt, { ...opts, system });
@@ -208,7 +213,9 @@ export async function askWithMemoryWithAction(
     void rememberTurn(prompt, text);
     void recordAgentTurn(activeId, prompt, text);
   }
-  return { text, action, sources: rag.sources, ...(verificationNote ? { verificationNote } : {}) };
+  // Merge RAG sources with live Google Search grounding sources (deduped).
+  const sources = [...new Set([...rag.sources, ...groundedSources])];
+  return { text, action, sources, ...(verificationNote ? { verificationNote } : {}) };
 }
 
 /**

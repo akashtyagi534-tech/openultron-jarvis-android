@@ -750,7 +750,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         return dispatchGesture(g, null, null);
     }
 
-    /** Current text inside the lowest editable chat composer (empty if cleared or missing). */
+    /** Current text inside the chat composer (entry first, then visible EditText fallback). */
     public String getComposerText() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return "";
@@ -761,9 +761,9 @@ public class UltronAccessibilityService extends AccessibilityService {
                 return t == null ? "" : t.toString().trim();
             }
         }
-        AccessibilityNodeInfo lowest = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
-        if (lowest == null) return "";
-        CharSequence t = lowest.getText();
+        AccessibilityNodeInfo box = findMessageBoxStrict(root);
+        if (box == null) return "";
+        CharSequence t = box.getText();
         return t == null ? "" : t.toString().trim();
     }
 
@@ -1170,6 +1170,29 @@ public class UltronAccessibilityService extends AccessibilityService {
         return best[0];
     }
 
+    /**
+     * First visible EditText / editable node on screen (skips disabled/password/
+     * sensitive fields). Used only as the fallback when WhatsApp's :id/entry
+     * composer id is missing after an app update or OEM skin.
+     */
+    private AccessibilityNodeInfo findFirstVisibleEditable(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 40) return null;
+        try {
+            if (isEditableNode(n) && !PortalSafetyGuard.isSensitiveNode(n)) {
+                boolean visible = n.isVisibleToUser();
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (visible && r.width() > 0 && r.height() > 0) return n;
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                AccessibilityNodeInfo found = findFirstVisibleEditable(n.getChild(i), depth + 1);
+                if (found != null) return found;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     /** True once a WhatsApp chat composer input box is visible on screen in WhatsApp itself. */
     public boolean isWhatsAppChatOpen() {
         if (!isWhatsAppActive()) return false;
@@ -1181,37 +1204,48 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         int h = getResources().getDisplayMetrics().heightPixels;
         AccessibilityNodeInfo lowest = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
-        if (lowest == null) return false;
-        Rect r = new Rect();
-        lowest.getBoundsInScreen(r);
-        String idLow = lowest.getViewIdResourceName() == null ? "" : lowest.getViewIdResourceName().toLowerCase();
-        return !idLow.contains("search") && r.centerY() > h / 3;
+        if (lowest != null) {
+            Rect r = new Rect();
+            lowest.getBoundsInScreen(r);
+            String idLow = lowest.getViewIdResourceName() == null ? "" : lowest.getViewIdResourceName().toLowerCase();
+            if (!idLow.contains("search") && r.centerY() > h / 3) return true;
+        }
+        AccessibilityNodeInfo fallback = findFirstVisibleEditable(root, 0);
+        if (fallback == null) return false;
+        String idLow = fallback.getViewIdResourceName() == null ? "" : fallback.getViewIdResourceName().toLowerCase();
+        String hint = fallback.getHintText() == null ? "" : fallback.getHintText().toString().toLowerCase();
+        String desc = fallback.getContentDescription() == null ? "" : fallback.getContentDescription().toString().toLowerCase();
+        return !idLow.contains("search") && !hint.contains("search") && !desc.contains("search");
     }
 
     /**
-     * Find the chat message composer ONLY (WhatsApp :id/entry or the lowest
-     * editable below the screen's top third). Never returns a search bar.
+     * Find the chat message composer: WhatsApp :id/entry first, then the lowest
+     * visible editable below the top third, then the first visible EditText /
+     * ACTION_SET_TEXT editable node on screen as fallback.
      */
     private AccessibilityNodeInfo findMessageBoxStrict(AccessibilityNodeInfo root) {
         if (root == null) return null;
         for (String id : new String[]{"com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"}) {
             List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
-            if (nodes != null && !nodes.isEmpty() && nodes.get(0) != null && nodes.get(0).isEnabled()) {
-                return nodes.get(0);
+            if (nodes != null) {
+                for (AccessibilityNodeInfo n : nodes) {
+                    if (n != null && n.isEnabled()) return n;
+                }
             }
         }
         int h = getResources().getDisplayMetrics().heightPixels;
         AccessibilityNodeInfo lowest = findLowestEditable(root, new AccessibilityNodeInfo[1], new int[]{-1}, 0);
-        if (lowest == null) return null;
-        String idLow = lowest.getViewIdResourceName() == null ? "" : lowest.getViewIdResourceName().toLowerCase();
-        if (idLow.contains("search")) return null;
-        Rect r = new Rect();
-        lowest.getBoundsInScreen(r);
-        if (r.centerY() <= h / 3) return null;
-        String hint = lowest.getHintText() == null ? "" : lowest.getHintText().toString().toLowerCase();
-        String desc = lowest.getContentDescription() == null ? "" : lowest.getContentDescription().toString().toLowerCase();
-        if (hint.contains("search") || desc.contains("search")) return null;
-        return lowest;
+        if (lowest != null) {
+            String idLow = lowest.getViewIdResourceName() == null ? "" : lowest.getViewIdResourceName().toLowerCase();
+            Rect r = new Rect();
+            lowest.getBoundsInScreen(r);
+            String hint = lowest.getHintText() == null ? "" : lowest.getHintText().toString().toLowerCase();
+            String desc = lowest.getContentDescription() == null ? "" : lowest.getContentDescription().toString().toLowerCase();
+            boolean notSearch = !idLow.contains("search") && !hint.contains("search") && !desc.contains("search");
+            if (notSearch && r.centerY() > h / 3) return lowest;
+        }
+        // Fallback: first visible EditText / ACTION_SET_TEXT editable node on screen.
+        return findFirstVisibleEditable(root, 0);
     }
 
     /** Focus the bottom chat composer (never the top search box), type/paste message, verify, and clear clipboard. */
@@ -1252,6 +1286,27 @@ public class UltronAccessibilityService extends AccessibilityService {
         SystemClock.sleep(180L);
         String now = getComposerText();
         return textsMatch(now, text);
+    }
+
+    /**
+     * Instant WhatsApp message: ensure the correct chat, type through
+     * :id/entry first (fallback: first visible EditText / ACTION_SET_TEXT
+     * editable node), verify the text, then auto-send 500ms later.
+     */
+    public boolean typeWhatsAppAndAutoSend(String contact, String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        if (!ensureWhatsAppActive()) return false;
+        if (!isWhatsAppChatOpen()) return false;
+        if (contact != null && !contact.trim().isEmpty() && !isInChatWith(contact)) {
+            if (!ensureContactChat(contact)) return false;
+            if (!isWhatsAppChatOpen()) return false;
+        }
+        if (!focusAndTypeMessageBox(message)) return false;
+        SystemClock.sleep(120L);
+        String now = getComposerText();
+        if (now.isEmpty() || !textsMatch(now, message)) return false;
+        autoSendWhatsAppAfterTyping(500L);
+        return true;
     }
 
     private static boolean textsMatch(String a, String b) {
@@ -2213,5 +2268,98 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         emitProStatus(message, completed, total, true, success, message);
         return out;
+    }
+
+    /** ------------------------------------------------------------
+     *  OFFLINE INSTANT COMMAND ROUTER (Android Accessibility Service)
+     *  Before sending any voice/text input to the LLM/API, pass it through
+     *  handleOfflineCommand(rawText, service). If it returns true, execute
+     *  instantly offline (0ms LLM delay) and DO NOT call the backend AI.
+     *  ------------------------------------------------------------------*/
+    public boolean handleOfflineCommand(String rawText, AccessibilityService service) {
+        String cmd = rawText.toLowerCase().trim();
+
+        if (cmd.contains("back") || cmd.contains("बैक") || cmd.contains("पीछे")) {
+            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            return true;
+        }
+        if (cmd.contains("home") || cmd.contains("होम")) {
+            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+            return true;
+        }
+        if (cmd.contains("reel") || cmd.contains("रील")) {
+            performSwipe(service, 0.78f, 0.22f);
+            return true;
+        }
+        if (cmd.contains("upar") || cmd.contains("ऊपर")) {
+            performSwipe(service, 0.28f, 0.78f);
+            return true;
+        }
+        // Only short pure send commands hit the instant router; full WhatsApp
+        // compose/send sentences go to the WhatsApp flow so they can type first.
+        String bare = cmd.replaceAll("[\\p{Punct}]+", " ").replaceAll("\\s+", " ").trim();
+        if (bare.matches("(?:send|send karo|send kar do|send kro|send button|send button dabao|send it|bhej do|bhejo|bhej de|bhej dena|भेजो|भेज दो)")) {
+            clickWhatsAppSend(service);
+            return true;
+        }
+        return false; // No offline match -> Forward query to Live Brain (Gemini API)
+    }
+
+    /** Perform a vertical swipe gesture for reel/previous navigation. */
+    private void performSwipe(AccessibilityService service, float startY, float endY) {
+        float x = getResources().getDisplayMetrics().widthPixels / 2f;
+        Path path = new Path();
+        path.moveTo(x, getResources().getDisplayMetrics().heightPixels * startY);
+        path.lineTo(x, getResources().getDisplayMetrics().heightPixels * endY);
+        GestureDescription gesture = new GestureDescription.Builder()
+            .addStroke(new GestureDescription.StrokeDescription(path, 0, 280))
+            .build();
+        service.dispatchGesture(gesture, null, null);
+    }
+
+    /** Click WhatsApp Send button using view IDs, clickable parent, or content descriptions. */
+    private boolean clickWhatsAppSend(AccessibilityService service) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        // Method A: WhatsApp / Business Send View IDs (node or clickable parent)
+        for (String id : new String[]{
+                "com.whatsapp:id/send", "com.whatsapp.w4b:id/send",
+                "com.whatsapp:id/send_container", "com.whatsapp.w4b:id/send_container"
+        }) {
+            try {
+                List<AccessibilityNodeInfo> byId = root.findAccessibilityNodeInfosByViewId(id);
+                if (byId == null) continue;
+                for (AccessibilityNodeInfo n : byId) {
+                    if (n == null) continue;
+                    if (clickSelfOrParent(n)) return true;
+                    if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        // Method B: Content Description fallback ("Send" / Hindi")
+        for (String label : new String[]{"Send", "भेजें"}) {
+            List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText(label);
+            if (byText == null) continue;
+            for (AccessibilityNodeInfo node : byText) {
+                if (node == null || !node.isEnabled()) continue;
+                if (clickSelfOrParent(node)) return true;
+                if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+            }
+            if (tapDescription(label)) return true;
+        }
+        return false;
+    }
+
+    /** Auto-send helper: call this right after typing/pasting message in WhatsApp. */
+    public void autoSendWhatsAppAfterTyping(long delayMs) {
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!clickWhatsAppSend(UltronAccessibilityService.this)) {
+                    clickSendButton();
+                }
+            }
+        }, delayMs);
     }
 }

@@ -409,6 +409,19 @@ export class VoiceLoop {
         return;
       }
 
+      // Offline Instant Command Router (native AccessibilityService): back/home/
+      // reel/upar/send execute with zero LLM delay. handled=false -> Live Brain
+      // (Gemini + Google Search grounding) via the normal intent/chat path.
+      const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false }));
+      if (offline?.handled) {
+        const doneMsg = 'Ho gaya.';
+        this.turn('jarvis', doneMsg);
+        this.overlay(doneMsg);
+        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: doneMsg });
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+        return;
+      }
+
       const parsed = parseCommand(text, { assistantName: prefs.assistantName });
       if (this.lastEarlyOpen.app && Date.now() - this.lastEarlyOpen.at < 6000) {
         const early = this.lastEarlyOpen.app;
@@ -424,6 +437,26 @@ export class VoiceLoop {
           void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
           return;
         }
+      }
+
+      // Explicit WhatsApp send commands: type in the verified chat entry box
+      // (:id/entry first, visible EditText fallback) and auto-send 500ms later.
+      if (parsed.kind === 'whatsapp' && parsed.to && parsed.message && parsed.send) {
+        const res = await UltronAutomation.whatsappCompose({
+          to: parsed.to,
+          message: parsed.message,
+          autoSend: true,
+        });
+        const safeText = res && res.sent === false
+          ? 'Message type ho gaya, par send verify nahi hua — WhatsApp me check karein.'
+          : 'Bhej diya.';
+        const safe = stripVendorSelfIntro(safeText, prefs.assistantName);
+        this.turn('jarvis', safe);
+        this.overlay(safe);
+        await this.say(safe);
+        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: safe });
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+        return;
       }
 
       const reply = await runIntent(parsed, {

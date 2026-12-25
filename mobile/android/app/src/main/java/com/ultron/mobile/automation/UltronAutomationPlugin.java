@@ -796,6 +796,22 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     /**
+     * Offline Instant Command Router: runs before any LLM call. Returns
+     * { handled: true } when a local phone command matched, otherwise
+     * { handled: false } so the caller forwards the query to Live Brain.
+     */
+    @PluginMethod
+    public void offlineCommand(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        String text = call.getString("text", "");
+        JSObject ret = new JSObject();
+        boolean handled = svc != null && text != null && !text.trim().isEmpty()
+                && svc.handleOfflineCommand(text, svc);
+        ret.put("handled", handled);
+        call.resolve(ret);
+    }
+
+    /**
      * Active-app search/type with zero LLM: focuses an editable field (or taps
      * a search icon then waits ~300ms), fills it with ACTION_SET_TEXT, and only
      * falls back to clipboard + ACTION_PASTE when ACTION_SET_TEXT returns false.
@@ -1190,17 +1206,23 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     /**
-     * Open a chat and type the message - never sends. With a number, wa.me
-     * lets WhatsApp fill the text itself; with a contact name, accessibility
-     * searches inside WhatsApp.
+     * Open a chat and type the message. Default never sends; with
+     * {@code autoSend:true} it types in the WhatsApp entry box (fallback:
+     * first visible EditText via ACTION_SET_TEXT), calls
+     * autoSendWhatsAppAfterTyping(500L), and verifies the composer cleared.
+     * With a number, wa.me prefills the text; with a contact name,
+     * accessibility searches inside WhatsApp.
      */
     @PluginMethod
     public void whatsappCompose(PluginCall call) {
         final String to = call.getString("to", "").trim();
         final String message = call.getString("message", "");
+        final boolean autoSend = Boolean.TRUE.equals(call.getBoolean("autoSend", false));
         final String pkg = whatsappPackage();
         String digits = to.replaceAll("[^0-9]", "");
         if (!to.isEmpty() && digits.length() >= 7) {
+            final UltronAccessibilityService numSvc = autoSend ? needAccessibility(call) : null;
+            if (autoSend && numSvc == null) return;
             String url = "https://wa.me/" + digits + (message.isEmpty() ? "" : "?text=" + Uri.encode(message));
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             i.setPackage(pkg);
@@ -1211,7 +1233,46 @@ public class UltronAutomationPlugin extends Plugin {
                 call.reject("WhatsApp could not open: " + e.getMessage());
                 return;
             }
-            call.resolve();
+            if (!autoSend) {
+                call.resolve();
+                return;
+            }
+            call.setKeepAlive(true);
+            worker.execute(() -> {
+                try {
+                    long waitUntil = System.currentTimeMillis() + 3500L;
+                    while (System.currentTimeMillis() < waitUntil) {
+                        String active = numSvc.activePackage();
+                        if ("com.whatsapp".equals(active) || "com.whatsapp.w4b".equals(active)) break;
+                        sleep(250);
+                    }
+                    sleep(600);
+                    long populateUntil = System.currentTimeMillis() + 2200L;
+                    String draft = "";
+                    while (System.currentTimeMillis() < populateUntil) {
+                        draft = numSvc.getComposerText();
+                        if (!draft.isEmpty()) break;
+                        sleep(200);
+                    }
+                    JSObject ret = new JSObject();
+                    if (draft.isEmpty()) {
+                        ret.put("ok", false);
+                        ret.put("typed", false);
+                        ret.put("sent", false);
+                        call.resolve(ret);
+                        return;
+                    }
+                    numSvc.autoSendWhatsAppAfterTyping(500L);
+                    sleep(1200L);
+                    boolean cleared = numSvc.getComposerText().isEmpty();
+                    ret.put("ok", cleared);
+                    ret.put("typed", true);
+                    ret.put("sent", cleared);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject(e.getMessage() == null ? "WhatsApp could not be sent." : e.getMessage());
+                }
+            });
             return;
         }
         final UltronAccessibilityService svc = needAccessibility(call);
@@ -1245,9 +1306,21 @@ public class UltronAutomationPlugin extends Plugin {
                 if (!message.isEmpty()) {
                     sleep(400);
                     // Message goes ONLY into the verified chat composer (never a search bar or wrong chat).
-                    boolean typed = svc.focusAndTypeMessageBox(message);
+                    boolean typed = autoSend
+                            ? svc.typeWhatsAppAndAutoSend(null, message)
+                            : svc.focusAndTypeMessageBox(message);
                     if (!typed) {
                         throw new Exception("Message box nahi mila ya text set nahi hua — kripya manually check karein.");
+                    }
+                    if (autoSend) {
+                        sleep(1200L);
+                        boolean cleared = svc.getComposerText().isEmpty();
+                        JSObject ret = new JSObject();
+                        ret.put("ok", cleared);
+                        ret.put("typed", true);
+                        ret.put("sent", cleared);
+                        call.resolve(ret);
+                        return;
                     }
                 }
                 call.resolve();

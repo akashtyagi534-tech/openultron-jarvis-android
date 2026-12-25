@@ -1208,9 +1208,44 @@ export function UltronPage() {
         return;
       }
 
+      // Offline Instant Command Router (native AccessibilityService): back/home/
+      // reel/upar/send execute with zero LLM delay. handled=false -> Live Brain
+      // (Gemini 2.5 Flash + Google Search grounding) via the intent/chat path.
+      const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false }));
+      if (offline?.handled) {
+        abortRef.current = null;
+        await localReply('Ho gaya.');
+        return;
+      }
+
       // Real phone actions (Instagram, WhatsApp, music, camera, routines, pipeline,
       // YouTube, notifications, themes, maths, time, files, notes…) run BEFORE LLM chat.
       const intent = parseCommand(text, { assistantName: jpRef.current.assistantName });
+      // Explicit WhatsApp send commands: type in the verified chat entry box
+      // (:id/entry first, visible EditText fallback) and auto-send 500ms later.
+      if (intent.kind === 'whatsapp' && intent.to && intent.message && intent.send) {
+        try {
+          const res = await UltronAutomation.whatsappCompose({
+            to: intent.to,
+            message: intent.message,
+            autoSend: true,
+          });
+          const msg = res && res.sent === false
+            ? 'Message type ho gaya, par send verify nahi hua — WhatsApp me check karein.'
+            : 'Bhej diya.';
+          const curAgent = getAgent(getActiveAgentId());
+          void UltronAutomation.updateOverlay({
+            title: curAgent.id === 'jarvis' ? jpRef.current.assistantName : curAgent.name,
+            line: msg.slice(0, 160),
+            color: curAgent.id === 'jarvis' ? getTheme(loadJarvisSettings().theme).accent : curAgent.accent,
+            visible: true,
+          }).catch(() => undefined);
+          await localReply(msg, null, curAgent.id);
+        } catch (e) {
+          await localReply(`WhatsApp message nahi bhej paya: ${(e as Error)?.message || String(e)}`);
+        }
+        return;
+      }
       if (intent.kind !== 'chat') {
         try {
           const reply = await runIntent(intent, {

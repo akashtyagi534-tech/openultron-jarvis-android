@@ -115,6 +115,8 @@ export interface UltronAutomationPlugin {
   /** Focus the active app's input field (or tap Search icon first) and set text via AccessibilityService. */
   searchOrType(options: { text: string }): Promise<{ ok?: boolean; via?: 'set_text' | 'paste' } | void>;
   press(options: { action: 'back' | 'home' | 'recents' }): Promise<void>;
+  /** Offline Instant Command Router (zero-LLM): back/home/reel/upar/send. handled=false -> route to Live Brain. */
+  offlineCommand(options: { text: string }): Promise<{ handled: boolean }>;
   openApp(options: { app: TargetApp }): Promise<void>;
   /** Opens an http(s) URL in the default handler (e.g. YouTube search). Resolves with how it opened. */
   openUrl(options: { url: string }): Promise<{ opened?: 'url' | 'youtube-search' | 'youtube-home' }>;
@@ -185,8 +187,8 @@ export interface UltronAutomationPlugin {
   /** One-shot check for a tap on the floating orb (cold start and warm resume). */
   consumeOrbVoice(): Promise<{ orbVoice: boolean }>;
 
-  // WhatsApp (compose never sends; send resolves only after click + composer verified clear)
-  whatsappCompose(options: { to?: string; message: string }): Promise<void>;
+  // WhatsApp (compose never sends by default; autoSend types + auto-sends after 500ms and returns sent status)
+  whatsappCompose(options: { to?: string; message: string; autoSend?: boolean }): Promise<{ ok?: boolean; typed?: boolean; sent?: boolean } | void>;
   whatsappSend(): Promise<{ sent?: boolean; cleared?: boolean } | void>;
 
   // Instagram DM (compose never sends; send only after confirmation)

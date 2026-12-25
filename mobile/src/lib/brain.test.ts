@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, copyPcKeys, gemmaArgs, keyOwner, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, copyPcKeys, geminiGroundingBody, geminiSseText, gemmaArgs, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
@@ -166,4 +166,55 @@ it('says what to do when it fails', async () => {
   expect(await tryKey(link, 'nvidia', NV)).toMatch(/didn’t accept/);
   native.reply = (c) => { if (c.endsWith('|cloud')) throw '429'; }; // busy, but the key is right
   expect(await tryKey(link, 'nvidia', NV)).toBe('');
+});
+
+describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
+  it('asks native Gemini 2.5 Flash with google_search enabled and streams candidate text', async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: { body: string }) => {
+        calls.push({ url, body: JSON.parse(init.body) });
+        const sseLines =
+          [
+            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Delhi me aaj ' }] } }] })}`,
+            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'mausam saaf hai.' }] } }] })}`,
+          ].join('\n\n') + '\n\n';
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode(sseLines));
+              c.close();
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }),
+    );
+
+    const [google] = routes({ ...link, google: GO }, {}, ask, null, false);
+    expect(await all(google)).toBe('Delhi me aaj mausam saaf hai.');
+    expect(calls).toHaveLength(1);
+    expect(LIVE_BRAIN_MODEL).toBe('gemini-2.5-flash');
+    expect(calls[0].url).toContain(`/v1beta/models/${LIVE_BRAIN_MODEL}:streamGenerateContent`);
+    expect(calls[0].url).toContain(`key=${encodeURIComponent(GO)}`);
+    expect(calls[0].body.tools).toEqual([{ google_search: {} }]);
+    const sys = calls[0].body.systemInstruction as { parts: Array<{ text: string }> };
+    expect(sys.parts[0].text).toContain('Google Search');
+    expect(calls[0].body.contents).toEqual([{ role: 'user', parts: [{ text: 'What is this?' }] }]);
+  });
+
+  it('adds image inline_data and ignores thought parts in grounded replies', () => {
+    const body = geminiGroundingBody(ask, 'data:image/jpeg;base64,QUJD');
+    const contents = body.contents as Array<{ parts: Array<Record<string, unknown>> }>;
+    expect(contents[0].parts[1]).toEqual({ inline_data: { mime_type: 'image/jpeg', data: 'QUJD' } });
+    expect(body.systemInstruction).toEqual({ parts: [{ text: expect.stringContaining(LIVE_BRAIN_SYSTEM) }] });
+    expect(
+      geminiSseText(
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'soch', thought: true }, { text: 'jawab' }] } }] })}`,
+      ),
+    ).toBe('jawab');
+    expect(geminiSseText('data: [DONE]')).toBeNull();
+    expect(geminiSseText(': keepalive')).toBeNull();
+  });
 });

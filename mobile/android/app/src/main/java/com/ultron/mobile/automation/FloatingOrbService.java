@@ -68,6 +68,19 @@ public class FloatingOrbService extends Service {
     private static volatile String visualLoopLabel = "STOP";
     private static volatile Runnable stopLoopListener = null;
 
+    /** HUD transcript lines auto-dismiss after 4.5s instead of staying stuck on screen. */
+    private static final long HUD_AUTO_DISMISS_MS = 4500L;
+    private static final Object HUD_TIMER_LOCK = new Object();
+    private static final Handler HUD_TIMER = new Handler(Looper.getMainLooper());
+    private static final Runnable HUD_AUTO_DISMISS = new Runnable() {
+        @Override
+        public void run() {
+            hudVisible = false;
+            FloatingOrbService svc = instance;
+            if (svc != null) svc.main.post(svc::refreshHud);
+        }
+    };
+
     /** Update the orb's live turn-taking state: LISTENING (glowing), THINKING (pulsing), SPEAKING (locked mic). */
     public static void setVoiceState(String state) {
         voiceState = (state == null || state.trim().isEmpty()) ? "IDLE" : state.trim().toUpperCase();
@@ -118,6 +131,10 @@ public class FloatingOrbService extends Service {
             } catch (Exception e) {
                 Log.w(TAG, "Invalid orb accent color: " + colorHex, e);
             }
+        }
+        synchronized (HUD_TIMER_LOCK) {
+            HUD_TIMER.removeCallbacks(HUD_AUTO_DISMISS);
+            if (visible) HUD_TIMER.postDelayed(HUD_AUTO_DISMISS, HUD_AUTO_DISMISS_MS);
         }
         FloatingOrbService svc = instance;
         if (svc != null) svc.main.post(svc::refreshHud);

@@ -403,6 +403,169 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
   }
 }
 
+// ------------------------------------------------------ Live Brain (Gemini + Search)
+/**
+ * Live Brain Router: Gemini 2.5 Flash with **Google Search Grounding**
+ * (`tools: [{ google_search: {} }]`). Used whenever a query falls through the
+ * offline phone-control router so live questions (news, weather, prices,
+ * tenders) are answered from real web results, not stale model memory.
+ */
+export const LIVE_BRAIN_MODEL = 'gemini-2.5-flash';
+const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const LIVE_BRAIN_SYSTEM =
+  'Tum Dilruba ho — smart, fast Hinglish assistant. Live sawalon ka jawab Google Search tool se dhoondh kar short aur clear do. Agar phone control ka task aaye toh confirm karke turant execute karo.';
+const LIVE_GROUNDING_HINT =
+  'Live sawalon ka jawab Google Search tool se dhoondh kar short aur clear do. Agar phone control ka task aaye toh confirm karke turant execute karo.';
+
+function liveSystemInstruction(system?: string): string {
+  const extra = (system ?? '').trim();
+  if (!extra) return LIVE_BRAIN_SYSTEM;
+  if (extra.includes('Google Search')) return extra;
+  return `${extra}\n\n${LIVE_GROUNDING_HINT}`;
+}
+
+export type GeminiGroundedResult = {
+  text: string;
+  model: string;
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  sources: string[];
+};
+
+type GeminiNativeResponse = {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+    groundingMetadata?: {
+      groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+      webSearchQueries?: string[];
+    };
+  }>;
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  error?: { message?: string };
+};
+
+/** Native Gemini `generateContent` call with Google Search grounding enabled. */
+export async function callGeminiGrounded(
+  entry: PoolKey,
+  prompt: string,
+  opts: { system?: string; timeoutMs?: number; model?: string } = {},
+): Promise<GeminiGroundedResult> {
+  const model = opts.model || LIVE_BRAIN_MODEL;
+  const secureBase = assertSecureEndpoint(GEMINI_NATIVE_BASE, false);
+  const url = `${secureBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(entry.key)}`;
+  const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
+  const started = Date.now();
+  const system = liveSystemInstruction(opts.system);
+  const inTokFallback = estimateTokens(`${system}\n${prompt}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        // Google Search Grounding: live info, news, weather, prices and tenders.
+        tools: [{ google_search: {} }],
+        systemInstruction: { parts: [{ text: system }] },
+        generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
+      }),
+      ...(signal ? { signal } : {}),
+    });
+    const data = (await res.json().catch(() => ({}))) as GeminiNativeResponse;
+    if (!res.ok || data.error) throw new Error(data.error?.message || `HTTP ${res.status}`);
+    const cand = data.candidates?.[0];
+    const text =
+      (cand?.content?.parts ?? [])
+        // Thought summaries (2.5 models) are never the answer.
+        .filter((p) => !p.thought)
+        .map((p) => p.text ?? '')
+        .join('')
+        .trim() || '';
+    if (!text) throw new Error('Live Brain se khali jawab aaya.');
+    const sources = (cand?.groundingMetadata?.groundingChunks ?? [])
+      .map((c) => c.web?.uri ?? '')
+      .filter(Boolean);
+    const latencyMs = Math.max(0, Date.now() - started);
+    const inputTokens = data.usageMetadata?.promptTokenCount ?? inTokFallback;
+    const outputTokens = data.usageMetadata?.candidatesTokenCount ?? estimateTokens(text);
+    recordModelCall({
+      provider: 'gemini',
+      model,
+      complexity: 'simple',
+      latencyMs,
+      inputTokens,
+      outputTokens,
+      estCostUsd: 0,
+      ok: true,
+    });
+    return { text, model, latencyMs, inputTokens, outputTokens, sources };
+  } catch (e) {
+    recordModelCall({
+      provider: 'gemini',
+      model,
+      complexity: 'simple',
+      latencyMs: Math.max(0, Date.now() - started),
+      inputTokens: inTokFallback,
+      outputTokens: 0,
+      estCostUsd: 0,
+      ok: false,
+      error: msg(e).slice(0, 120),
+    });
+    throw e;
+  }
+}
+
+export type LiveBrainResult = {
+  text: string;
+  via: string;
+  /** True when the answer came from Gemini with Google Search grounding. */
+  grounded: boolean;
+  sources: string[];
+};
+
+/**
+ * Answer a query with the Live Brain: google_search-grounded Gemini 2.5 Flash
+ * across every configured Gemini key, falling back to the normal cloud-first
+ * multi-provider router when no Gemini key exists or every grounded call fails.
+ */
+export async function askLiveBrain(
+  userQuery: string,
+  opts: { system?: string; timeoutMs?: number; model?: string; image?: string | null; routingMode?: RoutingMode } = {},
+): Promise<LiveBrainResult> {
+  const pool = await loadPool();
+  if (!pool.length) {
+    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq / DeepSeek / OpenAI / Claude / HF keys add karo.');
+  }
+  const errors: string[] = [];
+  if (!opts.image) {
+    for (const entry of cloudFirstOrder(pool).filter((k) => k.provider === 'gemini')) {
+      try {
+        const r = await callGeminiGrounded(entry, userQuery, opts);
+        return {
+          text: r.text,
+          via: `Gemini ${r.model} + Google Search`,
+          grounded: true,
+          sources: r.sources,
+        };
+      } catch (e) {
+        errors.push(`Gemini: ${msg(e)}`);
+      }
+    }
+  }
+  try {
+    const r = await askRoutedCloudFirst(userQuery, {
+      system: opts.system,
+      image: opts.image ?? null,
+      routingMode: opts.routingMode,
+      timeoutMs: opts.timeoutMs,
+    });
+    return { text: r.text, via: r.via, grounded: false, sources: [] };
+  } catch (e) {
+    errors.push(msg(e));
+    throw new Error(`Live Brain fail ho gaya:\n${errors.join('\n')}`);
+  }
+}
+
 const CLOUD_FIRST_PRIORITY: Record<Provider, number> = {
   gemini: 0,
   openrouter: 1,
