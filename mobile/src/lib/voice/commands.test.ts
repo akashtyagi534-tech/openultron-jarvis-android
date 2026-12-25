@@ -360,6 +360,10 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('ludo open karo aur play karo')).toMatchObject({ kind: 'visualPlay', app: 'ludo' });
     expect(parseCommand('is reel mein kya hai')).toMatchObject({ kind: 'screenVisionReel', multiFrame: true });
     expect(parseCommand('yeh dekho')).toMatchObject({ kind: 'screenVisionReel', multiFrame: false });
+    // Generic text questions must never trigger MediaProjection screen capture.
+    expect(parseCommand('iska matlab kya hai').kind).not.toBe('screenVisionReel');
+    expect(parseCommand('iska matlab kya hai').kind).not.toBe('screen');
+    expect(parseCommand('is video ka matlab kya hai')).toMatchObject({ kind: 'screenVisionReel', multiFrame: true });
     expect(parseCommand('neeche scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });
     expect(parseCommand('scroll up')).toEqual({ kind: 'scroll', direction: 'up' });
   });

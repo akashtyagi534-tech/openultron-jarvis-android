@@ -346,6 +346,9 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private volatile boolean gateActive;
     private volatile boolean gateStop;
     private volatile AudioRecord gateRecord;
+    // Consecutive AudioRecord init/read failures: back off and stop retrying so a
+    // busy/unavailable mic can never turn into a rapid mic-indicator flicker loop.
+    private volatile int gateFailures;
     private Thread gateThread;
 
     // SHAKE mode accelerometer
@@ -724,6 +727,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 }
                 gateRecord = rec;
                 rec.startRecording();
+                gateFailures = 0;
                 short[] buf = new short[800]; // 50 ms at 16 kHz
                 short[] ring = new short[16000]; // rolling 1s buffer for Boss Voiceprint verification
                 int ringPos = 0;
@@ -778,10 +782,13 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 final boolean go = triggered;
                 final boolean shouldRetry = !go && !gateStop && !stopped && !speaking && !pausedForOneShot
                         && !MODE_SHAKE.equals(listenMode);
+                final int failureCount = shouldRetry ? ++gateFailures : 0;
                 handler.post(() -> {
                     if (stopped || speaking || pausedForOneShot) return;
                     if (go && !MODE_SHAKE.equals(listenMode)) beginRecognition();
-                    else if (shouldRetry) restartLater(600);
+                    else if (shouldRetry && failureCount <= 5) {
+                        restartLater(Math.min(1200L * failureCount, 10_000L));
+                    }
                 });
             }
         }, "ultron-standby-gate");

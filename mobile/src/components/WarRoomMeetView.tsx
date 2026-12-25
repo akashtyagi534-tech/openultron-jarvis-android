@@ -481,7 +481,7 @@ export function WarRoomMeetView({
                 <div className="sa-row" style={{ justifyContent: 'space-between' }}>
                   <small>
                     <b style={{ color: '#22e6ff' }}>{t.agentId.toUpperCase()}</b>
-                    {t.dueTime ? ` · ${t.dueTime}` : ''} · <b>{t.status}</b>
+                    {t.dueTime ? ` · ${t.dueTime}` : ''} · <b>{t.status === 'done' ? 'completed' : t.status}</b>
                   </small>
                   <button
                     type="button"

@@ -548,11 +548,15 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'autonomousGoal', goal: goalMatch[1].trim() };
   }
 
-  // 0a0d. Live Screen & Reel Vision ("yeh dekho", "is reel mein kya hai", "screen dekho", "kya dikh raha hai").
-  if (
-    /(yeh\s+dekho|ye\s+dekho|is\s+reel|isme\s+kya\s+hai|is\s+video|screen\s+dekho|iska\s+matlab|kya\s+dikh\s+raha)/i.test(low) &&
-    !/camera/i.test(low)
-  ) {
+  // 0a0d. Live Screen & Reel Vision — ONLY for explicit screen/visual prompts
+  // ("yeh dekho", "is reel mein kya hai", "screen dekho", "kya dikh raha hai").
+  // Generic text questions like "iska matlab kya hai" must never trigger a
+  // MediaProjection screen-capture popup on normal chat.
+  const screenVisionCue =
+    /(yeh\s+dekho|ye\s+dekho|is\s+reel|is\s+video|screen\s+dekho|kya\s+dikh\s+raha|isme\s+kya\s+hai)/i.test(low) ||
+    /(?:reel|video|screenshot|photo|image|clip)\b.{0,32}\b(?:matlab|kya\s+hai|dikhao|dekho)/i.test(low) ||
+    /what(?:'s|\s+is)\s+(?:on\s+)?(?:the\s+)?screen/i.test(low);
+  if (screenVisionCue && !/camera/i.test(low)) {
     const multiFrame = /(reel|video|short|chal\s+raha|story)/i.test(low);
     return { kind: 'screenVisionReel', ask: clean, multiFrame };
   }

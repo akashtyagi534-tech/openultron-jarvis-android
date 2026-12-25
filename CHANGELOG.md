@@ -1,5 +1,10 @@
 # Changelog — JARVIS ULTRA (`openultron-jarvis-android`)
 
+## Screen-vision trigger hardening + completed status label + VAD failure backoff (`v1.2.60`)
+- `lib/voice/commands.ts`: generic text questions like "iska matlab kya hai" no longer match screen vision; MediaProjection capture triggers only on explicit screen/visual prompts ("screen dekho", "yeh dekho", "is reel/video …", "kya dikh raha hai", "what's on screen"). Added regression tests in `commands.test.ts`.
+- `components/WarRoomMeetView.tsx`: Daytime Agent Tasks renders the stored `done` state as **completed** so UI labels match `pending / running / completed / failed`.
+- `android/.../JarvisVoiceService.java`: AudioRecord standby-gate init/read failures now back off exponentially (1.2s → 10s) and stop after 5 consecutive failures instead of retrying every 600ms — a busy/unavailable mic can no longer cause a rapid mic-indicator flicker loop.
+
 ## Honest Agents + Real Android Tools + War Room Routing + Clean Mic Standby + Dilruba Lip-Sync + Fast Streaming + GitHub Skill Importer (`v1.2.59`)
 
 ### 1. No more hallucinated task/report replies
