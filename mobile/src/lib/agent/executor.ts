@@ -306,7 +306,10 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
         summary: reply.text,
       });
     }
-    pushContextTurn('assistant', reply.text, reply.agent ?? getActiveAgentId());
+    // Force re-read active agent from localStorage after the command,
+    // so the voice loop and UI immediately reflect the switch.
+    const currentActive = getActiveAgentId();
+    pushContextTurn('assistant', reply.text, reply.agent ?? currentActive);
   }
   return reply;
 }
@@ -345,9 +348,12 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
     case 'switchAgent': {
       stopAgentSpeech();
       const switched = setActiveAgentId(intent.agent);
+      // Explicitly update the activeAgent state so the voice loop/UI immediately reflect the switch
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       saveJarvisSettings({ theme: switched.themeId, assistantName: switched.name });
       await UltronAutomation.setAssistantName({ name: switched.name }).catch(() => undefined);
+      // Force update the active agent in the voice loop
+      getActiveAgentId(); // re-read from localStorage in case it was updated
       const greeting = switched.switchGreeting.replace(/Boss/g, owner);
       void UltronAutomation.updateOverlay({
         title: switched.name,

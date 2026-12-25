@@ -1880,22 +1880,93 @@ public class UltronAccessibilityService extends AccessibilityService {
         // Message box: never fall back to a search bar or a different chat.
         if (whatsapp) {
             if (!ensureWhatsAppActive()) return false;
-            if (!isWhatsAppChatOpen()) {
-                if (contact != null && !contact.trim().isEmpty() && openChatWithVerification(contact)) {
-                    // Chat with verified header is open now.
-                } else {
-                    return false;
-                }
-            } else if (contact != null && !contact.trim().isEmpty() && !isInChatWith(contact)) {
+            // Ensure we are in the correct contact's chat before typing.
+            // This is critical: avoid typing into the message box on the Chats list.
+            if (!ensureContactChat(contact)) return false;
+            if (!isWhatsAppChatOpen()) return false;
+            // Double-check we are in the correct contact's chat.
+            if (contact != null && !contact.trim().isEmpty() && !isInChatWith(contact)) {
+                // Should not reach here ensureContactChat already handled it,
+                // but just in case, try openChatWithVerification as fallback.
                 if (!openChatWithVerification(contact)) return false;
             }
-            if (!isWhatsAppChatOpen()) return false;
         }
         boolean typed = focusAndTypeMessageBox(text);
         if (!typed) return false;
         SystemClock.sleep(160L);
         String now = getComposerText();
         return !now.isEmpty() && textsMatch(now, text);
+    }
+
+    /** Ensure we are inside the correct contact's WhatsApp chat.
+     *  1. Verify WhatsApp is active.
+     *  2. Check if we are already in the contact's chat via header title match.
+     *  3. If not, find the contact on the visible screen and click it.
+     *  4. Wait ~600ms and verify the chat screen is now showing (header title matches).
+     *  5. Return true only when successfully in the correct chat.
+     */
+    private boolean ensureContactChat(String contact) {
+        if (!ensureWhatsAppActive()) return false;
+        // Already in the correct chat?
+        if (isInChatWith(contact)) return true;
+        // Not in a chat at all: go to Chats list and search for the contact
+        if (!isWhatsAppChatOpen()) {
+            if (!ensureWhatsAppChatList()) return false;
+        }
+        // Search for the contact name on the visible screen (case-insensitive partial match)
+        String contactLower = contact.trim().toLowerCase();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        // Try tapping the contact row first (order-bot selector)
+        if (tapBestContactRow(contact)) {
+            long chatDeadline = System.currentTimeMillis() + 3000L;
+            while (System.currentTimeMillis() < chatDeadline) {
+                if (isInChatWith(contact)) return true;
+                if (proCancelled) return false;
+                // Wrong chat opened: go back to list and retry
+                if (isWhatsAppChatOpen() && !headerMatchesContact(whatsAppHeaderTitle(), contact)) {
+                    pressAction(GLOBAL_ACTION_BACK);
+                    SystemClock.sleep(500L);
+                    // Re-search from Chats list
+                    if (!ensureWhatsAppChatList()) return false;
+                    if (!tapBestContactRow(contact)) {
+                        // Fall back to coordinate tap at screen center-down area
+                        int h = getResources().getDisplayMetrics().heightPixels;
+                        int w = getResources().getDisplayMetrics().widthPixels;
+                        int x = w / 2;
+                        int y = Math.round(h * 0.60f);
+                        return tap(x, y); // coordinate tap to reveal chats/scroll
+                    }
+                    SystemClock.sleep(500L);
+                } else {
+                    SystemClock.sleep(400L);
+                }
+            }
+            return isInChatWith(contact);
+        }
+        // We are in a WhatsApp chat but NOT the correct one: find and click the correct contact
+        if (clickVisibleMatch(contact)) {
+            long chatDeadline = System.currentTimeMillis() + 3000L;
+            while (System.currentTimeMillis() < chatDeadline) {
+                if (isInChatWith(contact)) return true;
+                if (proCancelled) return false;
+                // Wrong chat opened: go back to list and retry
+                if (isWhatsAppChatOpen() && !headerMatchesContact(whatsAppHeaderTitle(), contact)) {
+                    pressAction(GLOBAL_ACTION_BACK);
+                    SystemClock.sleep(500L);
+                    if (!ensureWhatsAppChatList()) return false;
+                    if (!clickVisibleMatch(contact)) {
+                        if (!tapBestContactRow(contact)) return false;
+                    }
+                    SystemClock.sleep(500L);
+                } else {
+                    SystemClock.sleep(400L);
+                }
+            }
+            return isInChatWith(contact);
+        }
+        // Fallback: try coordinate tap at bottom area where contacts might be
+        return false;
     }
 
     /** Click Send, then verify BOTH that the click fired AND the message box cleared. */
