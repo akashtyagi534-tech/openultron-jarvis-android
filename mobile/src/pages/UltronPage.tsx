@@ -538,6 +538,8 @@ export function UltronPage() {
   const streamRef = useRef<MediaStream | null>(null);
   const phoneEarsRef = useRef(false); // Android: mic on (the phone's own recognizer)
   const resumeRef = useRef<() => void>(() => {});
+  // Ignore empty or duplicate transcript/typed requests fired within 1.5s.
+  const lastRequestRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const pcmRef = useRef<Ring | null>(null); // the last 20 s of mic audio, for the voice check
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
@@ -945,29 +947,37 @@ export function UltronPage() {
   /** Back to listening if the mic is live, else standby. */
   const resume = useCallback(() => {
     if (onPhone()) {
-      // Android: the phone's recognizer, one sentence at a time, while the mic is on.
-      if (!phoneEarsRef.current) return go('idle');
+      // Android: active one-shot capture only while the mic button is on.
+      // Passive wake-word standby is handled by JarvisVoiceService's AudioRecord gate.
+      if (!phoneEarsRef.current) {
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+        return go('idle');
+      }
+      void UltronAutomation.setVoiceState?.({ state: 'LISTENING' })?.catch(() => undefined);
       go('listening');
       void listenOnce(settingsRef.current.lang).then(
         (said) => {
           if (!phoneEarsRef.current || phaseRef.current !== 'listening') return;
           if (!said) {
-            // Silence / no-match: wait a beat before reopening the recognizer so
-            // the loop never spins hot or prints "Didn't understand" errors.
-            window.setTimeout(() => {
-              if (phoneEarsRef.current && phaseRef.current === 'listening') resumeRef.current();
-            }, 350);
+            // One-shot manual mic: silence / no-match ends this turn cleanly and
+            // returns to passive standby instead of restarting the recognizer in a loop.
+            phoneEarsRef.current = false;
+            void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+            go('idle');
             return;
           }
           // The phone's recognizer gives no audio to check: refused while a yes is pending (#81).
           void checkNoAudio().then((v) => {
             if (v.owner) return heardRef.current(said);
             setLog((l) => [...l, { role: 'system', text: ignoredNote(said, v) }]);
-            resumeRef.current();
+            phoneEarsRef.current = false;
+            void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+            go('idle');
           });
         },
         (e) => {
           phoneEarsRef.current = false;
+          void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
           go('idle');
           setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
         },
@@ -979,6 +989,24 @@ export function UltronPage() {
     if (settingsRef.current.ears === 'whisper' || !startRecognition()) startRecorder();
   }, [go, startRecognition, startRecorder]);
   resumeRef.current = resume;
+
+  /**
+   * After one command + reply, return cleanly to passive standby. On Android
+   * the manual listenOnce loop is stopped (no endless recognizer restart loop);
+   * the native wake-word service handles passive AudioRecord standby.
+   */
+  const endTurn = useCallback(() => {
+    if (onPhone()) {
+      if (phoneEarsRef.current) {
+        phoneEarsRef.current = false;
+        stopNative();
+      }
+      void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+      go('idle');
+      return;
+    }
+    resume();
+  }, [go, resume]);
 
   // ----------------------------------------------------------------- speaking
   const playKokoro = useCallback(async (blob: Blob, runId: number) => {
@@ -1045,7 +1073,21 @@ export function UltronPage() {
     async (rawText: string, spoken = false) => {
       // Levenshtein transcript middleware: normalise STT typos / known entities
       // before instant commands, pending confirmation and intent parsing.
-      const text = autocorrectTranscriptText(rawText);
+      const text = autocorrectTranscriptText(rawText).trim();
+      if (!text) {
+        abortRef.current = null;
+        endTurn();
+        return;
+      }
+      const reqKey = text.toLowerCase().replace(/\s+/g, ' ');
+      const prevReq = lastRequestRef.current;
+      const nowReq = Date.now();
+      // Duplicate STT/button event for the same request: ignore without re-answering.
+      if (prevReq.text === reqKey && nowReq - prevReq.at < 1500) {
+        abortRef.current = null;
+        return;
+      }
+      lastRequestRef.current = { text: reqKey, at: nowReq };
       const runId = ++runIdRef.current;
       const abort = new AbortController();
       abortRef.current = abort;
@@ -1061,7 +1103,7 @@ export function UltronPage() {
         setVision(view !== 'off');
         if (view !== 'on' && view !== 'off') setCam(view);
         abortRef.current = null;
-        return resume();
+        return endTurn();
       }
       if (NEW_CHAT.test(text)) {
         historyRef.current = [];
@@ -1069,7 +1111,7 @@ export function UltronPage() {
         localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
         say({ role: 'ultron', text: 'Fresh start.' });
         abortRef.current = null;
-        return resume();
+        return endTurn();
       }
 
       const allowBackend = userAskedBackendApi(text);
@@ -1091,7 +1133,7 @@ export function UltronPage() {
         setAwakeUntil(awakeRef.current);
         abortRef.current = null;
         if (keepPending) setPendingBoth(keepPending);
-        resume();
+        endTurn();
       };
 
       // Pending outbound confirmation (WhatsApp / Instagram DM / Instagram post)
@@ -1202,11 +1244,18 @@ export function UltronPage() {
       const aname = jpRef.current.assistantName;
       const agentDef = getAgent(activeId);
       const agentPersona = buildAgentSystemPrompt(activeId, aname);
+      // Context lookups are helpful but must never delay the model request:
+      // cap them at 350ms and continue with whatever is ready.
+      const fastCtx = <T,>(p: Promise<T>, fallback: T, ms = 350): Promise<T> =>
+        Promise.race([
+          p.catch(() => fallback),
+          new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+        ]);
       const [agentMem, coreMem, permMem, shortCtx] = await Promise.all([
-        agentMemoryContext(activeId, text, 650).catch(() => ''),
-        memoryContext(text, 550).catch(() => ''),
-        permanentMemoryContext(text, 750).catch(() => ''),
-        formatContextWindow(1400).catch(() => ''),
+        fastCtx(agentMemoryContext(activeId, text, 650), ''),
+        fastCtx(memoryContext(text, 550), ''),
+        fastCtx(permanentMemoryContext(text, 750), ''),
+        fastCtx(formatContextWindow(1400), ''),
       ]);
       const sysContent = [
         systemPrompt(s, false, aname),
@@ -1259,10 +1308,11 @@ export function UltronPage() {
         });
       };
 
-      let image = (visionRef.current && visionFrame.grab()) || null; // what the camera sees now
-      // A phone's camera takes a moment to start: wait for it rather than answer without looking.
-      for (let i = 0; i < 50 && !image && onPhone() && visionRef.current; i++) {
-        await new Promise((r) => setTimeout(r, 200));
+      // Camera frame is used only when the user explicitly has Camera Vision open.
+      // Normal chat never waits on camera or captures the screen.
+      let image = (visionRef.current && visionFrame.grab()) || null;
+      for (let i = 0; i < 6 && !image && onPhone() && visionRef.current; i++) {
+        await new Promise((r) => setTimeout(r, 120));
         if (runId !== runIdRef.current) return;
         image = visionFrame.grab();
       }
@@ -1280,16 +1330,26 @@ export function UltronPage() {
               ['/v1/chat/completions', { ...body, model: LOCAL_MODEL }, authHeaders()],
             ];
 
-      const alone = isSynced()
-        ? []
-        : phoneRoutes(loadLink(), pcKeys(), messages, image, (await gemmaState()).state === 'ready', { temperature: body.temperature, max_tokens: body.max_tokens });
-      if (runId !== runIdRef.current) return;
-      if (!isSynced() && !alone.length) {
-        historyRef.current.pop();
-        say({ role: 'system', text: 'Pehle free AI API key add karo (OpenRouter, NVIDIA ya Google Gemini).' });
-        setSetup('start');
-        abortRef.current = null;
-        return resume();
+      // Resolve phone-side Gemma readiness in the background: cloud streaming and
+      // the reply bubble must never wait on a native bridge round-trip first.
+      const gemmaReadyP: Promise<boolean> = isSynced()
+        ? Promise.resolve(false)
+        : gemmaState()
+            .then((g) => g.state === 'ready')
+            .catch(() => false);
+      const brainExtra = { temperature: body.temperature, max_tokens: body.max_tokens };
+      const cloudAlone = isSynced() ? [] : phoneRoutes(loadLink(), pcKeys(), messages, image, false, brainExtra);
+      if (!isSynced() && !cloudAlone.length) {
+        // No cloud key on the phone: only on-device Gemma can answer, so wait for it.
+        const gemmaReady = await gemmaReadyP;
+        if (runId !== runIdRef.current) return;
+        if (!gemmaReady) {
+          historyRef.current.pop();
+          say({ role: 'system', text: 'Pehle free AI API key add karo (OpenRouter, NVIDIA ya Google Gemini).' });
+          setSetup('start');
+          abortRef.current = null;
+          return resume();
+        }
       }
 
       let full = '';
@@ -1316,14 +1376,12 @@ export function UltronPage() {
         spokenRef.current = shown;
         replyRef.current = shown;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
-        // On Android (Edge Neural TTS), avoid opening a new WebSocket per sentence mid-stream;
-        // send the complete reply (or <=250-char chunks) once streaming ends for smooth continuous speech.
-        if (!onPhone()) {
-          let m: RegExpMatchArray | null;
-          while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-            speak(m[1]);
-            pending = pending.slice(m[0].length);
-          }
+        // Voice every completed sentence as soon as it arrives (low first-audio
+        // latency) on both phone and desktop; each sentence is queued in order.
+        let m: RegExpMatchArray | null;
+        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
+          speak(m[1]);
+          pending = pending.slice(m[0].length);
         }
       };
       // The brain adds live data, Gmail, PC control, memory and reminders,
@@ -1387,7 +1445,14 @@ export function UltronPage() {
           setLog((l) => [...l.slice(0, -1), note, l[l.length - 1]]);
         }
       }
-      // Phone without the PC: each of its brains in turn, until one answers.
+      // Phone without the PC: each of its brains in turn (cloud first, then Gemma
+      // when ready), until one answers. For non-synced phones the primary routes
+      // loop above is empty, so this is the answer path; gemmaReadyP has already
+      // resolved while the cloud attempts ran / the placeholder rendered.
+      const alone = isSynced()
+        ? []
+        : phoneRoutes(loadLink(), pcKeys(), messages, image, await gemmaReadyP, brainExtra);
+      if (runId !== runIdRef.current) return;
       const reasons: string[] = [];
       for (const route of alone) {
         setLocal(route.name === 'Gemma');
@@ -1421,13 +1486,17 @@ export function UltronPage() {
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `Ignored “${text}” (my own voice).` }]);
       }
       if (!looksLikeRawJson(full)) {
-        if (onPhone()) {
-          const cleanFullSpeech = cleanForSpeech(full, s.creator, aname, allowBackend);
-          for (const chunk of chunkForSmoothSpeech(cleanFullSpeech, 250)) {
-            speak(chunk);
+        // Speak only the trailing remainder (already-voiced sentences were sliced
+        // out of `pending` during streaming — never re-speak the whole reply).
+        const tail = pending.trim();
+        if (tail) {
+          if (onPhone()) {
+            for (const chunk of chunkForSmoothSpeech(cleanForSpeech(tail, s.creator, aname, allowBackend), 250)) {
+              if (chunk.trim()) speak(chunk);
+            }
+          } else {
+            speak(pending);
           }
-        } else {
-          speak(pending);
         }
       }
       await playing;
@@ -1499,9 +1568,9 @@ export function UltronPage() {
       markSpoke();
       setAwakeUntil(awakeRef.current);
       abortRef.current = null;
-      resume();
+      endTurn();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say, setPendingBoth],
+    [endTurn, go, orbBeat, playBrowser, playKokoro, resume, say, setPendingBoth],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1527,9 +1596,9 @@ export function UltronPage() {
         } else await playBrowser(part, runId);
       }
       markSpoke();
-      if (runId === runIdRef.current) resume();
+      if (runId === runIdRef.current) endTurn();
     },
-    [go, playBrowser, playKokoro, resume, say],
+    [endTurn, go, playBrowser, playKokoro, say],
   );
 
   /** On-screen / typed yes or no for pending WhatsApp/Instagram sends or posts. */
@@ -1747,6 +1816,8 @@ export function UltronPage() {
 
   const stopMic = useCallback(() => {
     void stopRecorder();
+    phoneEarsRef.current = false;
+    void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     pcmRef.current?.stop();
@@ -1772,16 +1843,26 @@ export function UltronPage() {
       resume();
     } else if (onPhone()) {
       phoneEarsRef.current = !phoneEarsRef.current;
-      if (!phoneEarsRef.current) stopNative();
+      if (!phoneEarsRef.current) {
+        stopNative();
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+      } else {
+        void UltronAutomation.setVoiceState?.({ state: 'LISTENING' })?.catch(() => undefined);
+      }
       resume();
     } else if (streamRef.current) stopMic();
     else void startMic();
   }, [interrupt, resume, startMic, stopMic]);
 
   const ask = (t: string) => {
+    const text = t.trim();
+    if (!text) return;
+    const key = text.toLowerCase().replace(/\s+/g, ' ');
+    const prev = lastRequestRef.current;
+    if (prev.text === key && Date.now() - prev.at < 1500) return;
     interrupt();
     void stopRecorder();
-    void respond(t);
+    void respond(text);
   };
   const sendTyped = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1908,10 +1989,7 @@ export function UltronPage() {
     const onUnlock = () => {
       if (!shouldAutoRunMorningBriefing()) return;
       void buildMorningBriefing({ markDone: true })
-        .then((res) => {
-          say({ role: 'ultron', text: res.text });
-          void speakAsAgent(res.text, getActiveAgentId(), jpRef.current.ttsLang);
-        })
+        .then((res) => announce(res.text))
         .catch(() => undefined);
     };
     window.addEventListener('ultron:routine-run', onWinRoutine);
@@ -1927,7 +2005,7 @@ export function UltronPage() {
       window.removeEventListener(JOIN_WAR_ROOM_EVENT, onJoinWarRoom);
       window.removeEventListener(WAR_ROOM_OPEN_EVENT, onOpenWarRoomEv);
     };
-  }, [say]);
+  }, [announce, say]);
   // A tap on the floating orb brings the app forward and starts a one-shot listen.
   // The native flag is consumed once so the warm event and the cold-start check
   // never start two listens for the same tap.

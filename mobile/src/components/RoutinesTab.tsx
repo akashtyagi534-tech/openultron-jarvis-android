@@ -28,6 +28,7 @@ import { speakAsAgent } from '../lib/elevenlabs';
 import { loadJarvisSettings } from '../lib/jarvis-settings';
 import { voiceLoop } from '../lib/voice/loop';
 import { DailyContentPipelineCard } from './DailyContentPipelineCard';
+import { GitHubSkillImporter } from './GitHubSkillImporter';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
 type SubTab = 'routines' | 'skills' | 'briefing';
@@ -167,6 +168,8 @@ export function RoutinesTab() {
 
       {note && <p className="sa-ok">{note}</p>}
       {err && <p className="sa-err">{err}</p>}
+
+      {sub === 'skills' && <GitHubSkillImporter />}
 
       {sub === 'skills' && (
         <Section

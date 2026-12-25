@@ -375,6 +375,9 @@ export function stopAgentSpeech(): void {
   stopVelvetPlayback();
   stopSpeechLevel();
   if (onPhone()) {
+    // Release the native half-duplex guard even when speech is interrupted
+    // mid-utterance (otherwise JarvisVoiceService would stay in SPEAKING).
+    void UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
     void EdgeTts.stop().catch(() => undefined);
     stopNative();
   } else if (typeof speechSynthesis !== 'undefined') {
@@ -564,8 +567,9 @@ export async function speakAsAgent(
     return { engine: 'web' };
   } finally {
     if (mine === playbackSeq) {
-      // Paired with JarvisVoiceService's 450ms TTS_TAIL_BUFFER_MS => ~550ms half-duplex cooldown.
-      await new Promise((r) => setTimeout(r, 100));
+      // No JS-side sleep before releasing: JarvisVoiceService's 450ms
+      // TTS_TAIL_BUFFER_MS already provides the half-duplex cooldown, so the
+      // next streamed sentence or standby resume starts without added delay.
       await muteMic(false);
     }
   }

@@ -7,8 +7,8 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
-def appVersionCode = (project.findProperty('appVersionCode') ?: System.getenv('APP_VERSION_CODE') ?: '157').toInteger()
-def appVersionName = (project.findProperty('appVersionName') ?: System.getenv('APP_VERSION_NAME') ?: '1.2.58').toString()
+def appVersionCode = (project.findProperty('appVersionCode') ?: System.getenv('APP_VERSION_CODE') ?: '158').toInteger()
+def appVersionName = (project.findProperty('appVersionName') ?: System.getenv('APP_VERSION_NAME') ?: '1.2.59').toString()
 def releaseKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
 def releaseKeystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS')

@@ -57,7 +57,18 @@ function writeJson(key: string, val: unknown): void {
 }
 
 function normStatus(s: unknown): AgentTaskStatus {
+  // `completed` is accepted as an alias of the stored completed state `done`.
+  if (s === 'completed') return 'done';
   return s === 'running' || s === 'done' || s === 'needs_approval' || s === 'failed' ? s : 'pending';
+}
+
+/** Normalized task text used to dedupe identical assignments within a session. */
+export function normalizeTaskText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function normAuthor(a: unknown): AgentBoardAuthor {
@@ -113,6 +124,23 @@ export async function putAgentTask(m: {
   if (looksLikeSecret(`${m.taskTitle} ${m.result ?? ''}`)) return null;
   const agentId = normalizeAgentId(m.agentId);
   const status = m.status ?? 'pending';
+  // Dedupe identical (agent + normalized title/description) tasks before enqueue.
+  const taskKey = normalizeTaskText(m.taskTitle);
+  if (!m.id && taskKey) {
+    try {
+      const existing = await listAgentTasks({ limit: 200 });
+      const dup = existing.find((t) => {
+        if (t.agentId !== agentId) return false;
+        if (normalizeTaskText(t.taskTitle) !== taskKey) return false;
+        // Dedupe within the same War Room session before enqueue.
+        if (m.source && t.source) return t.source === m.source;
+        return t.status === 'pending' || t.status === 'running' || t.status === 'needs_approval';
+      });
+      if (dup) return dup;
+    } catch {
+      /* if listing fails, proceed with normal insert */
+    }
+  }
   if (Capacitor.isNativePlatform()) {
     const res = await BrainMemory.putAgentTask({
       id: m.id,

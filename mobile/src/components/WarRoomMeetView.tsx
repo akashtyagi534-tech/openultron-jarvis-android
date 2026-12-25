@@ -225,7 +225,9 @@ export function WarRoomMeetView({
   const runTasksNow = async () => {
     setErr('');
     const res = await runDueAgentTasks({ maxTasks: 3 });
-    setNotice(`Executed ${res.processed} task(s)${res.awaitingApproval ? `, ${res.awaitingApproval} held for Sentinel approval` : ''}.`);
+    setNotice(
+      `Processed ${res.processed} task(s)${res.failed ? `, ${res.failed} failed` : ''}${res.awaitingApproval ? `, ${res.awaitingApproval} held for Sentinel approval` : ''}.`,
+    );
     void loadTasksAndSchedule();
   };
 

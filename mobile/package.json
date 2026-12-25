@@ -1,7 +1,7 @@
 {
   "name": "ultron-mobile",
   "private": true,
-  "version": "1.2.58",
+  "version": "1.2.59",
   "description": "Ultron Mobile - the Ultron/Jarvis HUD on Android, built with Capacitor",
   "author": "Akash Tyagi",
   "type": "module",

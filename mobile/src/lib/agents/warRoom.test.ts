@@ -59,7 +59,8 @@ import {
   runDueAgentTasks,
   runWarRoomStandup,
 } from './warRoom';
-import { listAgentBoard, listAgentTasks } from './workspaceStore';
+import { listAgentBoard, listAgentTasks, putAgentTask } from './workspaceStore';
+import { askWithMemory } from '../orchestrator';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -146,5 +147,64 @@ describe('War Room, Agent Board, Co-Creation & Sentinel Anti-Goal-Drift', () => 
     const allTasks = await listAgentTasks();
     expect(allTasks.find((t) => t.agentId === 'ultron')?.status).toBe('done');
     expect(allTasks.find((t) => t.agentId === 'spidey')?.status).toBe('needs_approval');
+  });
+
+  it('never assigns technical/bug-fix directives to DILRUBA (routes to ULTRON/HACKER)', async () => {
+    const bug = await parseBossDirectives('Dilruba yeh bug fix aur code debug kar do', { sessionId: 's-tech' });
+    expect(bug).toHaveLength(1);
+    expect(bug[0].agentId).toBe('ultron');
+    expect(bug[0].status).toBe('pending');
+
+    const sec = await parseBossDirectives('Dilruba security audit aur vulnerability check karo', { sessionId: 's-sec' });
+    expect(sec).toHaveLength(1);
+    expect(sec[0].agentId).toBe('hacker');
+
+    // Dilruba still owns creative / shayari / song work.
+    const creative = await parseBossDirectives('Dilruba ek romantic shayari aur gaana sunao', { sessionId: 's-creative' });
+    expect(creative).toHaveLength(1);
+    expect(creative[0].agentId).toBe('dilruba');
+  });
+
+  it('keeps a pasted multi-line prompt as ONE task card and deduplicates identical tasks per session', async () => {
+    const prompt = [
+      'Ultron yeh bug fix karo:',
+      '- login screen crash on open',
+      '- token refresh 401 error',
+      '- add regression test',
+    ].join('\n');
+    const first = await parseBossDirectives(prompt, { sessionId: 'sess-A' });
+    expect(first).toHaveLength(1);
+    expect(first[0].agentId).toBe('ultron');
+    expect(first[0].taskTitle).toContain('login screen crash on open');
+    expect(first[0].taskTitle).toContain('add regression test');
+
+    // Same normalized task in the same session must not create a duplicate card.
+    const second = await parseBossDirectives(prompt, { sessionId: 'sess-A' });
+    expect(second).toHaveLength(1);
+    expect(second[0].id).toBe(first[0].id);
+    expect((await listAgentTasks()).filter((t) => t.taskTitle.includes('login screen crash'))).toHaveLength(1);
+
+    // Different session is a separate queue and may hold its own task.
+    const other = await parseBossDirectives(prompt, { sessionId: 'sess-B' });
+    expect(other).toHaveLength(1);
+    expect(other[0].id).not.toBe(first[0].id);
+    expect((await listAgentTasks()).filter((t) => t.taskTitle.includes('login screen crash'))).toHaveLength(2);
+  });
+
+  it('marks background tasks failed with honest text when the model/tool yields no verified result', async () => {
+    const task = await putAgentTask({
+      agentId: 'ultron',
+      taskTitle: 'Fix checkout crash in build',
+      status: 'pending',
+      source: 'war_room:test-fail',
+    });
+    vi.mocked(askWithMemory).mockRejectedValueOnce(new Error('network down'));
+    const res = await runDueAgentTasks({ maxTasks: 5 });
+    expect(res.failed).toBeGreaterThanOrEqual(1);
+    expect(res.processed).toBe(0);
+    const rows = await listAgentTasks();
+    const row = rows.find((t) => t.id === task?.id);
+    expect(row?.status).toBe('failed');
+    expect(row?.result).toMatch(/complete nahi hua/i);
   });
 });

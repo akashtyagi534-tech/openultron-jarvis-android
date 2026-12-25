@@ -41,6 +41,11 @@ import javax.net.ssl.SSLSocketFactory;
  * Zero external backend, zero API key, zero new Gradle dependencies, zero new permissions.
  * Enforces a strict 3000ms connect/handshake timeout so callers silently fall back
  * to Android's built-in TextToSpeech when offline or unreachable.
+ *
+ * Latency: the TLS WebSocket is kept alive between sentences/utterances and reused
+ * (same speech.config connection) instead of performing a fresh TCP + TLS + WS
+ * handshake per sentence. An idle connection that the server has closed is detected
+ * and transparently replaced with one fresh connection retry.
  */
 @CapacitorPlugin(name = "EdgeTts")
 public class EdgeTtsPlugin extends Plugin {
@@ -51,12 +56,19 @@ public class EdgeTtsPlugin extends Plugin {
     private static final int STREAM_READ_TIMEOUT_MS = 8_000;
     private static final int MAX_TEXT_CHARS = 1_200;
     private static final int MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+    /** Keep an idle Edge WebSocket warm briefly so the next sentence skips TCP+TLS+WS handshake. */
+    private static final long IDLE_KEEP_MS = 25_000L;
     private static final SecureRandom RNG = new SecureRandom();
     private static final ExecutorService EXEC = Executors.newCachedThreadPool();
 
     private static final AtomicInteger PLAY_SEQ = new AtomicInteger(0);
     private static final Object LOCK = new Object();
     private static volatile SSLSocket activeSocket;
+    // Reusable idle connection (handshake + speech.config already done).
+    private static volatile SSLSocket idleSocket;
+    private static volatile BufferedInputStream idleIn;
+    private static volatile OutputStream idleOut;
+    private static volatile long idleAt;
     private static volatile MediaPlayer activePlayer;
     private static volatile File activeTempFile;
     private static volatile PluginCall activeCall;
@@ -132,95 +144,152 @@ public class EdgeTtsPlugin extends Plugin {
     protected void handleOnDestroy() {
         PLAY_SEQ.incrementAndGet();
         stopActiveResources("destroyed");
+        closeIdleSocket();
         super.handleOnDestroy();
+    }
+
+    private static void closeIdleSocket() {
+        SSLSocket s;
+        synchronized (LOCK) {
+            s = idleSocket;
+            idleSocket = null;
+            idleIn = null;
+            idleOut = null;
+            idleAt = 0;
+        }
+        closeQuiet(s);
     }
 
     private byte[] synthesizeWithRetry(int seq, String text, String voice, double rate, int pitchPct, String lang) throws Exception {
         try {
-            return synthesizeOnce(seq, text, voice, rate, pitchPct, lang, false);
+            return synthesizeOnce(seq, text, voice, rate, pitchPct, lang, false, false);
         } catch (ClockSkewRetryException retry) {
             if (seq != PLAY_SEQ.get()) return new byte[0];
             Log.i(TAG, "Adjusted Edge-TTS clock skew after HTTP 403; retrying once");
-            return synthesizeOnce(seq, text, voice, rate, pitchPct, lang, true);
+            return synthesizeOnce(seq, text, voice, rate, pitchPct, lang, true, true);
         }
     }
 
-    private byte[] synthesizeOnce(int seq, String text, String voice, double rate, int pitchPct, String lang, boolean isRetry) throws Exception {
-        String gec = EdgeTtsDrm.generateSecMsGec();
-        String muid = EdgeTtsDrm.generateMuid();
-        String connId = UUID.randomUUID().toString().replace("-", "");
-        byte[] keyBytes = new byte[16];
-        RNG.nextBytes(keyBytes);
-        String wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
-
-        String path = EdgeTtsDrm.BASE_PATH
-                + "?TrustedClientToken=" + EdgeTtsDrm.TRUSTED_CLIENT_TOKEN
-                + "&Sec-MS-GEC=" + gec
-                + "&Sec-MS-GEC-Version=" + EdgeTtsDrm.SEC_MS_GEC_VERSION
-                + "&ConnectionId=" + connId;
-
+    private byte[] synthesizeOnce(int seq, String text, String voice, double rate, int pitchPct, String lang,
+                                  boolean isClockRetry, boolean forceFresh) throws Exception {
         SSLSocket socket = null;
+        BufferedInputStream in = null;
+        OutputStream out = null;
+        boolean reused = false;
         try {
-            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
-            socket = (SSLSocket) factory.createSocket();
-            synchronized (LOCK) {
-                if (seq != PLAY_SEQ.get()) {
-                    closeQuiet(socket);
-                    return new byte[0];
+            // 0. Reuse a warm keep-alive WebSocket when one is available.
+            if (!forceFresh) {
+                SSLSocket pooled = null;
+                BufferedInputStream pooledIn = null;
+                OutputStream pooledOut = null;
+                long pooledAt = 0;
+                synchronized (LOCK) {
+                    if (seq != PLAY_SEQ.get()) return new byte[0];
+                    if (idleSocket != null && idleIn != null && idleOut != null) {
+                        pooled = idleSocket;
+                        pooledIn = idleIn;
+                        pooledOut = idleOut;
+                        pooledAt = idleAt;
+                        idleSocket = null;
+                        idleIn = null;
+                        idleOut = null;
+                        idleAt = 0;
+                    }
                 }
-                activeSocket = socket;
-            }
-            socket.connect(new InetSocketAddress(EdgeTtsDrm.BASE_HOST, 443), CONNECT_TIMEOUT_MS);
-            socket.setSoTimeout(HANDSHAKE_READ_TIMEOUT_MS);
-            socket.startHandshake();
-
-            OutputStream out = socket.getOutputStream();
-            String handshake = "GET " + path + " HTTP/1.1\r\n"
-                    + "Host: " + EdgeTtsDrm.BASE_HOST + "\r\n"
-                    + "Upgrade: websocket\r\n"
-                    + "Connection: Upgrade\r\n"
-                    + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                    + "Sec-WebSocket-Version: 13\r\n"
-                    + "Pragma: no-cache\r\n"
-                    + "Cache-Control: no-cache\r\n"
-                    + "Origin: " + EdgeTtsDrm.ORIGIN + "\r\n"
-                    + "User-Agent: " + EdgeTtsDrm.USER_AGENT + "\r\n"
-                    + "Cookie: muid=" + muid + ";\r\n"
-                    + "\r\n";
-            out.write(handshake.getBytes(StandardCharsets.US_ASCII));
-            out.flush();
-
-            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
-            String statusLine = readAsciiLine(in);
-            if (statusLine == null) throw new IOException("Empty Edge-TTS handshake response");
-            String dateHeader = null;
-            String hdr;
-            while ((hdr = readAsciiLine(in)) != null && !hdr.isEmpty()) {
-                if (hdr.length() > 5 && hdr.substring(0, 5).equalsIgnoreCase("date:")) {
-                    dateHeader = hdr.substring(5).trim();
+                if (pooled != null) {
+                    long age = System.currentTimeMillis() - pooledAt;
+                    boolean usable = age <= IDLE_KEEP_MS && pooled.isConnected() && !pooled.isClosed();
+                    if (usable) {
+                        socket = pooled;
+                        in = pooledIn;
+                        out = pooledOut;
+                        reused = true;
+                        synchronized (LOCK) {
+                            if (seq == PLAY_SEQ.get()) activeSocket = socket;
+                        }
+                        if (seq != PLAY_SEQ.get()) return new byte[0];
+                    } else {
+                        closeQuiet(pooled);
+                    }
                 }
             }
-            if (!statusLine.contains(" 101 ")) {
-                if (statusLine.contains(" 403 ") && !isRetry && dateHeader != null) {
-                    EdgeTtsDrm.adjustSkewFromDateHeader(dateHeader);
-                    throw new ClockSkewRetryException();
+
+            String ts = rfcTimestamp();
+            if (socket == null) {
+                String gec = EdgeTtsDrm.generateSecMsGec();
+                String muid = EdgeTtsDrm.generateMuid();
+                String connId = UUID.randomUUID().toString().replace("-", "");
+                byte[] keyBytes = new byte[16];
+                RNG.nextBytes(keyBytes);
+                String wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
+
+                String path = EdgeTtsDrm.BASE_PATH
+                        + "?TrustedClientToken=" + EdgeTtsDrm.TRUSTED_CLIENT_TOKEN
+                        + "&Sec-MS-GEC=" + gec
+                        + "&Sec-MS-GEC-Version=" + EdgeTtsDrm.SEC_MS_GEC_VERSION
+                        + "&ConnectionId=" + connId;
+
+                SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                socket = (SSLSocket) factory.createSocket();
+                synchronized (LOCK) {
+                    if (seq != PLAY_SEQ.get()) {
+                        closeQuiet(socket);
+                        socket = null;
+                        return new byte[0];
+                    }
+                    activeSocket = socket;
                 }
-                throw new IOException("Edge-TTS handshake failed: " + statusLine);
+                socket.connect(new InetSocketAddress(EdgeTtsDrm.BASE_HOST, 443), CONNECT_TIMEOUT_MS);
+                socket.setSoTimeout(HANDSHAKE_READ_TIMEOUT_MS);
+                socket.startHandshake();
+
+                out = socket.getOutputStream();
+                String handshake = "GET " + path + " HTTP/1.1\r\n"
+                        + "Host: " + EdgeTtsDrm.BASE_HOST + "\r\n"
+                        + "Upgrade: websocket\r\n"
+                        + "Connection: Upgrade\r\n"
+                        + "Sec-WebSocket-Key: " + wsKey + "\r\n"
+                        + "Sec-WebSocket-Version: 13\r\n"
+                        + "Pragma: no-cache\r\n"
+                        + "Cache-Control: no-cache\r\n"
+                        + "Origin: " + EdgeTtsDrm.ORIGIN + "\r\n"
+                        + "User-Agent: " + EdgeTtsDrm.USER_AGENT + "\r\n"
+                        + "Cookie: muid=" + muid + ";\r\n"
+                        + "\r\n";
+                out.write(handshake.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+
+                in = new BufferedInputStream(socket.getInputStream());
+                String statusLine = readAsciiLine(in);
+                if (statusLine == null) throw new IOException("Empty Edge-TTS handshake response");
+                String dateHeader = null;
+                String hdr;
+                while ((hdr = readAsciiLine(in)) != null && !hdr.isEmpty()) {
+                    if (hdr.length() > 5 && hdr.substring(0, 5).equalsIgnoreCase("date:")) {
+                        dateHeader = hdr.substring(5).trim();
+                    }
+                }
+                if (!statusLine.contains(" 101 ")) {
+                    if (statusLine.contains(" 403 ") && !isClockRetry && dateHeader != null) {
+                        EdgeTtsDrm.adjustSkewFromDateHeader(dateHeader);
+                        throw new ClockSkewRetryException();
+                    }
+                    throw new IOException("Edge-TTS handshake failed: " + statusLine);
+                }
+
+                // 1. Send speech.config once per connection.
+                String configMsg = "X-Timestamp:" + ts + "\r\n"
+                        + "Content-Type:application/json; charset=utf-8\r\n"
+                        + "Path:speech.config\r\n\r\n"
+                        + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{"
+                        + "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},"
+                        + "\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}";
+                sendWsFrame(out, 0x1, configMsg.getBytes(StandardCharsets.UTF_8));
             }
 
             socket.setSoTimeout(STREAM_READ_TIMEOUT_MS);
 
-            // 1. Send speech.config
-            String ts = rfcTimestamp();
-            String configMsg = "X-Timestamp:" + ts + "\r\n"
-                    + "Content-Type:application/json; charset=utf-8\r\n"
-                    + "Path:speech.config\r\n\r\n"
-                    + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{"
-                    + "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},"
-                    + "\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}";
-            sendWsFrame(out, 0x1, configMsg.getBytes(StandardCharsets.UTF_8));
-
-            // 2. Send SSML
+            // 2. Send SSML (fresh request id on every utterance, reused connection included).
             String reqId = UUID.randomUUID().toString().replace("-", "");
             String ssml = buildSsml(text, voice, rate, pitchPct, lang);
             String ssmlMsg = "X-RequestId:" + reqId + "\r\n"
@@ -234,6 +303,7 @@ public class EdgeTtsPlugin extends Plugin {
             ByteArrayOutputStream audioOut = new ByteArrayOutputStream(16 * 1024);
             ByteArrayOutputStream fragOut = new ByteArrayOutputStream();
             int fragOpcode = -1;
+            boolean turnEnd = false;
 
             while (seq == PLAY_SEQ.get()) {
                 WsFrame frame = readWsFrame(in);
@@ -267,7 +337,10 @@ public class EdgeTtsPlugin extends Plugin {
 
                 if (effOp == 0x1) {
                     String txt = new String(data, StandardCharsets.UTF_8);
-                    if (txt.contains("Path:turn.end")) break;
+                    if (txt.contains("Path:turn.end")) {
+                        turnEnd = true;
+                        break;
+                    }
                 } else if (effOp == 0x2 && data.length > 2) {
                     int hdrLen = ((data[0] & 0xFF) << 8) | (data[1] & 0xFF);
                     int bodyStart = 2 + hdrLen;
@@ -284,17 +357,48 @@ public class EdgeTtsPlugin extends Plugin {
                 }
             }
 
-            try {
-                sendWsFrame(out, 0x8, new byte[0]);
-            } catch (Exception ignored) {
-                // peer may have already closed cleanly after turn.end
+            if (seq != PLAY_SEQ.get()) {
+                // Cancelled by a newer utterance/stop: do not keep this connection.
+                return new byte[0];
+            }
+            if (!turnEnd) {
+                throw new IOException("Edge-TTS connection closed before turn.end");
+            }
+
+            // 4. Park the healthy WebSocket for the next sentence (skip TLS/WS handshake).
+            synchronized (LOCK) {
+                if (activeSocket == socket) activeSocket = null;
+                if (seq == PLAY_SEQ.get() && idleSocket == null) {
+                    idleSocket = socket;
+                    idleIn = in;
+                    idleOut = out;
+                    idleAt = System.currentTimeMillis();
+                    socket = null; // ownership moved to the idle pool
+                }
             }
             return audioOut.toByteArray();
+        } catch (ClockSkewRetryException retry) {
+            throw retry;
+        } catch (Exception e) {
+            if (reused && !forceFresh && seq == PLAY_SEQ.get()) {
+                // The server closed our warm connection while it was idle (or it went
+                // stale): retry this utterance once on a brand-new connection.
+                Log.i(TAG, "Edge-TTS warm connection stale, reconnecting: " + e.getMessage());
+                synchronized (LOCK) {
+                    if (activeSocket == socket) activeSocket = null;
+                }
+                if (socket != null) {
+                    closeQuiet(socket);
+                    socket = null;
+                }
+                return synthesizeOnce(seq, text, voice, rate, pitchPct, lang, isClockRetry, true);
+            }
+            throw e;
         } finally {
             synchronized (LOCK) {
                 if (activeSocket == socket) activeSocket = null;
             }
-            closeQuiet(socket);
+            if (socket != null) closeQuiet(socket);
         }
     }
 

@@ -30,7 +30,8 @@ import { getActiveAgentId, getAgent, type AgentId } from '../agents/registry';
 import { parseCommand, yesNo } from './commands';
 import { autocorrectTranscriptText } from './autocorrect';
 
-export type LoopStateName = 'off' | 'listening' | 'thinking' | 'confirming';
+/** `standby` = passive offline AudioRecord wake-word/VAD gate (mic indicator quiet). */
+export type LoopStateName = 'off' | 'standby' | 'listening' | 'thinking' | 'confirming';
 
 export type Turn = { id: number; who: 'you' | 'jarvis' | 'system'; text: string; at: number };
 
@@ -60,6 +61,8 @@ export class VoiceLoop {
   private handle?: PluginListenerHandle;
   private partialHandle?: PluginListenerHandle;
   private lastEarlyOpen = { app: '', at: 0 };
+  private lastProcessed = { text: '', at: 0 };
+  private lastWakeAt = 0;
   private pending?: PendingAction;
   private activeAgent: AgentId = getActiveAgentId();
   private listeners = new Set<(s: LoopState) => void>();
@@ -149,18 +152,21 @@ export class VoiceLoop {
     await UltronAutomation.startJarvis(this.nativeOpts());
     this.running = true;
     await this.attach();
-    this.set({ state: 'listening' });
+    // Passive standby: the native AudioRecord VAD gate waits silently; the
+    // SpeechRecognizer starts only after wake word / speech trigger.
+    this.set({ state: 'standby' });
+    void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     const name = prefs.assistantName;
     const msg =
       prefs.listenMode === 'SHAKE'
         ? `Shake mode on. Phone ko do baar hilao, phir bolo (8 second window).`
         : prefs.listenMode === 'QUIET'
           ? wakeWord
-            ? `Quiet mode on. Bolo "${name} …", bolne par sununga.`
-            : 'Quiet mode on. Bas bolo.'
+            ? `Quiet standby on. Bolo "${name} …".`
+            : 'Quiet standby on. Bas bolo.'
           : wakeWord
-            ? `Hands-free on. Bolo "${name} …".`
-            : 'Hands-free on. Bas bolo.';
+            ? `Standby on. Bolo "${name} …".`
+            : 'Standby on. Bas bolo.';
     this.turn('system', msg);
     this.overlay(msg);
   }
@@ -199,7 +205,7 @@ export class VoiceLoop {
       if (st.running && !this.running) {
         this.running = true;
         await this.attach();
-        this.set({ state: this.pending ? 'confirming' : 'listening' });
+        this.set({ state: this.pending ? 'confirming' : 'standby' });
       } else if (!st.running && this.running) {
         this.running = false;
         this.pending = undefined;
@@ -260,19 +266,31 @@ export class VoiceLoop {
   private async process(raw: string): Promise<void> {
     const rawText = raw.trim();
     if (!rawText) return;
-    // Bare wake word from native JarvisVoiceService: instant ack + 8s active window.
+    const nowMs = Date.now();
+    // Bare wake word from native JarvisVoiceService: instant ack + one-command follow-up window.
     if (rawText === '__WAKE__') {
+      if (nowMs - this.lastWakeAt < 1200) return;
+      this.lastWakeAt = nowMs;
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       const ack = `Haan bolo, ${owner}`;
       const active = getActiveAgentId();
       this.overlay(ack);
       this.set({ state: 'listening', reply: ack });
       await this.say(ack, active);
+      if (this.running) {
+        this.set({ state: 'standby' });
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+      }
       return;
     }
     // Levenshtein transcript middleware: correct STT typos / known entities before
     // instant-command and intent parsing.
-    const text = autocorrectTranscriptText(rawText);
+    const text = autocorrectTranscriptText(rawText).trim();
+    if (!text) return;
+    // Ignore duplicate transcript/button events for the same request within 1.5s.
+    const norm = text.toLowerCase().replace(/\s+/g, ' ');
+    if (this.lastProcessed.text === norm && nowMs - this.lastProcessed.at < 1500) return;
+    this.lastProcessed = { text: norm, at: nowMs };
     // Instant zero-LLM voice commands & interrupts (`stop`, `home`, `back`, `scroll down/up`).
     const instant = matchInstantVoiceCommand(text);
     if (instant) {
@@ -291,8 +309,8 @@ export class VoiceLoop {
         this.pending = undefined;
         this.turn('system', 'Stopped.');
         this.overlay('Stopped.');
-        this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: 'Stopped.', pending: undefined });
-        void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: 'Stopped.', pending: undefined });
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
         return;
       }
       try {
@@ -310,13 +328,13 @@ export class VoiceLoop {
                 : 'Back.';
         this.turn('system', label);
         this.overlay(label);
-        this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: label });
+        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: label });
       } catch (e) {
         const m = errMsg(e);
         this.turn('system', `Nahi ho paya: ${short(m, 180)}`);
-        this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: m });
+        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: m });
       }
-      void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+      void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
       return;
     }
     this.turn('you', text);
@@ -331,6 +349,7 @@ export class VoiceLoop {
           if (gate === 'ask') {
             const ask = 'Finalize karne ke liye sirf exact "OK" bolo, ya cancel ke liye "nahi" bolo.';
             await this.say(ask);
+            void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
             this.set({ state: 'confirming', heard: text, reply: ask });
             return;
           }
@@ -341,6 +360,7 @@ export class VoiceLoop {
         if (yn === 'unknown') {
           const ask = 'Haan ya nahi? Bhejna hai?';
           await this.say(ask);
+          void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
           this.set({ state: 'confirming', heard: text, reply: ask });
           return;
         }
@@ -359,8 +379,8 @@ export class VoiceLoop {
           const doneMsg = `${early} khol diya.`;
           this.turn('jarvis', doneMsg);
           this.overlay(doneMsg);
-          this.set({ state: this.running ? 'listening' : 'off', heard: text, reply: doneMsg });
-          void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+          this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: doneMsg });
+          void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
           return;
         }
       }
@@ -374,25 +394,32 @@ export class VoiceLoop {
         },
       });
       if (reply.agent) this.activeAgent = reply.agent;
-      if (reply.pending) this.pending = reply.pending;
+      if (reply.pending) {
+        this.pending = reply.pending;
+        // Confirmation needs one more utterance ("yes"/"no"); reopen the short
+        // native follow-up window without a wake word just for that answer.
+        void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
+      }
       const safeText = stripVendorSelfIntro(reply.text, prefs.assistantName);
       this.turn('jarvis', safeText);
       this.overlay(safeText);
       await this.say(safeText, reply.agent ?? getActiveAgentId());
-      const nextState: LoopStateName = reply.pending ? 'confirming' : this.running ? 'listening' : 'off';
+      // After one command + answer, return cleanly to passive standby.
+      const nextState: LoopStateName = reply.pending ? 'confirming' : this.running ? 'standby' : 'off';
       this.set({
         state: nextState,
         heard: text,
         reply: safeText,
         pending: this.pending,
       });
-      void UltronAutomation.setVoiceState?.({ state: this.running ? 'LISTENING' : 'IDLE' })?.catch(() => undefined);
+      void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Nahi ho paya: ${short(m, 240)}`);
       this.overlay(`Error: ${short(m, 120)}`);
       await this.say(`Sorry, ye nahi ho paya: ${short(m, 200)}`);
-      this.set({ state: this.running ? 'listening' : 'off', reply: m });
+      this.set({ state: this.running ? 'standby' : 'off', reply: m });
+      void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     }
   }
 
@@ -404,7 +431,7 @@ export class VoiceLoop {
     if (!this.pending) return;
     const action = this.pending;
     this.pending = undefined;
-    const doneState: LoopStateName = this.running ? 'listening' : 'off';
+    const doneState: LoopStateName = this.running ? 'standby' : 'off';
     if (!ok) {
       if (action === 'fulfillmentOrder') {
         setPendingFulfillment(null);
@@ -546,12 +573,13 @@ export class VoiceLoop {
     try {
       const text = await listenOnce(loadJarvisSettings().ttsLang);
       if (text) await this.process(text);
-      else this.set({ state: this.running ? 'listening' : 'off' });
+      else this.set({ state: this.running ? 'standby' : 'off' });
+      void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     } catch (e) {
       const m = errMsg(e);
       this.turn('system', `Mic nahi chala: ${short(m, 200)}`);
       this.overlay(`Mic nahi chala: ${short(m, 120)}`);
-      this.set({ state: this.running ? 'listening' : 'off', reply: m });
+      this.set({ state: this.running ? 'standby' : 'off', reply: m });
     }
   }
 

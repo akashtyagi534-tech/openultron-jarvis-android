@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ultron AccessibilityService config.
+
+  The service reads the screen and performs taps/typing only when the user asks
+  in the HUD. The only event-driven path is a short-lived (60s), user-triggered
+  GitHub Skill Importer -> Anti Gravity handoff: one paste into Anti Gravity's
+  editable prompt field and one Send click. No background scraping, no
+  auto-sending messages, nothing persists after the single handoff or TTL.
+-->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_description"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewClicked|typeViewFocused"

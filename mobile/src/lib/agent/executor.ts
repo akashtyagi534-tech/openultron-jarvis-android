@@ -76,11 +76,12 @@ import { PLAYSTORE_DEFAULT_REPO, runPlayStoreReview } from './playStoreAdvisor';
 import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
-import { buildMorningBriefing } from './morningBriefing';
+import { buildLiveSystemStatus, buildMorningBriefing } from './morningBriefing';
 import { runReelPipeline } from './reelPipeline';
 import { runGeminiWebFallback } from './fallback';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { getLang } from '../i18n';
+import { routeTaskAgent } from '../agents/taskRouting';
 
 export type PendingAction =
   | 'sendWhatsApp'
@@ -136,6 +137,8 @@ const appLabel = (pkg: string): string =>
 const truthSystem = (assistantName: string): string =>
   `${assistantIdentityPrompt(assistantName)} ` +
   'Never claim you already performed a phone action without returning its structured tool action JSON. ' +
+  'Never claim a task, fix, bug, report or device number is completed/verified without a real tool result in this same turn. ' +
+  'A pending task is ONLY pending. If a tool or real reading is unavailable, say: "Abhi real data nahi mila / yeh tool connected nahi hai." ' +
   'You DO have built-in GitHub release/update check and repo_registry tools — never claim "mere paas tool nahi hai". ' +
   'Available JSON actions: {"action":"open_app","app":"instagram|whatsapp|youtube|gemini|chatgpt|gmail|antigem"}, ' +
   '{"action":"message","app":"whatsapp|instagram","to":"name","message":"text"}, ' +
@@ -458,15 +461,18 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
           agent: t.agent,
           label: t.task,
           run: async (ctx) => {
+            // Defense in depth: technical/coding/bug-fix work is strictly routed
+            // to Ultron or Hacker, never Dilruba, even if a caller mis-assigned it.
+            const routedAgent = routeTaskAgent(t.task, getAgent(t.agent)) ?? t.agent;
             const cleanedTask = t.task
-              .replace(new RegExp(`\\b${getAgent(t.agent).name}\\b(?:\\s+(?:se|ko|par))?`, 'gi'), ' ')
+              .replace(new RegExp(`\\b${getAgent(routedAgent).name}\\b(?:\\s+(?:se|ko|par))?`, 'gi'), ' ')
               .trim();
             const parsed = (await import('../voice/commands')).parseCommand(cleanedTask || t.task, {
               assistantName: loadJarvisSettings().assistantName,
             });
             // Switch speaking context momentarily to sub-agent for this task
             const prev = getActiveAgentId();
-            setActiveAgentId(t.agent);
+            setActiveAgentId(routedAgent);
             try {
               if (parsed.kind !== 'agentHandoff' && parsed.kind !== 'switchAgent') {
                 const sub = await runIntent(parsed, deps);
@@ -479,12 +485,14 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
             } finally {
               setActiveAgentId(prev);
             }
-            return `Completed by ${getAgent(t.agent).name}`;
+            return `No verified result from ${getAgent(routedAgent).name} — task pending/not completed.`;
           },
         })),
       );
       return {
-        text: res.summary || 'Multi-agent handoff complete.',
+        text:
+          res.summary?.trim() ||
+          'Multi-agent handoff me koi verified result nahi mila — tasks pending hain, complete nahi hue.',
         pending: lastPending,
         agent: lastPending ? 'sentinel' : activeAgent,
       };
@@ -558,21 +566,9 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       try {
         await UltronAutomation.whatsappCompose({ to: intent.to, message: intent.message });
       } catch (e) {
-        // Order-bot fallback: when accessibility misses an element, peek via MediaProjection Screen Vision.
-        let visionHint = '';
-        try {
-          const shot = await captureScreen();
-          if (shot?.image) {
-            const seen = await askAboutImage(
-              `WhatsApp open hai. Contact "${intent.to}" ya message box kahan dikh raha hai? 1 chhoti Hinglish line me batao.`,
-              shot.image,
-            );
-            if (seen) visionHint = ` (Screen: ${short(seen, 120)})`;
-          }
-        } catch {
-          /* MediaProjection optional — fall back to exact native error */
-        }
-        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}${visionHint}`, agent: activeAgent };
+        // Never trigger a MediaProjection screen-capture popup just because a
+        // WhatsApp draft failed: report the real native error honestly.
+        return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: activeAgent };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
       if (deps.confirm) {
@@ -1003,6 +999,11 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       deps.onStatus?.('Overnight messages aur reminders check kar raha hoon…');
       const brief = await buildMorningBriefing({ markDone: true });
       return { text: brief.text, agent: activeAgent };
+    }
+    case 'systemStatus': {
+      deps.onStatus?.('Live battery, RAM aur task queue check kar raha hoon…');
+      const status = await buildLiveSystemStatus();
+      return { text: status.text, agent: activeAgent };
     }
     case 'reel': {
       if (!isSkillEnabled('daily_reel_post')) {

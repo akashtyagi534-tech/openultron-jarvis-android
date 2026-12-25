@@ -80,23 +80,18 @@ export function DilrubaAvatar({
 
     const tick = (now: number) => {
       rafId = 0;
-      // Fast attack on syllables, gentler release, and smooth close to idle.
-      const factor = target > smooth ? 0.5 : 0.18;
+      // Fast attack on syllables, quick release when a syllable pauses.
+      const factor = target > smooth ? 0.5 : 0.35;
       smooth += (target - smooth) * factor;
       if (Math.abs(target - smooth) < 0.004) smooth = target;
       smoothRef.current = smooth;
-      let amp = smooth;
-      // If the UI says speaking but no analyser/cadence bus is active yet
-      // (e.g. browser speech playback), fall back to a soft speaking envelope.
-      if (phaseRef.current === 'speaking' && !active && smooth < 0.02) {
-        const sec = (now - t0) / 1000;
-        amp = 0.3 + 0.26 * Math.abs(Math.sin(sec * 5.8)) * (0.65 + 0.35 * Math.sin(sec * 2.1));
-      }
-      write(amp, now);
-      const stillSpeaking = phaseRef.current === 'speaking' || active || target > 0.004;
-      if (stillSpeaking || smooth > 0.004) {
+      // Strictly the real speech bus drives the mouth: no synthetic phase-only animation.
+      write(smooth, now);
+      if ((active && target > 0.004) || smooth > 0.004) {
         rafId = requestAnimationFrame(tick);
       } else {
+        smooth = 0;
+        smoothRef.current = 0;
         write(0, now);
       }
     };
@@ -107,12 +102,23 @@ export function DilrubaAvatar({
     const unsub = subscribeSpeechLevel((lv, isActive, ag) => {
       level = lv;
       const mine = ag === agentId || ag === null;
-      active = isActive && mine;
+      // Mouth + motion only when this avatar's phase is `speaking` AND the live
+      // TTS audio bus reports playback for this agent.
+      active = isActive && mine && phaseRef.current === 'speaking';
       target = active ? level : 0;
+      if (!active) {
+        // Speech ended (or another agent is talking): close immediately.
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = 0;
+        smooth = 0;
+        smoothRef.current = 0;
+        write(0, performance.now());
+        return;
+      }
       kick();
     });
 
-    if (phase === 'speaking' || active || smooth > 0.004) kick();
+    if (phase === 'speaking' && active && target > 0.004) kick();
     else write(0, performance.now());
 
     // Natural eye blink every 3–5s (quick close, slightly slower open).
@@ -140,6 +146,9 @@ export function DilrubaAvatar({
       if (blinkOpenTimer !== undefined) globalThis.clearTimeout(blinkOpenTimer);
       unsub();
       if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      smoothRef.current = 0;
+      write(0, performance.now());
     };
   }, [phase, variant, agentId]);
 
@@ -162,7 +171,11 @@ export function DilrubaAvatar({
       >
         <style>{TILE_CSS}</style>
         <div className="dlr-tile-halo" />
-        <img src="/dilruba-avatar.png" alt="" className="dlr-tile-img" draggable={false} />
+        <div className="dlr-tile-motion">
+          <div className="dlr-tile-breathe">
+            <img src="/dilruba-avatar.png" alt="" className="dlr-tile-img" draggable={false} />
+          </div>
+        </div>
         <span className="dlr-tile-wave" />
       </div>
     );
@@ -187,29 +200,34 @@ export function DilrubaAvatar({
       <div className="dlr-ripple dlr-ripple-1" />
       <div className="dlr-ripple dlr-ripple-2" />
 
-      {/* Soft-feathered circular portrait with real-time speaking motion */}
+      {/* Soft-feathered square portrait. `.dlr-motion` carries JS-driven sway/scale,
+          `.dlr-breathe` carries the CSS idle breathing so the two never overwrite
+          each other's transform. The image is 1:1 with its source (640x640), so every
+          overlay below uses source pixel percentages in the same coordinate system. */}
       <div className="dlr-motion">
-        <div className="dlr-mask">
-          <img
-            src="/dilruba-avatar.png"
-            alt="Dilruba"
-            className="dlr-img"
-            draggable={false}
-          />
-          {/* Explicit voice-synced mouth (opens with live TTS RMS, closes smoothly at idle) */}
-          <div className="dlr-mouth-glow" />
-          <div className="dlr-mouth" data-lip-sync="mouth">
-            <span className="dlr-mouth-inner" />
+        <div className="dlr-breathe">
+          <div className="dlr-mask">
+            <img
+              src="/dilruba-avatar.png"
+              alt="Dilruba"
+              className="dlr-img"
+              draggable={false}
+            />
+            {/* Explicit voice-synced mouth (opens only with live TTS RMS, closes the instant speech stops) */}
+            <div className="dlr-mouth-glow" />
+            <div className="dlr-mouth" data-lip-sync="mouth">
+              <span className="dlr-mouth-inner" />
+            </div>
+            {/* Natural periodic eye blink (every ~3–5s), aligned to source eyes */}
+            <div className="dlr-eyelids" aria-hidden>
+              <span className="dlr-lid dlr-lid-l" />
+              <span className="dlr-lid dlr-lid-r" />
+            </div>
+            {/* Subtle breathing head-glow */}
+            <div className="dlr-head-glow" />
+            {/* Chest holographic light-wave pulse */}
+            <div className="dlr-chest-wave" />
           </div>
-          {/* Natural periodic eye blink (every ~3–5s) */}
-          <div className="dlr-eyelids" aria-hidden>
-            <span className="dlr-lid dlr-lid-l" />
-            <span className="dlr-lid dlr-lid-r" />
-          </div>
-          {/* Subtle breathing head-glow */}
-          <div className="dlr-head-glow" />
-          {/* Chest holographic light-wave pulse */}
-          <div className="dlr-chest-wave" />
         </div>
       </div>
 
@@ -238,7 +256,7 @@ export function DilrubaAvatar({
 const CORE_CSS = `
 .dlr-core{
   --dlv:0;--dlip:.12;--dwide:.86;--dblink:0;--dsc:1;--dglow:.35;--dbright:1;--dsx:0px;--dsy:0px;--drot:0deg;--dwave:.82;
-  position:relative;width:min(82vw,296px);aspect-ratio:1;display:grid;place-items:center;
+  position:relative;width:min(82vw,296px);height:min(82vw,296px);aspect-ratio:1/1;display:grid;place-items:center;
   pointer-events:none;user-select:none;
 }
 .dlr-halo{
@@ -267,37 +285,42 @@ const CORE_CSS = `
   opacity:0;transform:scale(.82);pointer-events:none;
 }
 .dlr-motion{
-  position:relative;width:86%;aspect-ratio:1;display:grid;place-items:center;
+  position:relative;width:86%;height:86%;aspect-ratio:1/1;display:grid;place-items:center;
   transform:translate3d(var(--dsx),var(--dsy),0) rotate(var(--drot)) scale(var(--dsc));
-  will-change:transform,filter;
+  will-change:transform;
 }
+.dlr-breathe{width:100%;height:100%;aspect-ratio:1/1;display:grid;place-items:center;transform-origin:50% 50%;will-change:transform}
 .dlr-mask{
-  position:relative;width:100%;height:100%;border-radius:50%;overflow:hidden;
+  position:relative;width:100%;height:100%;aspect-ratio:1/1;border-radius:50%;overflow:hidden;
   background:radial-gradient(circle at 50% 45%,#22081a 0%,#12040e 58%,transparent 80%);
-  -webkit-mask-image:radial-gradient(circle at 50% 46%,#000 50%,rgba(0,0,0,.92) 63%,rgba(0,0,0,.38) 79%,transparent 97%);
-  mask-image:radial-gradient(circle at 50% 46%,#000 50%,rgba(0,0,0,.92) 63%,rgba(0,0,0,.38) 79%,transparent 97%);
+  -webkit-mask-image:radial-gradient(circle at 50% 46%,#000 52%,rgba(0,0,0,.94) 65%,rgba(0,0,0,.45) 81%,transparent 98%);
+  mask-image:radial-gradient(circle at 50% 46%,#000 52%,rgba(0,0,0,.94) 65%,rgba(0,0,0,.45) 81%,transparent 98%);
   filter:brightness(var(--dbright)) saturate(calc(1 + var(--dlv) * .22))
     drop-shadow(0 0 calc(16px + var(--dlv) * 26px) color-mix(in srgb,var(--da) 68%,transparent));
   transition:filter .18s ease;
 }
+/* Source image is 640x640 (1:1). object-fit:contain keeps it pixel-mapped to
+   the square overlay box on every screen size/orientation, so all percentages
+   below are exact source-image percentages. */
 .dlr-img{
-  width:100%;height:100%;object-fit:cover;object-position:50% 34%;
+  width:100%;height:100%;object-fit:contain;object-position:50% 50%;
   display:block;
 }
 .dlr-mouth-glow{
-  position:absolute;left:51%;top:45%;width:26%;height:13%;transform:translate(-50%,-50%) scale(var(--dwave));
+  position:absolute;left:58.75%;top:35.4%;width:17%;height:8.5%;transform:translate(-50%,-50%) scale(var(--dwave));
   border-radius:50%;pointer-events:none;mix-blend-mode:screen;
   background:radial-gradient(circle,rgba(255,214,234,.9) 0%,rgba(255,92,156,.52) 48%,transparent 76%);
   opacity:calc(var(--dlv) * .62);
 }
+/* Mouth: source px x≈355–397 (center 376 => 58.75%), y≈214–236 (center 225 => 35.2%). */
 .dlr-mouth{
-  position:absolute;left:51%;top:45.5%;width:13.5%;height:6.4%;
+  position:absolute;left:58.75%;top:35.2%;width:7.4%;height:3.6%;
   transform:translate(-50%,-50%) scaleX(var(--dwide)) scaleY(var(--dlip));
   transform-origin:50% 50%;border-radius:50%;pointer-events:none;overflow:hidden;
   background:radial-gradient(ellipse at 50% 42%,#3a0b22 0%,#1c0512 58%,rgba(12,2,9,.9) 100%);
   box-shadow:inset 0 0 4px rgba(255,160,200,.28),0 0 calc(2px + var(--dlv) * 9px) rgba(255,92,156,.55);
-  opacity:calc(.42 + var(--dlv) * .58);
-  transition:opacity .16s ease;
+  opacity:calc(.3 + var(--dlv) * .7);
+  transition:opacity .12s ease;
 }
 .dlr-mouth-inner{
   position:absolute;left:18%;right:18%;bottom:12%;height:42%;border-radius:50%;
@@ -305,24 +328,25 @@ const CORE_CSS = `
   opacity:calc(.25 + var(--dlv) * .75);
 }
 .dlr-eyelids{position:absolute;inset:0;pointer-events:none}
+/* Eyelids: left eye center ≈ (352,157) => (55.0%, 24.5%); right ≈ (398,157) => (62.2%, 24.5%). */
 .dlr-lid{
-  position:absolute;top:34.2%;width:8.4%;height:4.6%;border-radius:50%;
+  position:absolute;top:23.2%;width:5.2%;height:2.6%;border-radius:50%;
   background:radial-gradient(ellipse at 50% 40%,rgba(26,6,17,.96) 0%,rgba(44,12,28,.92) 62%,rgba(70,20,42,.55) 100%);
   box-shadow:0 1px 2px rgba(0,0,0,.4);
   transform:scaleY(var(--dblink));transform-origin:50% 50%;opacity:var(--dblink);
   transition:transform 70ms ease-in,opacity 70ms ease-in;
 }
-.dlr-lid-l{left:36.6%}
-.dlr-lid-r{left:56.8%}
+.dlr-lid-l{left:52.4%}
+.dlr-lid-r{left:59.6%}
 .dlr-head-glow{
-  position:absolute;left:50%;top:24%;width:62%;height:34%;transform:translate(-50%,-50%);
+  position:absolute;left:54%;top:29%;width:50%;height:38%;transform:translate(-50%,-50%);
   border-radius:50%;pointer-events:none;mix-blend-mode:screen;
   background:radial-gradient(ellipse at 50% 45%,rgba(255,176,212,.42) 0%,rgba(255,92,156,.2) 46%,transparent 76%);
   opacity:calc(.18 + var(--dlv) * .42);
   animation:dlr-head-breathe 4.2s ease-in-out infinite;
 }
 .dlr-chest-wave{
-  position:absolute;left:50%;top:69%;width:58%;height:26%;transform:translate(-50%,-50%) scale(var(--dwave));
+  position:absolute;left:48%;top:61%;width:58%;height:26%;transform:translate(-50%,-50%) scale(var(--dwave));
   border-radius:50%;pointer-events:none;mix-blend-mode:screen;
   background:radial-gradient(ellipse at center,rgba(255,128,181,.75) 0%,rgba(255,77,148,.28) 46%,transparent 78%);
   opacity:calc(.12 + var(--dlv) * .72);
@@ -350,8 +374,9 @@ const CORE_CSS = `
   text-transform:none;letter-spacing:.08em;font-size:10.5px;
 }
 
-/* State: IDLE — calm slow breathing ~4.2s */
-.dlr-idle .dlr-motion{animation:dlr-breathe 4.2s ease-in-out infinite}
+/* State: IDLE — calm slow breathing ~4.2s (breathing lives on .dlr-breathe so
+   the JS transform on .dlr-motion is never overridden). */
+.dlr-idle .dlr-breathe{animation:dlr-breathe 4.2s ease-in-out infinite}
 .dlr-idle .dlr-halo{animation:dlr-halo-idle 4.2s ease-in-out infinite}
 
 /* State: LISTENING — attentive glow + expanding rose ripples */
@@ -359,12 +384,12 @@ const CORE_CSS = `
 .dlr-listening .dlr-aura{opacity:.42;animation-duration:7.5s}
 .dlr-listening .dlr-ripple-1{animation:dlr-ripple-out 2.2s ease-out infinite}
 .dlr-listening .dlr-ripple-2{animation:dlr-ripple-out 2.2s ease-out infinite 1.1s}
-.dlr-listening .dlr-motion{animation:dlr-breathe 2.6s ease-in-out infinite}
+.dlr-listening .dlr-breathe{animation:dlr-breathe 2.6s ease-in-out infinite}
 
 /* State: THINKING — swirling pink-magenta aura */
 .dlr-thinking .dlr-aura{opacity:.88;animation-duration:2.6s;filter:blur(4px)}
 .dlr-thinking .dlr-halo{opacity:.9;animation:dlr-halo-idle 1.8s ease-in-out infinite}
-.dlr-thinking .dlr-motion{animation:dlr-breathe 2.2s ease-in-out infinite}
+.dlr-thinking .dlr-breathe{animation:dlr-breathe 2.2s ease-in-out infinite}
 .dlr-thinking .dlr-mask{filter:brightness(1.06) saturate(1.18) drop-shadow(0 0 26px rgba(217,70,239,.62))}
 
 /* State: SPEAKING — JS requestAnimationFrame drives real-time audio amplitude */
@@ -407,18 +432,24 @@ const TILE_CSS = `
 .dlr-tile{
   --dlv:0;--dsc:1;--dglow:.35;--dbright:1;--dsx:0px;--dsy:0px;--drot:0deg;--dwave:.82;
   position:relative;width:36px;height:36px;flex:none;display:grid;place-items:center;
+  transform-origin:50% 50%;
 }
 .dlr-tile-halo{
   position:absolute;inset:-4px;border-radius:50%;
   background:radial-gradient(circle,color-mix(in srgb,var(--da) 65%,transparent) 0%,transparent 72%);
   opacity:calc(.25 + var(--dlv) * .75);
 }
+.dlr-tile-motion{
+  position:relative;width:100%;height:100%;aspect-ratio:1/1;display:grid;place-items:center;
+  transform:translate3d(var(--dsx),var(--dsy),0) rotate(var(--drot)) scale(var(--dsc));
+}
+.dlr-tile-breathe{width:100%;height:100%;aspect-ratio:1/1;display:grid;place-items:center}
 .dlr-tile-img{
-  position:relative;width:100%;height:100%;border-radius:50%;object-fit:cover;object-position:50% 34%;
+  position:relative;width:100%;height:100%;border-radius:50%;object-fit:contain;object-position:50% 50%;
   -webkit-mask-image:radial-gradient(circle,#000 58%,rgba(0,0,0,.6) 80%,transparent 100%);
   mask-image:radial-gradient(circle,#000 58%,rgba(0,0,0,.6) 80%,transparent 100%);
-  transform:scale(var(--dsc));
   filter:brightness(var(--dbright)) drop-shadow(0 0 calc(4px + var(--dlv) * 10px) var(--da));
+  display:block;
 }
 .dlr-tile-wave{
   position:absolute;inset:-2px;border-radius:50%;
@@ -426,6 +457,6 @@ const TILE_CSS = `
   opacity:calc(var(--dlv) * .85);
   transform:scale(calc(.94 + var(--dlv) * .24));
 }
-.dlr-tile.dlr-idle .dlr-tile-img{animation:dlr-breathe 4.2s ease-in-out infinite}
+.dlr-tile.dlr-idle .dlr-tile-breathe{animation:dlr-breathe 4.2s ease-in-out infinite}
 @keyframes dlr-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
 `;

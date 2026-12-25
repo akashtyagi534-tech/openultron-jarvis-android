@@ -453,4 +453,52 @@ describe('upgraded phone intents', () => {
       input: 'stop scrolling leverage AI',
     });
   });
+
+  it('routes live system status and battery/RAM/task questions to the real telemetry intent', () => {
+    expect(parseCommand('system status batao')).toEqual({ kind: 'systemStatus' });
+    expect(parseCommand('phone ka status check karo')).toEqual({ kind: 'systemStatus' });
+    expect(parseCommand('battery kitni hai')).toEqual({ kind: 'systemStatus' });
+    expect(parseCommand('RAM kitna use ho raha hai')).toEqual({ kind: 'systemStatus' });
+    expect(parseCommand('kitne tasks pending hain')).toEqual({ kind: 'systemStatus' });
+    expect(parseCommand('pending tasks count batao')).toEqual({ kind: 'systemStatus' });
+    // Settings commands still open the right system screen.
+    expect(parseCommand('battery settings kholo')).toEqual({ kind: 'openSystemSettings', what: 'battery' });
+  });
+
+  it('routes technical direct handoffs to Ultron/Hacker and keeps creative with Dilruba', () => {
+    const bug = parseCommand('Dilruba yeh bug fix kar do');
+    expect(bug.kind).toBe('agentHandoff');
+    if (bug.kind === 'agentHandoff') {
+      expect(bug.tasks).toHaveLength(1);
+      expect(bug.tasks[0].agent).toBe('ultron');
+    }
+    const sec = parseCommand('Dilruba security audit karo');
+    expect(sec.kind).toBe('agentHandoff');
+    if (sec.kind === 'agentHandoff') {
+      expect(sec.tasks[0].agent).toBe('hacker');
+    }
+    const creative = parseCommand('Dilruba shaam ko romantic shayari sunao');
+    expect(creative.kind).toBe('agentHandoff');
+    if (creative.kind === 'agentHandoff') {
+      expect(creative.tasks[0].agent).toBe('dilruba');
+    }
+  });
+
+  it('keeps a pasted multi-line prompt as one task unless lines explicitly address distinct agents', () => {
+    const one = parseCommand('Ultron yeh bug fix karo:\n- login crash\n- token refresh fail\n- add regression test');
+    expect(one.kind).toBe('agentHandoff');
+    if (one.kind === 'agentHandoff') {
+      expect(one.tasks).toHaveLength(1);
+      expect(one.tasks[0].agent).toBe('ultron');
+      expect(one.tasks[0].task).toContain('login crash');
+      expect(one.tasks[0].task).toContain('add regression test');
+    }
+    const two = parseCommand('Ultron: yeh bug fix karo\nDilruba: ek romantic shayari sunao');
+    expect(two.kind).toBe('agentHandoff');
+    if (two.kind === 'agentHandoff') {
+      expect(two.tasks).toHaveLength(2);
+      expect(two.tasks.find((t) => t.agent === 'ultron')?.task).toContain('bug fix');
+      expect(two.tasks.find((t) => t.agent === 'dilruba')?.task).toContain('shayari');
+    }
+  });
 });

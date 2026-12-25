@@ -473,6 +473,7 @@ function VoiceTab() {
 
   const stateLabel = {
     off: bi('Off', 'Band'),
+    standby: bi('Standby — say the wake word', 'Standby — wake word bolo'),
     listening: bi('Listening', 'Sun raha hoon'),
     thinking: bi('Thinking', 'Soch raha hoon'),
     confirming: bi('Waiting for yes / no', 'Haan / nahi ka intezaar'),
@@ -489,7 +490,7 @@ function VoiceTab() {
       >
         <div className="sa-card hot">
           <div className="sa-row">
-            <span className={ls.state === 'off' ? 'sa-dot' : 'sa-dot pulse'} />
+            <span className={ls.state === 'off' || ls.state === 'standby' ? 'sa-dot' : 'sa-dot pulse'} />
             <b>{stateLabel}</b>
             {status?.running && <span className="sa-badge on">{bi('service running', 'service chal rahi hai')}</span>}
             {status?.lastHeard && <span className="sa-hint">last: “{status.lastHeard}”</span>}

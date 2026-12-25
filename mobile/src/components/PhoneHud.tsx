@@ -660,7 +660,7 @@ const CSS = `
 .ph-dilruba .ph-bp-glow{background:radial-gradient(72% 48% at 50% 41%,rgba(255,92,156,.28),rgba(255,128,181,.09) 46%,transparent 76%)}
 .ph-dilruba .ph-look-humanoid{opacity:1}
 .ph-dilruba .ph-sheet{background:#12040e}
-.ph-core-dilruba .dlr-core{width:min(82vw,296px,38dvh);max-width:100%;max-height:100%;aspect-ratio:1}
+.ph-core-dilruba{--dlr-sz:min(82vw,296px,38dvh)}.ph-core-dilruba .dlr-core{width:var(--dlr-sz);height:var(--dlr-sz);max-width:100%;aspect-ratio:1/1}
 .ph>*{position:relative}
 .ph-top{display:flex;align-items:center;gap:6px;padding:4px 10px 4px 16px}
 .ph-id{flex:1;min-width:0}
@@ -766,6 +766,6 @@ const CSS = `
 .ph-msg.ph-system{align-self:center;font-size:12.5px;color:var(--muted)}
 .ph-empty{margin:auto;max-width:28ch;text-align:center;font-size:14px;color:var(--muted)}
 .jv-phone .jv-drawer{width:100%;border:0;background:#031018;gap:18px;padding:max(env(safe-area-inset-top),28px) 18px max(env(safe-area-inset-bottom),24px)}
-@media (max-height:660px){.ph-core{max-height:30dvh;min-height:120px}.ph-quick-dock{display:none}}
+@media (max-height:660px){.ph-core{max-height:30dvh;min-height:120px}.ph-core-dilruba{--dlr-sz:min(82vw,296px,27dvh)}.ph-quick-dock{display:none}}
 @media (prefers-reduced-motion:reduce){.ph *,.ph *::before,.ph *::after{animation:none!important}}
 `;

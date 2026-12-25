@@ -16,6 +16,7 @@ import {
   matchAgentSwitchSpeech,
   type AgentId,
 } from '../agents/registry';
+import { routeTaskAgent } from '../agents/taskRouting';
 import { autocorrectTranscriptText } from './autocorrect';
 import {
   APP_AUTO_OPEN_SCORE,
@@ -69,6 +70,7 @@ export type Intent =
       label?: string;
     }
   | { kind: 'morningBriefing' }
+  | { kind: 'systemStatus' }
   | { kind: 'reel'; platform: 'instagram' | 'youtube'; topic: string }
   | { kind: 'askApp'; app: 'gemini' | 'chatgpt'; prompt: string }
   | { kind: 'youtube'; query: string }
@@ -638,21 +640,109 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   }
 
   // 0a1. Interconnected multi-agent handoff ("Ultron se debug karwao aur Spidey se WhatsApp bhej do")
-  if (/\b(?:aur|then|phir|and)\b/i.test(low)) {
-    const clauses = clean
-      .split(/\s+(?:aur|and|then|phir)\s+|,\s*/i)
+  // Jarvis is the default assistant, never a handoff target. The raw text is
+  // checked first because "Ultron"/"Jarvis" may have been stripped as wake words.
+  if (/\b(?:aur|then|phir|and)\b/i.test(low) || /[\r\n,]/.test(clean)) {
+    const agents = loadAgents().filter((a) => a.id !== 'jarvis');
+    const rawOnly = autocorrectTranscriptText(raw.trim());
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const namesOf = (a: (typeof agents)[number]) => [a.name, a.id, ...a.aliases].filter(Boolean);
+    const startsWith = (line: string) =>
+      agents.find((a) =>
+        namesOf(a).some((n) => new RegExp(`^(?:hey\\s+|ok\\s+|please\\s+)?${escape(n)}\\b`, 'i').test(line.trimStart())),
+      );
+    const mentions = (text: string) =>
+      agents.find((a) =>
+        namesOf(a).some((n) => new RegExp(`(?:^|\\s)${escape(n)}(?:$|\\s|,|:)`, 'i').test(text.toLowerCase())),
+      );
+    // Prefer raw text when it starts with an addressed agent (e.g. "Ultron: ...\nDilruba: ...").
+    const addr = startsWith(rawOnly) ? rawOnly : clean;
+    const lines = addr
+      .split(/\r?\n+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    if (clauses.length >= 2) {
-      const agents = loadAgents();
-      const tasks: Array<{ agent: AgentId; task: string }> = [];
-      for (const c of clauses) {
-        const hit = agents.find((a) => new RegExp(`\\b${a.name}\\b`, 'i').test(c));
-        if (hit) tasks.push({ agent: hit.id, task: c });
+    let clauses: string[] = [];
+    if (lines.length > 1) {
+      // A pasted multi-line prompt is ONE task unless multiple lines each start
+      // with distinct addressed agents (e.g. "Ultron: ...\nSpidey: ...").
+      const leads = lines.map((line) => startsWith(line));
+      const distinct = new Set(leads.filter(Boolean).map((a) => a!.id));
+      if (distinct.size >= 2) {
+        for (let i = 0; i < lines.length; i++) {
+          if (leads[i] || clauses.length === 0) clauses.push(lines[i]);
+          else clauses[clauses.length - 1] += `\n${lines[i]}`;
+        }
+      } else {
+        clauses = [addr];
       }
-      const uniqueIds = new Set(tasks.map((t) => t.agent));
-      if (uniqueIds.size >= 2) {
+    } else {
+      const pieces = addr
+        .split(/\s+(?:aur|and|then|phir)\s+|,\s*/i)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      // Merge continuation clauses with no addressed agent back into the previous task.
+      for (const piece of pieces) {
+        if (mentions(piece) || clauses.length === 0) clauses.push(piece);
+        else clauses[clauses.length - 1] += `, ${piece}`;
+      }
+    }
+    if (clauses.length >= 1) {
+      const tasks: Array<{ agent: AgentId; task: string }> = [];
+      const seen = new Set<string>();
+      for (const c of clauses) {
+        const hit = startsWith(c) ?? mentions(c);
+        if (!hit) continue;
+        // Technical tasks are strictly routed to Ultron/Hacker, never Dilruba.
+        const agent = routeTaskAgent(c, hit) ?? hit.id;
+        const key = `${agent}|${c.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        tasks.push({ agent, task: c });
+      }
+      if (tasks.length >= 2) {
         return { kind: 'agentHandoff', tasks };
+      }
+    }
+  }
+
+  // 0a1s. Single directly-addressed agent task ("Ultron yeh bug fix karo",
+  // "Dilruba ek shayari sunao"). Technical/coding tasks are routed through
+  // routeTaskAgent so they never land on Dilruba. Pure switch/mode commands
+  // fall through to the dedicated handlers below.
+  {
+    const agents = loadAgents().filter((a) => a.id !== 'jarvis');
+    const rawOnly = autocorrectTranscriptText(raw.trim());
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const leadOn = (text: string) =>
+      agents.find((a) =>
+        [a.name, a.id, ...a.aliases].filter(Boolean).some((n) =>
+          new RegExp(`^(?:hey\\s+|ok\\s+|please\\s+)?${escape(n)}\\b[,\\s:!\\-]*`, 'i').test(text),
+        ),
+      );
+    const lead = leadOn(clean) ?? leadOn(rawOnly);
+    if (lead) {
+      const src = leadOn(clean) ? clean : rawOnly;
+      const stripped = src
+        .replace(
+          new RegExp(
+            `^(?:hey\\s+|ok\\s+|please\\s+)?(?:${[lead.name, lead.id, ...lead.aliases].filter(Boolean).map(escape).join('|')})\\b[,\\s:!\\-]*`,
+            'i',
+          ),
+          '',
+        )
+        .trim();
+      const lowRest = stripped.toLowerCase();
+      const isSwitch = /^(?:ko\s+)?(?:bulao|bul|lao|aao|activate|switch|par\s+switch|pe\s+switch|se\s+baat\s+karo|se\s+baat\s+karni\s+hai)\b/i.test(
+        lowRest,
+      );
+      const askPrefix = /^se\s+(?:poo?cho|pucho|poochho|batao)\b[,\s:!\-]*/i;
+      const askRest = stripped.replace(askPrefix, '').trim();
+      const isQuestionOnly = askPrefix.test(stripped) && askRest.length < 3;
+      const isModeOrTheme = /^(?:ka\s+|ki\s+)?(?:mode|theme)\b/i.test(lowRest);
+      const taskText = askPrefix.test(stripped) && askRest.length >= 3 ? askRest : src.trim();
+      if (!isSwitch && !isQuestionOnly && !isModeOrTheme && askRest.length >= 4) {
+        const agent = routeTaskAgent(src, lead) ?? lead.id;
+        return { kind: 'agentHandoff', tasks: [{ agent, task: taskText }] };
       }
     }
   }
@@ -735,6 +825,19 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       ? cleanText(hit[1].replace(/^(?:or|aur|and|fir|phir)\s+/gi, '').replace(/\b(ko|karo|kar\s*do|lagao|laga\s*do|milao|mila\s*do|number|please)\b/gi, ' '))
       : '';
     if (target && target.length >= 2 && target.length <= 40) return { kind: 'call', target };
+  }
+
+  // 0a1b. Live device/system status (real battery %, RAM, task queue counts).
+  const systemStatusCue =
+    /\b(?:system|phone|device|phone\s+ka|system\s+ka)\s+(?:status|health|check|stats?|report)\b/i.test(low) ||
+    /\b(?:status|health)\s+(?:check\s+karo|batao|bata\s*do|dikhao|report)\b/i.test(low) ||
+    /\b(?:battery|ram|memory)\s+(?:kitni|kitna|kitne|percentage|percent|status|level|usage|use|check|batao|bata\s*do|kya\s+hai)\b/i.test(low) ||
+    /\b(?:kitni|kitna|kitne)\s+(?:battery|ram|memory|pending\s+tasks?|tasks?\s+pending)\b/i.test(low) ||
+    /\b(?:pending\s+)?tasks?\s+(?:kitne|kitni|count|status|pending\s+kitne)\b/i.test(low) ||
+    /\b(?:kitne|kitni)\s+(?:tasks?|kaam)\s+(?:pending|baaki|bache)\b/i.test(low) ||
+    /\b(?:saare\s+system\s+normal|sab\s+system\s+(?:normal|theek)|system\s+normal\s+hai\s+kya)\b/i.test(low);
+  if (systemStatusCue && !/\b(?:project\s+status|kaam\s+kitna\s+hua)\b/i.test(low)) {
+    return { kind: 'systemStatus' };
   }
 
   // 0a2. Proactive Morning Briefing ("Good morning", "morning briefing", "subah ka update").
@@ -986,9 +1089,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   if (askAgentMatch && askAgentMatch[2].trim()) {
     const target = matchAgentSwitchSpeech(`${askAgentMatch[1]} se poocho`);
     if (target) {
+      const question = askAgentMatch[2].trim();
+      // Technical/coding questions never go to Dilruba.
+      const agent = routeTaskAgent(question, target) ?? target.id;
       return {
         kind: 'agentHandoff',
-        tasks: [{ agent: target.id, task: askAgentMatch[2].trim() }],
+        tasks: [{ agent, task: question }],
       };
     }
   }

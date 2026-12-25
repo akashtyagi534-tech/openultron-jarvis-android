@@ -11,8 +11,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -35,6 +37,30 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     private static volatile UltronAccessibilityService instance = null;
     private FloatingCursorOverlay cursorOverlay = null;
+
+    // ---- One-time Anti Gravity handoff (armed only by an explicit user tap) ----
+    public interface HandoffListener {
+        void onHandoffResult(boolean ok, String stage, String message);
+    }
+
+    private static volatile HandoffListener handoffListener = null;
+    private static final long HANDOFF_TTL_MS = 60_000L;
+    private static final int HANDOFF_MAX_ATTEMPTS = 12;
+    private static final long HANDOFF_RETRY_MS = 450L;
+    private static final String FALLBACK_PROMPT_MSG =
+            "Prompt ready & copied — Anti Gravity mein paste/send karein";
+
+    private final Handler handoffHandler = new Handler(Looper.getMainLooper());
+    private volatile String handoffPrompt = null;
+    private volatile String handoffPkg = null;
+    private volatile long handoffArmedAt = 0L;
+    private volatile boolean handoffBusy = false;
+    private boolean handoffPasted = false;
+    private int handoffAttempts = 0;
+
+    public static void setHandoffListener(HandoffListener listener) {
+        handoffListener = listener;
+    }
 
     public static UltronAccessibilityService get() {
         return instance;
@@ -74,6 +100,7 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        cancelAntiGravityHandoff();
         if (cursorOverlay != null) {
             cursorOverlay.destroy();
             cursorOverlay = null;
@@ -108,7 +135,246 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // The HUD reads the hierarchy on demand; events are not stored.
+        // The HUD reads the hierarchy on demand; events are not stored. The
+        // single event-driven path is the short-lived, user-triggered Anti
+        // Gravity prompt handoff (armed below), which expires after TTL.
+        final String prompt = handoffPrompt;
+        final String pkg = handoffPkg;
+        if (prompt == null || pkg == null) return;
+        if (SystemClock.uptimeMillis() - handoffArmedAt > HANDOFF_TTL_MS) {
+            finishHandoff(false, "expired", FALLBACK_PROMPT_MSG);
+            return;
+        }
+        if (event == null || event.getPackageName() == null) return;
+        if (!pkg.contentEquals(event.getPackageName())) return;
+        int type = event.getEventType();
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) return;
+        scheduleHandoffAttempt(140L);
+    }
+
+    /**
+     * Arm a single, one-time paste + Send click for the Anti Gravity window.
+     * The caller is the HUD's user-triggered "Send to Anti Gravity" tap. The
+     * prompt is cleared immediately after the click, on TTL expiry, or when the
+     * field/button cannot be found (honest fallback is reported instead).
+     */
+    public boolean armAntiGravityHandoff(String prompt, String targetPkg) {
+        if (instance != this) return false;
+        if (prompt == null || prompt.trim().isEmpty()) return false;
+        if (targetPkg == null || targetPkg.trim().isEmpty()) return false;
+        handoffPrompt = prompt;
+        handoffPkg = targetPkg;
+        handoffArmedAt = SystemClock.uptimeMillis();
+        handoffBusy = false;
+        handoffPasted = false;
+        handoffAttempts = 0;
+        handoffHandler.removeCallbacksAndMessages(null);
+        handoffHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (handoffPrompt != null) finishHandoff(false, "expired", FALLBACK_PROMPT_MSG);
+            }
+        }, HANDOFF_TTL_MS);
+        return true;
+    }
+
+    public void cancelAntiGravityHandoff() {
+        handoffPrompt = null;
+        handoffPkg = null;
+        handoffBusy = false;
+        handoffPasted = false;
+        handoffAttempts = 0;
+        handoffHandler.removeCallbacksAndMessages(null);
+    }
+
+    private void finishHandoff(final boolean ok, final String stage, final String message) {
+        handoffPrompt = null;
+        handoffPkg = null;
+        handoffBusy = false;
+        handoffPasted = false;
+        handoffAttempts = 0;
+        handoffHandler.removeCallbacksAndMessages(null);
+        final HandoffListener listener = handoffListener;
+        if (listener != null) {
+            try {
+                listener.onHandoffResult(ok, stage, message);
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void scheduleHandoffAttempt(long delayMs) {
+        if (handoffBusy || handoffPrompt == null || handoffPkg == null) return;
+        handoffHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (handoffPrompt == null || handoffPkg == null) return;
+                handoffBusy = true;
+                try {
+                    boolean finished = attemptHandoffStep();
+                    if (finished) return;
+                    if (handoffPrompt == null) {
+                        handoffBusy = false;
+                        return;
+                    }
+                    handoffAttempts++;
+                    if (handoffAttempts >= HANDOFF_MAX_ATTEMPTS) {
+                        finishHandoff(false, "failed", FALLBACK_PROMPT_MSG);
+                        return;
+                    }
+                    handoffBusy = false;
+                    scheduleHandoffAttempt(HANDOFF_RETRY_MS);
+                } catch (Exception e) {
+                    handoffBusy = false;
+                    finishHandoff(false, "failed", FALLBACK_PROMPT_MSG);
+                }
+            }
+        }, Math.max(0L, delayMs));
+    }
+
+    /** One retry tick: paste into the editable field, then click Send on a later tick. */
+    private boolean attemptHandoffStep() {
+        final String prompt = handoffPrompt;
+        if (prompt == null) return false;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+
+        if (!handoffPasted) {
+            AccessibilityNodeInfo edit = findHandoffEditable(root);
+            if (edit == null) return false;
+            if (PortalSafetyGuard.isSensitiveNode(edit)) {
+                finishHandoff(false, "failed", FALLBACK_PROMPT_MSG);
+                return true;
+            }
+            if (!setHandoffText(edit, prompt)) return false;
+            handoffPasted = true;
+            handoffAttempts = 0;
+            glideCursorToNode(edit);
+            pulseCursor();
+            // Next tick (after HANDOFF_RETRY_MS) looks for Send once the UI settles.
+            return false;
+        }
+
+        if (clickHandoffSend(root)) {
+            // Flag is cleared inside finishHandoff right after the click action.
+            finishHandoff(true, "sent", "Prompt paste + Send click ho gaya.");
+            return true;
+        }
+        return false;
+    }
+
+    /** Best editable field for the prompt (prefers prompt/message/chat inputs, skips sensitive fields). */
+    private AccessibilityNodeInfo findHandoffEditable(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        AccessibilityNodeInfo best = null;
+        int bestScore = -1;
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(root);
+        int guard = 0;
+        while (!stack.isEmpty() && guard++ < 600) {
+            AccessibilityNodeInfo cur = stack.remove(stack.size() - 1);
+            if (cur == null) continue;
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                try {
+                    stack.add(cur.getChild(i));
+                } catch (Exception ignored) {
+                }
+            }
+            if (!cur.isEditable() || !cur.isEnabled()) continue;
+            if (PortalSafetyGuard.isSensitiveNode(cur)) continue;
+            String hint = cur.getHintText() == null ? "" : cur.getHintText().toString();
+            String desc = cur.getContentDescription() == null ? "" : cur.getContentDescription().toString();
+            String id = cur.getViewIdResourceName() == null ? "" : cur.getViewIdResourceName();
+            String text = cur.getText() == null ? "" : cur.getText().toString();
+            String label = (hint + " " + desc + " " + id + " " + text).toLowerCase();
+            int score = 1;
+            if (label.matches("(?s).*(prompt|message|ask|chat|input|type|question|goal|task|compose).*")) score += 3;
+            if (label.matches("(?s).*(search|password|pin|otp).*")) score -= 2;
+            if (score > bestScore) {
+                bestScore = score;
+                best = cur;
+            }
+        }
+        return best;
+    }
+
+    private boolean setHandoffText(AccessibilityNodeInfo edit, String prompt) {
+        try {
+            edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prompt);
+            if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+        } catch (Exception ignored) {
+        }
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Anti Gravity prompt", prompt));
+                edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                edit.refresh();
+                CharSequence now = edit.getText();
+                if (now != null && now.length() > 0) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
+        if (ime != null && ime.hasInputConnection()) {
+            JarvisKeyboardIME.InputResult r = ime.inputText(prompt, true, false);
+            return r == JarvisKeyboardIME.InputResult.VERIFIED
+                    || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED;
+        }
+        return false;
+    }
+
+    /** Find and click the Send/Submit/arrow button inside the Anti Gravity window. */
+    private boolean clickHandoffSend(AccessibilityNodeInfo root) {
+        if (root == null) return false;
+        AccessibilityNodeInfo best = null;
+        int bestScore = 0;
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(root);
+        int guard = 0;
+        while (!stack.isEmpty() && guard++ < 600) {
+            AccessibilityNodeInfo cur = stack.remove(stack.size() - 1);
+            if (cur == null) continue;
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                try {
+                    stack.add(cur.getChild(i));
+                } catch (Exception ignored) {
+                }
+            }
+            if (!cur.isEnabled() || cur.isEditable()) continue;
+            String text = cur.getText() == null ? "" : cur.getText().toString().trim();
+            String desc = cur.getContentDescription() == null ? "" : cur.getContentDescription().toString().trim();
+            String id = cur.getViewIdResourceName() == null ? "" : cur.getViewIdResourceName();
+            String lowText = text.toLowerCase();
+            String lowDesc = desc.toLowerCase();
+            String lowId = id.toLowerCase();
+            int score = 0;
+            if (lowText.matches("^(send|submit|bhejo|भेजें)$")) score = 6;
+            else if (lowText.matches("^(send\\s*(message|prompt)?|submit\\s*(prompt|message|task)?)$")) score = 5;
+            else if (text.length() <= 3 && (text.contains("➤") || text.contains("↑") || text.contains("→") || text.contains("▶"))) score = 4;
+            if (lowDesc.matches(".*\\b(send|submit)\\b.*") && lowDesc.length() <= 60) score = Math.max(score, 5);
+            if (lowDesc.length() <= 3 && (desc.contains("➤") || desc.contains("↑") || desc.contains("→"))) score = Math.max(score, 4);
+            if (lowId.endsWith(":id/send") || lowId.endsWith(":id/send_button") || lowId.endsWith(":id/send_btn")
+                    || lowId.endsWith(":id/btn_send") || lowId.endsWith(":id/submit")
+                    || lowId.endsWith(":id/submit_button")) score = Math.max(score, 6);
+            if (score > 0 && (cur.isClickable() || hasClickableParent(cur))) {
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = cur;
+                }
+            }
+        }
+        if (best == null) return false;
+        return clickSelfOrParent(best);
     }
 
     @Override

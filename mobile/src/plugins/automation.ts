@@ -51,6 +51,24 @@ export type DeviceStats = {
   memoryPct: number | null;
 };
 
+export type AntiGravityHandoffResult = {
+  copied: boolean;
+  accessibility: boolean;
+  appFound: boolean;
+  packageName: string;
+  launched: boolean;
+  /** One-time AccessibilityService paste+send was armed for the Anti Gravity window. */
+  armed: boolean;
+  autoSendRequested: boolean;
+  message: string;
+};
+
+export type AntiGravityHandoffEvent = {
+  ok: boolean;
+  stage: 'sent' | 'failed' | 'expired';
+  message: string;
+};
+
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
 export interface UltronAutomationPlugin {
   status(): Promise<AutomationStatus>;
@@ -110,6 +128,18 @@ export interface UltronAutomationPlugin {
   /** One-shot Android SpeechRecognizer on the main looper. Resolves '' on silence/no-match. */
   listenOnce(options?: { lang?: string }): Promise<{ text: string }>;
 
+  // GitHub Skill Importer -> Anti Gravity handoff (user-triggered only)
+  /** Live AccessibilityService connection state from the native side. */
+  accessibilityEnabled(): Promise<{ enabled: boolean }>;
+  /**
+   * Copies the prompt to the clipboard, launches the Anti Gravity app (or the
+   * share chooser when no app is found), and when `autoSend` is true AND the
+   * AccessibilityService is connected, arms a one-time paste + Send click for
+   * the Anti Gravity window. Never claims sent; outcome arrives through the
+   * `antiGravityHandoff` listener or as an honest fallback message.
+   */
+  handoffToAntiGravity(options: { prompt: string; autoSend?: boolean }): Promise<AntiGravityHandoffResult>;
+
   // floating orb + pass-through HUD overlay
   showOrb(): Promise<void>;
   hideOrb(): Promise<void>;
@@ -161,6 +191,7 @@ export interface UltronAutomationPlugin {
   addListener(event: 'voiceCommand', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'voicePartial', cb: (data: { text: string }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'visualAgentStop', cb: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'antiGravityHandoff', cb: (data: AntiGravityHandoffEvent) => void): Promise<PluginListenerHandle>;
 }
 
 export const UltronAutomation = registerPlugin<UltronAutomationPlugin>('UltronAutomation');

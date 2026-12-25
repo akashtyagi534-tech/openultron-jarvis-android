@@ -44,6 +44,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -87,10 +88,22 @@ public class UltronAutomationPlugin extends Plugin {
             notifyListeners("voicePartial", o);
         });
         FloatingOrbService.setStopLoopListener(() -> notifyListeners("visualAgentStop", new JSObject()));
+        // One-time Anti Gravity handoff outcome (sent / failed / expired) from the
+        // AccessibilityService; forwarded to the HUD on the main thread.
+        UltronAccessibilityService.setHandoffListener((ok, stage, message) -> {
+            JSObject o = new JSObject();
+            o.put("ok", ok);
+            o.put("stage", stage);
+            o.put("message", message);
+            new Handler(Looper.getMainLooper()).post(() -> notifyListeners("antiGravityHandoff", o));
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
+        UltronAccessibilityService.setHandoffListener(null);
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        if (svc != null) svc.cancelAntiGravityHandoff();
         UltronNotificationListener.setHook(null);
         JarvisVoiceService.setHook(null);
         JarvisVoiceService.setPartialHook(null);
@@ -142,6 +155,157 @@ public class UltronAutomationPlugin extends Plugin {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getContext().startActivity(i);
         call.resolve();
+    }
+
+    // ------------------------------------------- GitHub skill -> Anti Gravity
+    /** Live AccessibilityService connection state (used by the Auto-Send toggle). */
+    @PluginMethod
+    public void accessibilityEnabled(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("enabled", UltronAccessibilityService.get() != null);
+        call.resolve(ret);
+    }
+
+    /**
+     * User-triggered handoff: copies the generated prompt, launches the Anti
+     * Gravity app (or the share chooser if no app is installed), and arms a
+     * single, short-lived AccessibilityService paste + Send click only when
+     * autoSend is requested AND the service is connected. Never claims sent.
+     */
+    @PluginMethod
+    public void handoffToAntiGravity(PluginCall call) {
+        final String prompt = call.getString("prompt", "");
+        final boolean autoSend = Boolean.TRUE.equals(call.getBoolean("autoSend", false));
+        if (prompt == null || prompt.trim().isEmpty()) {
+            call.reject("Prompt khali hai — pehle GitHub skill import karein.");
+            return;
+        }
+        final Context ctx = getContext();
+        JSObject ret = new JSObject();
+
+        boolean copied = false;
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Anti Gravity prompt", prompt));
+                copied = true;
+            }
+        } catch (Exception ignored) {
+        }
+
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        final boolean accessibility = svc != null;
+        final String targetPkg = findAntiGravityPackage(ctx);
+        final boolean appFound = targetPkg != null && !targetPkg.isEmpty();
+
+        boolean launched = false;
+        if (appFound) {
+            try {
+                Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(targetPkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(launch);
+                    launched = true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!launched) {
+            // Share fallback: user picks Anti Gravity (or any app) from the chooser.
+            try {
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("text/plain");
+                share.putExtra(Intent.EXTRA_SUBJECT, "Anti Gravity integration prompt");
+                share.putExtra(Intent.EXTRA_TEXT, prompt);
+                Intent chooser = Intent.createChooser(share, "Anti Gravity ko prompt bhejein");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(chooser);
+                launched = true;
+            } catch (Exception ignored) {
+            }
+        }
+
+        boolean armed = false;
+        if (autoSend && accessibility && appFound && svc != null) {
+            armed = svc.armAntiGravityHandoff(prompt, targetPkg);
+        }
+
+        final String message;
+        if (armed) {
+            message = "Anti Gravity khul raha hai — prompt paste + Send try ho raha hai…";
+        } else if (autoSend && !accessibility) {
+            message = appFound
+                    ? "Accessibility service OFF hai — Anti Gravity khol diya, prompt copied hai; paste karke send karein."
+                    : "Prompt ready & copied — Accessibility OFF hai aur Anti Gravity app installed nahi mili; paste/send karein.";
+        } else if (autoSend && appFound && !armed) {
+            message = "Auto-Send arm nahi ho paya — Prompt ready & copied, Anti Gravity mein paste/send karein.";
+        } else if (appFound) {
+            message = "Prompt copied hai — Anti Gravity khol diya, paste karke send karein.";
+        } else if (launched) {
+            message = "Prompt ready & copied — Anti Gravity app installed nahi mili, share menu khol diya.";
+        } else {
+            message = "Prompt ready & copied — Anti Gravity mein paste/send karein.";
+        }
+
+        ret.put("copied", copied);
+        ret.put("accessibility", accessibility);
+        ret.put("appFound", appFound);
+        ret.put("packageName", targetPkg == null ? "" : targetPkg);
+        ret.put("launched", launched);
+        ret.put("armed", armed);
+        ret.put("autoSendRequested", autoSend);
+        ret.put("message", message);
+        call.resolve(ret);
+    }
+
+    private static final String[] ANTIGRAVITY_PACKAGES = new String[]{
+            "com.google.antigravity",
+            "com.google.android.antigravity",
+            "ai.antigravity",
+            "ai.antigravity.app",
+            "com.antigravity",
+            "com.antigravity.app",
+            "dev.antigravity",
+            "app.antigravity"
+    };
+
+    /**
+     * Locate the installed Anti Gravity app: first by launcher label / package
+     * containing "antigravity" ("anti gravity"), then by known package ids.
+     */
+    private String findAntiGravityPackage(Context ctx) {
+        PackageManager pm = ctx.getPackageManager();
+        if (pm == null) return null;
+        try {
+            Intent launcher = new Intent(Intent.ACTION_MAIN);
+            launcher.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> apps = pm.queryIntentActivities(launcher, 0);
+            if (apps != null) {
+                for (ResolveInfo ri : apps) {
+                    if (ri == null || ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg == null || pkg.equals(ctx.getPackageName())) continue;
+                    CharSequence labelCs = null;
+                    try {
+                        labelCs = ri.loadLabel(pm);
+                    } catch (Exception ignored) {
+                    }
+                    String label = labelCs == null ? "" : labelCs.toString().toLowerCase();
+                    String flat = label.replaceAll("[\\s_\\-]+", "");
+                    if (flat.contains("antigravity") || pkg.toLowerCase().contains("antigravity")) {
+                        return pkg;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        for (String pkg : ANTIGRAVITY_PACKAGES) {
+            try {
+                if (pm.getLaunchIntentForPackage(pkg) != null) return pkg;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
     }
 
     // ---------------------------------------------------- hands-free listener

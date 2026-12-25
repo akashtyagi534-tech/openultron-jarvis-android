@@ -16,10 +16,12 @@ import { memoryContext, remember } from '../memory/brain';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { askWithMemory } from '../orchestrator';
 import { buildAgentSystemPrompt, getAgent, loadAgents, type AgentDef, type AgentId } from './registry';
+import { routeTaskAgent } from './taskRouting';
 import { agentMemoryContext, recordAgentTurn } from './agentMemory';
 import {
   listAgentBoard,
   listAgentTasks,
+  normalizeTaskText,
   postAgentBoard,
   putAgentTask,
   updateAgentTaskStatus,
@@ -227,46 +229,125 @@ function extractDueTime(clause: string): string {
   return m ? m[1].trim() : '';
 }
 
-export async function parseBossDirectives(speech: string): Promise<AgentTaskRow[]> {
-  const clean = speech.trim();
-  if (!clean) return [];
-  const clauses = clean
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function agentNames(a: AgentDef): string[] {
+  return [a.name, a.id, ...a.aliases].filter(Boolean);
+}
+
+function findAgentMention(text: string, agents: AgentDef[]): AgentDef | undefined {
+  const low = text.toLowerCase();
+  return agents.find((a) =>
+    agentNames(a).some((n) => new RegExp(`(?:^|\\s)${escapeRe(n.toLowerCase())}(?:$|\\s|,|:)`, 'i').test(low)),
+  );
+}
+
+function startsWithAgent(text: string, agents: AgentDef[]): AgentDef | undefined {
+  const trimmed = text.trimStart();
+  return agents.find((a) =>
+    agentNames(a).some((n) => new RegExp(`^(?:hey\\s+|ok\\s+|please\\s+)?${escapeRe(n)}\\b`, 'i').test(trimmed)),
+  );
+}
+
+function cleanTaskTitle(clause: string, matched?: AgentDef): string {
+  let title = clause;
+  if (matched) {
+    for (const token of [matched.name, matched.id, ...matched.aliases]) {
+      title = title.replace(
+        new RegExp(`^\\s*(?:hey\\s+|ok\\s+|please\\s+)?${escapeRe(token)}\\b[,\\s:!\\-]*`, 'i'),
+        '',
+      );
+    }
+  }
+  // Strip a single leading address word ("tum ...", "aap ...", "please ...").
+  title = title
+    .replace(/^\s*(?:tum|tujhe|tumhe|aap|you|bhai|ji|ko|se|please)\s+/i, '')
+    .replace(/^\s*(?:tum|tujhe|tumhe|aap|you|please)\s+/i, '')
+    .trim();
+  // Preserve line breaks inside a pasted multi-line prompt; only tidy horizontal spaces.
+  title = title
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line, i, arr) => line.length > 0 || (i > 0 && i < arr.length - 1))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return title || clause.trim();
+}
+
+function splitDirectiveSegments(clean: string, agents: AgentDef[]): string[] {
+  const lines = clean
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length > 1) {
+    // A pasted multi-line prompt is ONE task unless multiple lines each explicitly
+    // start with a different addressed agent (e.g. "Ultron: ...\nSpidey: ...").
+    const leadAgents = lines.map((line) => startsWithAgent(line, agents));
+    const distinct = new Set(leadAgents.filter(Boolean).map((a) => a!.id));
+    if (distinct.size >= 2) {
+      const out: string[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (leadAgents[i] || out.length === 0) out.push(lines[i]);
+        else out[out.length - 1] += `\n${lines[i]}`;
+      }
+      return out;
+    }
+    return [clean];
+  }
+
+  // Single line: split at separators, then merge any continuation piece that has
+  // no addressed agent back into the previous task so commas inside one task do
+  // not create broken duplicate cards.
+  const pieces = clean
     .split(/[,;]+|\s+(?:aur|and|then|phir)\s+/i)
     .map((c) => c.trim())
     .filter((c) => c.length >= 3);
+  const merged: string[] = [];
+  for (const piece of pieces) {
+    const hasAgent = !!findAgentMention(piece, agents);
+    if (hasAgent || merged.length === 0) merged.push(piece);
+    else merged[merged.length - 1] += `, ${piece}`;
+  }
+  return merged;
+}
 
+export async function parseBossDirectives(
+  speech: string,
+  opts: { sessionId?: string } = {},
+): Promise<AgentTaskRow[]> {
+  const clean = speech.trim();
+  if (!clean) return [];
   const agents = loadAgents();
+  const clauses = splitDirectiveSegments(clean, agents);
   const created: AgentTaskRow[] = [];
+  const seen = new Set<string>();
+  const source = opts.sessionId ? `war_room:${opts.sessionId}` : 'war_room';
 
   for (const clause of clauses) {
-    const low = clause.toLowerCase();
-    const matched = agents.find((a) => {
-      const names = [a.name.toLowerCase(), a.id, ...a.aliases.map((x) => x.toLowerCase())];
-      return names.some((n) => n && new RegExp(`(?:^|\\s)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s|,|:)`, 'i').test(low));
-    });
-    if (!matched) continue;
+    const addressed = findAgentMention(clause, agents);
+    const agentId = routeTaskAgent(clause, addressed);
+    if (!agentId) continue;
 
-    let taskTitle = clause;
-    for (const token of [matched.name, matched.id, ...matched.aliases]) {
-      taskTitle = taskTitle.replace(new RegExp(`^\\s*${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[,\\s:]*`, 'i'), '');
-    }
-    taskTitle = taskTitle
-      .replace(/^\s*(?:tum|aap|you|bhai|ji|ko|se|please)\s+/i, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!taskTitle) taskTitle = clause;
+    const taskTitle = cleanTaskTitle(clause, addressed);
+    if (!taskTitle) continue;
+    const dedupeKey = `${agentId}|${normalizeTaskText(taskTitle)}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
 
     const dueTime = extractDueTime(clause);
     const risky = requiresSentinelApproval(taskTitle);
     const saved = await putAgentTask({
-      agentId: matched.id,
+      agentId,
       taskTitle,
       dueTime,
       status: risky ? 'needs_approval' : 'pending',
       requiresApproval: risky,
-      source: 'war_room',
+      source,
     });
-    if (saved) created.push(saved);
+    if (saved && !created.some((t) => t.id === saved.id)) created.push(saved);
   }
   return created;
 }
@@ -391,7 +472,7 @@ export async function handleBossInterrupt(
   setState({ phase: 'listening', sessionId, speakingAgent: null, caption: `Boss: "${text}"` });
   await postAgentBoard({ sessionId, agentId: 'boss', kind: 'meeting', message: text, round: currentState.round || 1 });
 
-  const tasksCreated = await parseBossDirectives(text);
+  const tasksCreated = await parseBossDirectives(text, { sessionId });
   const agents = loadAgents();
   const targets: AgentId[] = [];
   for (const t of tasksCreated) {
@@ -415,9 +496,9 @@ export async function handleBossInterrupt(
     const assigned = tasksCreated.find((t) => t.agentId === id);
     let replyText: string;
     if (assigned?.requiresApproval) {
-      replyText = `Noted Boss (${assigned.taskTitle}). Sentinel gate ON hai — external action ke liye final confirmation zaroori hogi.`;
+      replyText = `Noted Boss (${assigned.taskTitle}). Task queue me needs_approval status me save hai — Sentinel confirmation ke bina execute nahi hoga.`;
     } else if (assigned) {
-      replyText = `Roger Boss! "${assigned.taskTitle}"${assigned.dueTime ? ` (${assigned.dueTime})` : ''} meri task queue me save ho gaya.`;
+      replyText = `Roger Boss! "${assigned.taskTitle}"${assigned.dueTime ? ` (${assigned.dueTime})` : ''} meri task queue me pending status me save ho gaya — abhi complete nahi hua.`;
     } else {
       replyText = await generateAgentTurn(
         agent,
@@ -436,11 +517,13 @@ export async function handleBossInterrupt(
   }
 
   if (activeAbort === replyAbort) activeAbort = null;
+  const pendingCount = tasksCreated.filter((t) => t.status === 'pending').length;
+  const approvalCount = tasksCreated.filter((t) => t.status === 'needs_approval').length;
   setState({
     phase: 'done',
     speakingAgent: null,
     caption: tasksCreated.length
-      ? `${tasksCreated.length} task(s) save ho gaye. Daytime execution active.`
+      ? `${tasksCreated.length} task(s) queue me save hue (${pendingCount} pending, ${approvalCount} needs_approval) — abhi complete nahi hue.`
       : 'Reply complete.',
   });
   return { tasksCreated, replies };
@@ -549,11 +632,14 @@ export async function runCreativeCoCreation(opts: {
 
 // ------------------------------------------------------------------ Daytime Background Execution
 
-export async function runDueAgentTasks(opts: { maxTasks?: number } = {}): Promise<{ processed: number; awaitingApproval: number }> {
+export async function runDueAgentTasks(
+  opts: { maxTasks?: number } = {},
+): Promise<{ processed: number; awaitingApproval: number; failed: number }> {
   const pending = await listAgentTasks({ status: 'pending', limit: 20 });
   const max = Math.min(5, opts.maxTasks ?? WAR_ROOM_LIMITS.MAX_TASKS_PER_TICK);
   let processed = 0;
   let awaitingApproval = 0;
+  let failed = 0;
 
   for (const task of pending.slice(0, max)) {
     if (task.requiresApproval || requiresSentinelApproval(task.taskTitle)) {
@@ -579,12 +665,14 @@ export async function runDueAgentTasks(opts: { maxTasks?: number } = {}): Promis
       memoryContext(task.taskTitle, 300).catch(() => ''),
     ]);
     let resultText = '';
+    let verified = false;
     try {
       const prompt = [
         `Execute assigned background task safely (draft/plan/research only): "${task.taskTitle}".`,
         agentMem,
         coreMem,
-        'Return a crisp 1-2 line Hindi/Hinglish completion summary.',
+        'Return a crisp 1-2 line Hindi/Hinglish summary of the real draft/plan you produced.',
+        'If you could not produce a real result, say clearly that no real result was produced — never claim completion.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -593,21 +681,38 @@ export async function runDueAgentTasks(opts: { maxTasks?: number } = {}): Promis
         system: buildAgentSystemPrompt(task.agentId, 'Jarvis'),
         signal: AbortSignal.timeout(15_000),
       });
-      resultText = clampTurnText(raw, 280);
-    } catch {
-      resultText = `${agent.name} prepared draft/plan for: ${task.taskTitle}`;
+      const clean = clampTurnText(raw, 280);
+      if (clean && !/koi ai key nahi|no ai key|api key (?:add|missing)/i.test(clean)) {
+        resultText = clean;
+        verified = true;
+      } else {
+        resultText = 'Real result nahi mila — model/tool available nahi tha. Task complete nahi hua.';
+      }
+    } catch (e) {
+      resultText = `Real result nahi mila (${e instanceof Error ? e.message : 'tool/AI unavailable'}) — task complete nahi hua.`;
     }
 
-    await updateAgentTaskStatus(task.id, 'done', resultText);
-    await postAgentBoard({
-      sessionId: 'tasks',
-      agentId: task.agentId,
-      kind: 'task_update',
-      message: `Completed "${task.taskTitle}": ${resultText}`,
-    });
-    processed++;
+    if (verified) {
+      await updateAgentTaskStatus(task.id, 'done', resultText);
+      await postAgentBoard({
+        sessionId: 'tasks',
+        agentId: task.agentId,
+        kind: 'task_update',
+        message: `Draft/plan ready for "${task.taskTitle}": ${resultText}`,
+      });
+      processed++;
+    } else {
+      await updateAgentTaskStatus(task.id, 'failed', resultText);
+      await postAgentBoard({
+        sessionId: 'tasks',
+        agentId: task.agentId,
+        kind: 'task_update',
+        message: `Task failed — "${task.taskTitle}": ${resultText}`,
+      });
+      failed++;
+    }
   }
-  return { processed, awaitingApproval };
+  return { processed, awaitingApproval, failed };
 }
 
 // ------------------------------------------------------------------ Daily Standup Alarm & WhatsApp Reminder
