@@ -255,10 +255,37 @@ public class FloatingOrbService extends Service {
                             if (JarvisVoiceService.isSpeaking()) {
                                 JarvisVoiceService.setSpeaking(false);
                             }
-                            Intent open = new Intent(FloatingOrbService.this, MainActivity.class);
-                            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                            open.putExtra("orbVoice", true);
-                            startActivity(open);
+                            boolean hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                                    FloatingOrbService.this, android.Manifest.permission.RECORD_AUDIO)
+                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                            if (hasMic && JarvisVoiceService.isRunning()) {
+                                // Stay INSIDE WhatsApp / Instagram / any app — listen directly in place!
+                                JarvisVoiceService.triggerListenNow();
+                                if (!isAccessibilitySynced()) {
+                                    updateHud(JarvisVoiceService.assistantName(),
+                                            "Sun raha hoon — (Accessibility OFF: Settings > Ultron ON karein)",
+                                            "#ff5a76", true);
+                                }
+                            } else if (hasMic) {
+                                // Try starting background voice listener in place without leaving the active app.
+                                try {
+                                    Intent svc = new Intent(FloatingOrbService.this, JarvisVoiceService.class);
+                                    svc.putExtra("listenNow", true);
+                                    startForegroundService(svc);
+                                    updateHud(JarvisVoiceService.assistantName(), "Sun raha hoon…", "#22e6ff", true);
+                                } catch (Exception startErr) {
+                                    Log.w(TAG, "In-place background voice start blocked; opening app", startErr);
+                                    Intent open = new Intent(FloatingOrbService.this, MainActivity.class);
+                                    open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                                    open.putExtra("orbVoice", true);
+                                    startActivity(open);
+                                }
+                            } else {
+                                Intent open = new Intent(FloatingOrbService.this, MainActivity.class);
+                                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                                open.putExtra("orbVoice", true);
+                                startActivity(open);
+                            }
                         }
                     }
                     return true;

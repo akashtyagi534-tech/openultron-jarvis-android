@@ -3093,6 +3093,156 @@ public class UltronAccessibilityService extends AccessibilityService {
         return out; // No offline match -> Forward query to Live Brain (Gemini API)
     }
 
+    /**
+     * Full native background voice command runner (ZERO WebView dependency).
+     * Handles offline nav/scroll/reels/send, single-step tap/click ("chatgpt me
+     * click karo"), and direct app opens over WhatsApp / Instagram / any app.
+     */
+    public JSONObject executeNativeVoiceCommand(String rawText) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("handled", false);
+            if (rawText == null || rawText.trim().isEmpty()) return out;
+            String trimmed = rawText.trim();
+            String cmd = trimmed.toLowerCase(Locale.ROOT);
+
+            // 1. Offline nav / scroll / reels / send (0ms, zero LLM).
+            JSONObject offline = handleOfflineCommandDetailed(trimmed, this);
+            if (offline != null && offline.optBoolean("handled", false)) {
+                boolean ok = offline.optBoolean("ok", false);
+                String act = offline.optString("action", "");
+                if (!offline.has("message")) {
+                    offline.put("message", ok ? nativeOfflineSuccessLabel(act)
+                            : offline.optString("reason", "Action nahi ho paya."));
+                }
+                return offline;
+            }
+
+            // Skip complex multi-step or question phrases (let JS/AI handle them).
+            boolean isComplex = cmd.contains(",") || cmd.contains(";")
+                    || cmd.matches(".*\\b(?:aur|and|then|phir|fir|karke|bhejo|send|likho|type|search|find|note|banao|bana|post|upload|script|caption)\\b.*");
+            if (isComplex) return out;
+
+            // 2. Single-step click/tap ("chatgpt me click karo", "click Allow", "OK pe dabao").
+            String tapTarget = extractNativeTapTarget(trimmed);
+            if (tapTarget != null && !tapTarget.isEmpty()) {
+                JSONObject tapRes = tapWithFallback(tapTarget, null, -1, -1);
+                boolean ok = tapRes != null && tapRes.optBoolean("ok", false);
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "TAP_TARGET");
+                out.put("target", tapTarget);
+                out.put("message", ok
+                        ? (tapTarget + " par click kiya.")
+                        : (tapTarget + " screen par nahi mila."));
+                if (!ok && tapRes != null && tapRes.has("incident")) {
+                    out.put("incident", tapRes.optJSONObject("incident"));
+                }
+                return out;
+            }
+
+            // 3. Quick direct app open ("whatsapp kholo", "instagram open karo", "chatgpt kholo").
+            String openPkg = matchNativeAppPackage(cmd);
+            if (openPkg != null) {
+                boolean ok = launchPackageDirect(openPkg);
+                String appLabel = openPkgLabel(openPkg);
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "OPEN_APP");
+                out.put("message", ok
+                        ? (appLabel + " khol diya.")
+                        : (appLabel + " open nahi ho paya."));
+                return out;
+            }
+        } catch (Exception e) {
+            try {
+                out.put("handled", false);
+                out.put("ok", false);
+                out.put("reason", e.getMessage() == null ? "Native voice error." : e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    private static String nativeOfflineSuccessLabel(String action) {
+        if ("BACK".equals(action)) return "Back.";
+        if ("HOME".equals(action)) return "Home.";
+        if ("REEL_SWIPE_UP".equals(action) || "SCROLL_UP".equals(action)) return "Upar scroll.";
+        if ("REEL_SWIPE_DOWN".equals(action) || "SCROLL_DOWN".equals(action)) return "Scroll down.";
+        if ("SEND".equals(action)) return "Bhej diya.";
+        return "Ho gaya.";
+    }
+
+    private static final java.util.regex.Pattern NATIVE_TAP_SUFFIX = java.util.regex.Pattern.compile(
+            "^(?:ye\\s+|yeh\\s+|is\\s+)?(.+?)\\s+(?:me|mein|pe|par|per|on|ko|में|पर|पे|को)\\s+(?:click|tap|dabao|daba\\s*do|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kro|kar|do|करो|कर\\s*दो))?$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    private static final java.util.regex.Pattern NATIVE_TAP_PREFIX = java.util.regex.Pattern.compile(
+            "^(?:click|tap|dabao|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kro|kar|do|करो|कर\\s*दो))?\\s+(?:on\\s+|pe\\s+|par\\s+|me\\s+|mein\\s+|पर\\s+|पे\\s+)?(.+)$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    private static final java.util.regex.Pattern NATIVE_TAP_PLAIN = java.util.regex.Pattern.compile(
+            "^(?:ye\\s+|yeh\\s+|is\\s+)?(.+?)\\s+(?:click|tap|क्लिक|टैप)(?:\\s+(?:karo|kar\\s*do|kro|kar|do|करो|कर\\s*दो))?$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    private static String extractNativeTapTarget(String raw) {
+        String clean = raw.replaceAll("[.!?।,;:]+$", "").trim();
+        java.util.regex.Matcher m = NATIVE_TAP_SUFFIX.matcher(clean);
+        if (!m.matches()) m = NATIVE_TAP_PREFIX.matcher(clean);
+        if (!m.matches()) m = NATIVE_TAP_PLAIN.matcher(clean);
+        if (!m.matches()) return null;
+        String target = m.group(1) == null ? "" : m.group(1).trim();
+        target = target.replaceAll("^(?i)(?:ye|yeh|is|this|the|button|icon)\\s+", "").trim();
+        if (target.isEmpty()) return null;
+        if (target.matches("(?i)(?:send|send\\s+button|back|back\\s+button|home|home\\s+button|scroll|search|bhejo|likho|karo|kar|do|button|icon|link|up|down|upar|niche|neeche|aap|tum|ye|yeh|kuch|koi|kya|kaise)")) {
+            return null;
+        }
+        if (target.split("\\s+").length > 5) return null;
+        return target;
+    }
+
+    private static String matchNativeAppPackage(String low) {
+        boolean openVerb = low.matches(".*\\b(?:open|kholo|khol\\s*do|launch|chalu\\s*karo|chalao)\\b.*")
+                || low.contains("खोलो") || low.contains("ओपन");
+        if (!openVerb) return null;
+        if (low.contains("whatsapp") || low.contains("व्हाट्सएप") || low.contains("watsapp")) return "com.whatsapp";
+        if (low.contains("instagram") || low.contains("insta") || low.contains("इंस्टाग्राम")) return "com.instagram.android";
+        if (low.contains("youtube") || low.contains("यूट्यूब")) return "com.google.android.youtube";
+        if (low.contains("chatgpt") || low.contains("chat gpt")) return "com.openai.chatgpt";
+        if (low.contains("gemini") || low.contains("जेमिनी")) return "com.google.android.apps.bard";
+        if (low.contains("gmail") || low.contains("जीमेल")) return "com.google.android.gm";
+        if (low.contains("chrome") || low.contains("क्रोम")) return "com.android.chrome";
+        if (low.contains("settings") || low.contains("सेटिंग")) return "com.android.settings";
+        return null;
+    }
+
+    private static String openPkgLabel(String pkg) {
+        if ("com.whatsapp".equals(pkg)) return "WhatsApp";
+        if ("com.instagram.android".equals(pkg)) return "Instagram";
+        if ("com.google.android.youtube".equals(pkg)) return "YouTube";
+        if ("com.openai.chatgpt".equals(pkg)) return "ChatGPT";
+        if ("com.google.android.apps.bard".equals(pkg)) return "Gemini";
+        if ("com.google.android.gm".equals(pkg)) return "Gmail";
+        if ("com.android.chrome".equals(pkg)) return "Chrome";
+        if ("com.android.settings".equals(pkg)) return "Settings";
+        return "App";
+    }
+
+    private boolean launchPackageDirect(String pkg) {
+        try {
+            PackageManager pm = getPackageManager();
+            Intent i = pm.getLaunchIntentForPackage(pkg);
+            if (i == null && "com.whatsapp".equals(pkg)) {
+                i = pm.getLaunchIntentForPackage("com.whatsapp.w4b");
+            }
+            if (i == null) return false;
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Perform a vertical swipe gesture for reel/previous navigation. */
     private boolean performSwipe(AccessibilityService service, float startY, float endY) {
         float x = getResources().getDisplayMetrics().widthPixels / 2f;

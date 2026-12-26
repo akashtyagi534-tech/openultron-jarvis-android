@@ -40,8 +40,12 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.json.JSONObject;
 
 /**
  * Module 1: the hands-free listener.
@@ -78,6 +82,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static final String MODE_QUIET = "QUIET";
     private static final String MODE_SHAKE = "SHAKE";
     private static final long SHAKE_FOLLOW_UP_MS = 15_000L;
+    private static final long ACTIVE_ACTION_FOLLOW_UP_MS = 20_000L;
+    private static final ExecutorService NATIVE_CMD_EXEC = Executors.newSingleThreadExecutor();
     // Paired with JS 100ms tail => ~550ms strict half-duplex cooldown after TTS finishes.
     private static final long TTS_TAIL_BUFFER_MS = 450L;
 
@@ -213,6 +219,23 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (svc != null) {
             svc.followUpUntil = Math.max(svc.followUpUntil, System.currentTimeMillis() + Math.max(3000L, durationMs));
         }
+    }
+
+    /** Trigger immediate in-place listening over WhatsApp / Instagram / any app (orb tap). */
+    public static void triggerListenNow() {
+        JarvisVoiceService svc = instance;
+        if (svc == null) return;
+        svc.handler.post(() -> {
+            if (svc.stopped) return;
+            speaking = false;
+            pausedForOneShot = false;
+            svc.followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+            svc.handler.removeCallbacks(svc.restartRunnable);
+            svc.stopQuietGate();
+            svc.releaseRecognizer();
+            FloatingOrbService.updateHud(assistantName, "Sun raha hoon…", "#22e6ff", true);
+            svc.beginRecognition();
+        });
     }
 
     public static boolean isSpeaking() {
@@ -387,6 +410,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     public int onStartCommand(Intent intent, int flags, int startId) {
         String prevMode = listenMode;
         boolean wasRunning = running && !stopped;
+        boolean listenNow = false;
         if (intent != null) {
             if (intent.hasExtra("wakeWord")) wakeWord = intent.getBooleanExtra("wakeWord", true);
             if (intent.hasExtra("listenMode")) listenMode = normalizeMode(intent.getStringExtra("listenMode"));
@@ -395,10 +419,16 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 setShakeConfig(intent.getBooleanExtra("shakeEnabled", shakeEnabled),
                         intent.getStringExtra("shakeSensitivity"));
             }
+            listenNow = intent.getBooleanExtra("listenNow", false);
         }
         stopped = false;
         running = true;
         KeepAliveWatchdog.setDesiredServices(true, FloatingOrbService.isRunning());
+        if (listenNow) {
+            updateNotification();
+            triggerListenNow();
+            return START_STICKY;
+        }
         // Single-instance guard: avoid tearing down and restarting SpeechRecognizer on redundant start intents.
         if (wasRunning && prevMode.equals(listenMode)
                 && (recognizing || gateActive || speaking || STATE_THINKING.equals(voiceState) || MODE_SHAKE.equals(listenMode))) {
@@ -743,9 +773,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                     double sum = 0;
                     for (int k = 0; k < n; k++) sum += (double) buf[k] * buf[k];
                     double rms = Math.sqrt(sum / n);
-                    if (rms > 1400) {
+                    // Tuned for normal phone-distance speech over WhatsApp / Instagram (30-50cm).
+                    if (rms > 900) {
                         loud++;
-                        if (loud >= 3) {
+                        if (loud >= 2) {
                             // Unwrap rolling buffer and gate by Boss Voiceprint when locked.
                             short[] snap = new short[ring.length];
                             int first = ring.length - ringPos;
@@ -786,8 +817,9 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 handler.post(() -> {
                     if (stopped || speaking || pausedForOneShot) return;
                     if (go && !MODE_SHAKE.equals(listenMode)) beginRecognition();
-                    else if (shouldRetry && failureCount <= 5) {
-                        restartLater(Math.min(1200L * failureCount, 10_000L));
+                    else if (shouldRetry) {
+                        // Never die permanently after transient WhatsApp/system mic contention.
+                        restartLater(Math.min(1200L * Math.min(failureCount, 8), 10_000L));
                     }
                 });
             }
@@ -938,8 +970,60 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         return s.replaceFirst("^[\\s,.:!\\-—]+", "").trim();
     }
 
-    /** @return true when the command (or bare wake) was handed to the JS layer. */
+    private boolean lastHandledNatively = false;
+
+    private static boolean isLikelyPhoneControlAction(String raw) {
+        if (raw == null) return false;
+        String cmd = raw.toLowerCase(Locale.ROOT).trim();
+        if (cmd.isEmpty() || cmd.contains(",") || cmd.contains(";")) return false;
+        if (cmd.matches(".*\\b(?:aur|and|then|phir|fir|banao|bana|post|upload|script|caption|hook|note)\\b.*")) {
+            return false;
+        }
+        return cmd.matches(".*\\b(?:back|baith\\s+jao|beg\\s+jao|beck\\s+jao|bech\\s+jao|home|scroll|skrol|scrol|niche|neeche|upar|swipe|reel|reels|rell|rells|real|reals|ril|rils|short|shorts|click|clik|tap|dabao|send|bhejo|bhej\\s+do)\\b.*")
+                || cmd.contains("बैक") || cmd.contains("बैठ जाओ") || cmd.contains("होम")
+                || cmd.contains("स्क्रॉल") || cmd.contains("नीचे") || cmd.contains("ऊपर")
+                || cmd.contains("रील") || cmd.contains("शॉर्ट") || cmd.contains("क्लिक")
+                || cmd.contains("टैप") || cmd.contains("दबाओ") || cmd.contains("भेज");
+    }
+
+    private boolean tryOpenAppFromService(String raw) {
+        String low = raw == null ? "" : raw.toLowerCase(Locale.ROOT).trim();
+        boolean openVerb = low.matches(".*\\b(?:open|kholo|khol\\s*do|launch|chalu\\s*karo|chalao)\\b.*")
+                || low.contains("खोलो") || low.contains("ओपन");
+        if (!openVerb || low.contains(",") || low.matches(".*\\b(?:aur|and|phir|fir|send|bhejo|likho|type|search)\\b.*")) {
+            return false;
+        }
+        String pkg = null;
+        String label = null;
+        if (low.contains("whatsapp") || low.contains("व्हाट्सएप") || low.contains("watsapp")) { pkg = "com.whatsapp"; label = "WhatsApp"; }
+        else if (low.contains("instagram") || low.contains("insta") || low.contains("इंस्टाग्राम")) { pkg = "com.instagram.android"; label = "Instagram"; }
+        else if (low.contains("youtube") || low.contains("यूट्यूब")) { pkg = "com.google.android.youtube"; label = "YouTube"; }
+        else if (low.contains("chatgpt") || low.contains("chat gpt")) { pkg = "com.openai.chatgpt"; label = "ChatGPT"; }
+        else if (low.contains("gemini") || low.contains("जेमिनी")) { pkg = "com.google.android.apps.bard"; label = "Gemini"; }
+        else if (low.contains("gmail") || low.contains("जीमेल")) { pkg = "com.google.android.gm"; label = "Gmail"; }
+        else if (low.contains("chrome") || low.contains("क्रोम")) { pkg = "com.android.chrome"; label = "Chrome"; }
+        else if (low.contains("settings") || low.contains("सेटिंग")) { pkg = "com.android.settings"; label = "Settings"; }
+        if (pkg == null) return false;
+        try {
+            PackageManager pm = getPackageManager();
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch == null && "com.whatsapp".equals(pkg)) launch = pm.getLaunchIntentForPackage("com.whatsapp.w4b");
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+                FloatingOrbService.updateHud(assistantName, label + " khol diya.", "#22e6ff", true);
+                followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+                return true;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Direct background app launch failed", e);
+        }
+        return false;
+    }
+
+    /** @return true when the command (or bare wake) was handled natively or handed to the JS layer. */
     private boolean dispatch(String raw) {
+        lastHandledNatively = false;
         String text = raw == null ? "" : raw.trim();
         if (text.isEmpty()) return false;
         // Boss Voiceprint Lock check on captured audio (when enrolled & enabled & not bypassed).
@@ -966,10 +1050,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             // Silently ignore all non-wake speech (no spam, no reply, no AI call).
             if (wakeEnd < 0) return false;
             command = stripLeadingPunctuation(text.substring(wakeEnd));
-            followUpUntil = now + SHAKE_FOLLOW_UP_MS;
+            followUpUntil = now + ACTIVE_ACTION_FOLLOW_UP_MS;
             if (command.isEmpty()) {
                 // Bare wake word ("Hey Jarvis" / "Hello Jarvis" / "हे जार्विस")
-                // triggers a short "Haan bolo, Boss" ack + 15s active window.
+                // triggers a short ack + active follow-up window right over any app.
+                FloatingOrbService.updateHud(assistantName, "Haan bolo…", "#22e6ff", true);
                 setVoiceStateInternal(STATE_THINKING);
                 acquireCmdWakeLock();
                 Consumer c = hook;
@@ -983,18 +1068,86 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 if (!rest.isEmpty()) command = rest;
             }
         }
-        if (command.equals(lastDispatched) && now - lastDispatchedAt < 4000) return false; // echo guard
-        // One command + one answer: clear the active window so the next utterance
-        // needs the wake word (or a manual mic tap) again. Pending yes/no
-        // confirmations re-open the window through extendFollowUpWindow().
-        followUpUntil = 0;
+        if (command.equals(lastDispatched) && now - lastDispatchedAt < 1800) return false; // echo guard
         lastDispatched = command;
         lastDispatchedAt = now;
+
+        // 1. Direct background app launch works even when WebView is paused or Accessibility is off.
+        if (tryOpenAppFromService(command)) {
+            lastHandledNatively = true;
+            return true;
+        }
+
+        // 2. Native Java phone-control execution (ZERO WebView dependency!).
+        // Works at full speed over WhatsApp, Instagram, YouTube, Home Screen even when app is backgrounded.
+        final UltronAccessibilityService acc = UltronAccessibilityService.get();
+        if (acc == null && isLikelyPhoneControlAction(command)) {
+            lastHandledNatively = true;
+            FloatingOrbService.updateHud(
+                    assistantName,
+                    "Accessibility OFF — Settings me Ultron ON karein",
+                    "#ff5a76",
+                    true);
+            return true;
+        }
+
+        final String finalCmd = command;
+        if (acc != null) {
+            lastHandledNatively = true;
+            acquireCmdWakeLock();
+            NATIVE_CMD_EXEC.execute(() -> {
+                boolean handled = false;
+                try {
+                    JSONObject res = acc.executeNativeVoiceCommand(finalCmd);
+                    handled = res != null && res.optBoolean("handled", false);
+                    if (handled) {
+                        boolean ok = res.optBoolean("ok", false);
+                        String msg = res.optString("message", ok ? "Ho gaya." : "Action nahi ho paya.");
+                        FloatingOrbService.updateHud(assistantName, msg, ok ? "#22e6ff" : "#ff5a76", true);
+                        // Keep continuous hands-free window alive for back-to-back scroll/reels/tap!
+                        followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+                        handler.post(() -> {
+                            releaseCmdWakeLock();
+                            setVoiceStateInternal(STATE_IDLE);
+                            if (!stopped && !speaking) restartLater(450L);
+                        });
+                        return;
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Native background command execution failed", e);
+                }
+                // Not a simple native action -> hand off to WebView JS (AI / multi-step / WhatsApp send).
+                handler.post(() -> {
+                    if (stopped) {
+                        releaseCmdWakeLock();
+                        return;
+                    }
+                    followUpUntil = 0;
+                    Consumer c = hook;
+                    if (c != null) {
+                        setVoiceStateInternal(STATE_THINKING);
+                        c.onCommand(finalCmd);
+                        handler.postDelayed(this::releaseCmdWakeLock, 8_000L);
+                        restartLater(8_000L);
+                    } else {
+                        FloatingOrbService.updateHud(assistantName, "AI jawab ke liye app open karein.", "#ff5a76", true);
+                        releaseCmdWakeLock();
+                        setVoiceStateInternal(STATE_IDLE);
+                        restartLater(800L);
+                    }
+                });
+            });
+            return true;
+        }
+
+        // No AccessibilityService and not a phone-control command -> forward to JS/AI.
+        followUpUntil = 0;
         setVoiceStateInternal(STATE_THINKING);
         acquireCmdWakeLock();
         Consumer c = hook;
         if (c != null) c.onCommand(command);
-        handler.postDelayed(this::releaseCmdWakeLock, 12_000L);
+        else FloatingOrbService.updateHud(assistantName, "AI jawab ke liye app open karein.", "#ff5a76", true);
+        handler.postDelayed(this::releaseCmdWakeLock, 8_000L);
         return true;
     }
 
@@ -1083,13 +1236,11 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         boolean dispatched = got != null && !got.isEmpty() && dispatch(got.get(0));
         if (dispatched) {
-            // The JS layer will start TTS and call setSpeaking(true/false); that
-            // returns us to passive standby after the answer. Keep the gate off
-            // meanwhile, with a generous fallback if the command produced no speech.
             releaseRecognizer();
             restoreBeepStreams();
             handler.removeCallbacks(restartRunnable);
-            handler.postDelayed(restartRunnable, 15_000L);
+            // Native actions re-arm standby in ~450ms themselves; keep only a short safety fallback.
+            handler.postDelayed(restartRunnable, lastHandledNatively ? 2_500L : 8_000L);
             return;
         }
         onCycleEnd(850L);

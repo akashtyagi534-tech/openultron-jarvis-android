@@ -1975,6 +1975,12 @@ export function UltronPage() {
       });
     };
     sync();
+    const onResume = () => {
+      sync();
+      void voiceLoop.refresh().catch(() => undefined);
+    };
+    window.addEventListener('ultron:app-resume', onResume);
+    document.addEventListener('visibilitychange', onResume);
     const stopSub = UltronAutomation.addListener('visualAgentStop', () => {
       cancelRiskyCountdown();
       stopVisualAgent();
@@ -1984,6 +1990,8 @@ export function UltronPage() {
     const id = window.setInterval(sync, 12000);
     return () => {
       window.clearInterval(id);
+      window.removeEventListener('ultron:app-resume', onResume);
+      document.removeEventListener('visibilitychange', onResume);
       void stopSub.then((h) => h.remove()).catch(() => undefined);
     };
   }, [say]);

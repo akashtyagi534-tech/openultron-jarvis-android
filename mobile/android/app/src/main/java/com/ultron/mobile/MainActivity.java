@@ -74,6 +74,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        // Immediately re-sync background voice, orb, and AccessibilityService status
+        // whenever the user returns from WhatsApp / Instagram / Settings.
+        emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:app-resume'))");
+    }
+
+    @Override
     public void onDestroy() {
         if (unlockReceiver != null) {
             try {
