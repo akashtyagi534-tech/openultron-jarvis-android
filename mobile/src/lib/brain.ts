@@ -16,27 +16,28 @@ export type AiKeys = { [p in Provider]?: string } & { other?: Other };
 export type Route = { name: string; url: string; key: string; body: Record<string, unknown> } | { name: 'Gemma' };
 
 // Cloud-first order: Google Gemini -> OpenRouter -> NVIDIA NIM.
-// reasoning_effort none: answer now instead of thinking silently first.
+// Verified against live public /models catalogs (2026-12-26).
 const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; sees: string[]; more: object }> = {
   nvidia: {
     name: 'NVIDIA',
     base: 'https://integrate.api.nvidia.com/v1',
-    text: ['meta/llama-3.1-70b-instruct', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
-    sees: ['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
-    more: { reasoning_effort: 'none' },
+    text: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'qwen/qwen4-35b-a3b'],
+    sees: ['nvidia/nemotron-3.5-super-vl-120b-a12b', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'],
+    more: {},
   },
   openrouter: {
     name: 'OpenRouter',
     base: 'https://openrouter.ai/api/v1',
-    text: ['z-ai/glm-5.3:free', 'google/gemma-4-26b-a4b-it:free'],
+    // Omit reasoning_effort: free Gemma/Nemotron routes reject it with HTTP 400.
+    text: ['openrouter/free', 'google/gemma-4-26b-a4b-it:free'],
     sees: ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'],
-    more: { reasoning_effort: 'none' },
+    more: {},
   },
   google: {
     name: 'Google',
     base: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    text: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
-    sees: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
+    text: ['gemini-2.5-flash'],
+    sees: ['gemini-2.5-flash'],
     more: { reasoning_effort: 'low', max_tokens: 2000 }, // it can't stop thinking, and that counts as length
   },
   claude: {
@@ -49,10 +50,40 @@ const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; see
   openai: {
     name: 'OpenAI',
     base: 'https://api.openai.com/v1',
-    text: ['gpt-6-luna'],
-    sees: ['gpt-6-luna'],
-    more: { reasoning_effort: 'none' },
+    text: ['gpt-4o-mini'],
+    sees: ['gpt-4o-mini'],
+    more: {},
   },
+};
+
+export type BrainFailureLog = {
+  name: string;
+  model: string;
+  url: string;
+  status: number | string;
+  at: number;
+};
+
+let lastBrainFailure: BrainFailureLog | null = null;
+
+/** Redact API keys from URL query strings before logging. */
+export function redactUrlKey(url: string): string {
+  return url.replace(/([?&]key=)[^&]+/gi, '$1***');
+}
+
+function recordBrainFailure(name: string, model: string, url: string, status: number | string): void {
+  const entry: BrainFailureLog = { name, model, url: redactUrlKey(url), status, at: Date.now() };
+  lastBrainFailure = entry;
+  try {
+    console.warn(`[Brain] ${name} (${model}) @ ${entry.url} -> ${status}`);
+  } catch {
+    /* ignore console errors */
+  }
+}
+
+export const getLastBrainFailure = (): BrainFailureLog | null => lastBrainFailure;
+export const clearLastBrainFailure = (): void => {
+  lastBrainFailure = null;
 };
 
 // ----------------------------------------------------- the PC's keys on the phone
@@ -166,9 +197,12 @@ async function* native(command: string, args: object, signal: AbortSignal): Asyn
 
 const NO_CORS = /^https:\/\/(integrate\.api\.nvidia\.com|api\.anthropic\.com|api\.z\.ai)\//; // refuse web pages
 
-async function* web(url: string, key: string, body: string, signal: AbortSignal): AsyncGenerator<string> {
+async function* web(url: string, key: string, body: string, signal: AbortSignal, meta: { name: string; model: string }): AsyncGenerator<string> {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body, signal });
-  if (!r.ok || !r.body) throw new Error(String(r.status));
+  if (!r.ok || !r.body) {
+    recordBrainFailure(meta.name, meta.model, url, r.status);
+    throw new Error(String(r.status));
+  }
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   for (;;) {
@@ -275,7 +309,10 @@ async function* answerGroundedGoogle(
       body,
       signal: both,
     });
-    if (!r.ok || !r.body) throw new Error(String(r.status));
+    if (!r.ok || !r.body) {
+      recordBrainFailure('Google', LIVE_BRAIN_MODEL, url, r.status);
+      throw new Error(String(r.status));
+    }
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let buf = '';
     let any = false;
@@ -306,15 +343,21 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
   const both = AbortSignal.any([signal, quiet.signal]);
   const body = JSON.stringify({ ...route.body, stream: true });
+  const model = String(route.body.model ?? '');
   try {
     for await (const line of NO_CORS.test(route.url)
       ? native('cloud', { url: route.url, key: route.key, body }, both)
-      : web(route.url, route.key, body, both)) {
+      : web(route.url, route.key, body, both, { name: route.name, model })) {
       const text = sseText(line);
       if (!text) continue;
       clearTimeout(timer);
       yield text;
     }
+  } catch (e) {
+    if (NO_CORS.test(route.url)) {
+      recordBrainFailure(route.name, model, route.url, (e as Error)?.message ?? String(e));
+    }
+    throw e;
   } finally {
     clearTimeout(timer);
   }
@@ -326,6 +369,8 @@ export function why(name: string, e: unknown): string {
   if (/^40[13]$/.test(m) || (name === 'Google' && m === '400')) return `${name} didn’t accept the key. Copy it again, or make a new one. A brand-new key can take a minute to start working.`;
   if (/^4(00|29)$/.test(m) && /^(Claude|OpenAI)$/.test(name)) return `${name} refused. Check that you have enough credits there, then try again.`;
   if (m === '402') return `${name} says this key is out of credit.`;
+  if (m === '404') return `${name} model or endpoint was not found (404). Update the model ID.`;
+  if (m === '410') return `${name} model is deprecated/removed (410 Gone). Update the model ID.`;
   if (m === '429') return `${name}’s limit is used up for now. Try again later, or add another key.`;
   if (/^4\d\d$/.test(m)) return `${name} didn’t understand the request (${m}).`;
   if (/^5\d\d$|slow|Timeout/i.test(m)) return `${name} is busy right now. Try again in a moment.`;

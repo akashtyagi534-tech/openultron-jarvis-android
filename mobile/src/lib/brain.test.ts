@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, copyPcKeys, geminiGroundingBody, geminiSseText, gemmaArgs, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, clearLastBrainFailure, copyPcKeys, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
@@ -216,5 +216,43 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     ).toBe('jawab');
     expect(geminiSseText('data: [DONE]')).toBeNull();
     expect(geminiSseText(': keepalive')).toBeNull();
+  });
+
+  it('uses active model IDs, omits reasoning_effort on OpenRouter, and records redacted 404/400/410 failures', async () => {
+    clearLastBrainFailure();
+    const gRoute = routes({ ...link, google: GO }, {}, ask, null, false)[0];
+    const orRoute = routes({ ...link, openrouter: OR }, {}, ask, null, false)[0];
+    const nvRoute = routes({ ...link, nvidia: NV }, {}, ask, null, false)[0];
+    const oaRoute = routes({ ...link, openai: OA, paid: 'openai' }, {}, ask, null, false)[0];
+
+    expect('body' in gRoute && gRoute.body.model).toBe('gemini-2.5-flash');
+    expect('body' in orRoute && orRoute.body.model).toBe('openrouter/free');
+    expect('body' in orRoute && orRoute.body.reasoning_effort).toBeUndefined();
+    expect('body' in nvRoute && nvRoute.body.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+    expect('body' in oaRoute && oaRoute.body.model).toBe('gpt-4o-mini');
+
+    expect(why('Google', new Error('404'))).toMatch(/404/);
+    expect(why('NVIDIA', new Error('410'))).toMatch(/410/);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('not found', { status: 404 })));
+    await expect(all(gRoute)).rejects.toThrow('404');
+    expect(getLastBrainFailure()).toMatchObject({
+      name: 'Google',
+      model: 'gemini-2.5-flash',
+      status: 404,
+    });
+    expect(getLastBrainFailure()?.url).toContain('key=***');
+    expect(getLastBrainFailure()?.url).not.toContain(GO);
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('limit reached', { status: 400 })));
+    await expect(all(orRoute)).rejects.toThrow('400');
+    expect(getLastBrainFailure()).toMatchObject({
+      name: 'OpenRouter',
+      model: 'openrouter/free',
+      url: 'https://openrouter.ai/api/v1/chat/completions',
+      status: 400,
+    });
+    warnSpy.mockRestore();
   });
 });

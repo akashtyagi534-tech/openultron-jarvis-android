@@ -42,10 +42,10 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   gemini: {
     name: 'Gemini',
     base: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-3.5-flash-lite',
-    fastModel: 'gemini-3.5-flash-lite',
-    powerfulModel: 'gemini-3.5-flash',
-    visionModel: 'gemini-3.5-flash',
+    model: 'gemini-2.5-flash',
+    fastModel: 'gemini-2.5-flash',
+    powerfulModel: 'gemini-2.5-flash',
+    visionModel: 'gemini-2.5-flash',
     hasFreeTier: true,
     inputCostPer1M: 0,
     outputCostPer1M: 0,
@@ -75,8 +75,9 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   openrouter: {
     name: 'OpenRouter',
     base: 'https://openrouter.ai/api/v1',
-    model: 'z-ai/glm-5.3:free',
-    fastModel: 'z-ai/glm-5.3:free',
+    // Live catalog (2026-12-26): auto-router avoids rate-limited single free slugs.
+    model: 'openrouter/free',
+    fastModel: 'openrouter/free',
     powerfulModel: 'google/gemma-4-26b-a4b-it:free',
     visionModel: 'google/gemma-4-26b-a4b-it:free',
     hasFreeTier: true,
@@ -86,10 +87,11 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   nvidia: {
     name: 'NVIDIA NIM',
     base: 'https://integrate.api.nvidia.com/v1',
-    model: 'meta/llama-3.1-70b-instruct',
-    fastModel: 'meta/llama-3.1-8b-instruct',
-    powerfulModel: 'meta/llama-3.1-70b-instruct',
-    visionModel: 'meta/llama-3.2-90b-vision-instruct',
+    // Live catalog (2026-12-26): meta/llama-3.1/3.2 endpoints are deprecated (410 Gone).
+    model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    fastModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    powerfulModel: 'nvidia/nemotron-3-ultra-550b-a55b',
+    visionModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     hasFreeTier: true,
     inputCostPer1M: 0,
     outputCostPer1M: 0,
@@ -129,6 +131,85 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
     outputCostPer1M: 0,
   },
 };
+
+export type ProviderDiagnostic = {
+  provider: Provider;
+  name: string;
+  model: string;
+  url: string;
+  status?: number;
+  reason: string;
+  at: number;
+};
+
+const MAX_DIAGNOSTICS = 12;
+const providerDiagnostics: ProviderDiagnostic[] = [];
+const providerCooldowns = new Map<string, { until: number; reason: string }>();
+
+const BILLING_OR_CREDITS_RE =
+  /\b(?:insufficient_quota|insufficient\s+credits?|out\s+of\s+credits?|billing|quota\s+exceeded|exceeded\s+your\s+current\s+quota|credit\s+balance|payment\s+required)\b/i;
+const RATE_LIMIT_RE = /\b(?:rate\s*limit|too\s+many\s+requests|limit\s+reached|free.*limit)\b/i;
+
+/** Redact API keys from URL query strings before logging or displaying diagnostics. */
+export function redactEndpointUrl(url: string): string {
+  return url.replace(/([?&]key=)[^&]+/gi, '$1***');
+}
+
+function recordDiagnostic(entry: PoolKey, model: string, url: string, status: number | undefined, reason: string): ProviderDiagnostic {
+  const diag: ProviderDiagnostic = {
+    provider: entry.provider,
+    name: PROVIDERS[entry.provider].name,
+    model,
+    url: redactEndpointUrl(url),
+    ...(status !== undefined ? { status } : {}),
+    reason: reason.slice(0, 200),
+    at: Date.now(),
+  };
+  providerDiagnostics.unshift(diag);
+  if (providerDiagnostics.length > MAX_DIAGNOSTICS) providerDiagnostics.length = MAX_DIAGNOSTICS;
+  try {
+    console.warn(
+      `[AI Router] ${diag.name} (${diag.model}) @ ${diag.url} -> ${diag.status ?? 'ERR'}: ${diag.reason}`,
+    );
+  } catch {
+    /* ignore console errors */
+  }
+  return diag;
+}
+
+/** Put keys with exhausted credits (402/quota), deprecated models (410), or rate limits (429) on temporary cooldown so healthy providers answer immediately. */
+function maybeCooldownKey(entry: PoolKey, status: number | undefined, reason: string): void {
+  const now = Date.now();
+  if (status === 402 || BILLING_OR_CREDITS_RE.test(reason)) {
+    providerCooldowns.set(entry.id, { until: now + 15 * 60_000, reason: 'insufficient credits' });
+  } else if (status === 410) {
+    providerCooldowns.set(entry.id, { until: now + 10 * 60_000, reason: 'model deprecated (410 Gone)' });
+  } else if (status === 429 || RATE_LIMIT_RE.test(reason)) {
+    providerCooldowns.set(entry.id, { until: now + 60_000, reason: 'rate limit / limit reached' });
+  }
+}
+
+export function isKeyOnCooldown(id: string, now = Date.now()): boolean {
+  const cd = providerCooldowns.get(id);
+  if (!cd) return false;
+  if (now >= cd.until) {
+    providerCooldowns.delete(id);
+    return false;
+  }
+  return true;
+}
+
+export const getProviderDiagnostics = (): ProviderDiagnostic[] => [...providerDiagnostics];
+
+export function clearProviderDiagnostics(): void {
+  providerDiagnostics.length = 0;
+  providerCooldowns.clear();
+}
+
+function formatProviderError(diag: ProviderDiagnostic): string {
+  const statusPart = diag.status ? `HTTP ${diag.status}` : 'error';
+  return `${diag.name} (${diag.model} @ ${diag.url}) -> ${statusPart}: ${diag.reason}`;
+}
 
 const POOL = 'ai.keypool';
 const PRIORITY_KEY = 'jarvis.ai.providerPriority.v1';
@@ -289,12 +370,15 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
   const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
   const started = Date.now();
   const inTokFallback = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
+  let endpointUrl = `${secureBase}/chat/completions`;
+  let lastStatus: number | undefined;
   try {
     let text = '';
     let inputTokens = inTokFallback;
     let outputTokens = 0;
 
     if (info.protocol === 'anthropic') {
+      endpointUrl = `${secureBase}/messages`;
       const content = opts.image
         ? [
             { type: 'text', text: prompt },
@@ -312,7 +396,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
               : []),
           ]
         : prompt;
-      const res = await fetch(`${secureBase}/messages`, {
+      const res = await fetch(endpointUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -328,6 +412,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         }),
         ...(signal ? { signal } : {}),
       });
+      lastStatus = res.status;
       const data = (await res.json().catch(() => ({}))) as {
         content?: Array<{ text?: string }>;
         usage?: { input_tokens?: number; output_tokens?: number };
@@ -348,7 +433,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
         { role: 'user', content },
       ];
-      const res = await fetch(`${secureBase}/chat/completions`, {
+      const res = await fetch(endpointUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
         body: JSON.stringify({
@@ -359,6 +444,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         }),
         ...(signal ? { signal } : {}),
       });
+      lastStatus = res.status;
       const data = (await res.json().catch(() => ({}))) as {
         choices?: Array<{ message?: { content?: string } }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -388,6 +474,9 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
     });
     return { text, model, latencyMs, inputTokens, outputTokens, estCostUsd };
   } catch (e) {
+    const reason = msg(e);
+    const diag = recordDiagnostic(entry, model, endpointUrl, lastStatus, reason);
+    maybeCooldownKey(entry, lastStatus, reason);
     recordModelCall({
       provider: entry.provider,
       model,
@@ -397,9 +486,9 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
       outputTokens: 0,
       estCostUsd: 0,
       ok: false,
-      error: msg(e).slice(0, 120),
+      error: formatProviderError(diag).slice(0, 120),
     });
-    throw e;
+    throw new Error(formatProviderError(diag));
   }
 }
 
@@ -458,6 +547,7 @@ export async function callGeminiGrounded(
   const started = Date.now();
   const system = liveSystemInstruction(opts.system);
   const inTokFallback = estimateTokens(`${system}\n${prompt}`);
+  let lastStatus: number | undefined;
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -471,6 +561,7 @@ export async function callGeminiGrounded(
       }),
       ...(signal ? { signal } : {}),
     });
+    lastStatus = res.status;
     const data = (await res.json().catch(() => ({}))) as GeminiNativeResponse;
     if (!res.ok || data.error) throw new Error(data.error?.message || `HTTP ${res.status}`);
     const cand = data.candidates?.[0];
@@ -500,6 +591,9 @@ export async function callGeminiGrounded(
     });
     return { text, model, latencyMs, inputTokens, outputTokens, sources };
   } catch (e) {
+    const reason = msg(e);
+    const diag = recordDiagnostic(entry, model, url, lastStatus, reason);
+    maybeCooldownKey(entry, lastStatus, reason);
     recordModelCall({
       provider: 'gemini',
       model,
@@ -509,9 +603,9 @@ export async function callGeminiGrounded(
       outputTokens: 0,
       estCostUsd: 0,
       ok: false,
-      error: msg(e).slice(0, 120),
+      error: formatProviderError(diag).slice(0, 120),
     });
-    throw e;
+    throw new Error(formatProviderError(diag));
   }
 }
 
@@ -538,7 +632,9 @@ export async function askLiveBrain(
   }
   const errors: string[] = [];
   if (!opts.image) {
-    for (const entry of cloudFirstOrder(pool).filter((k) => k.provider === 'gemini')) {
+    const geminiKeys = cloudFirstOrder(pool).filter((k) => k.provider === 'gemini');
+    const activeGemini = geminiKeys.filter((k) => !isKeyOnCooldown(k.id));
+    for (const entry of activeGemini.length ? activeGemini : geminiKeys) {
       try {
         const r = await callGeminiGrounded(entry, userQuery, opts);
         return {
@@ -711,8 +807,14 @@ export async function streamRoutedCloudFirst(
   }
   const failed = new Set<string>();
   const errors: string[] = [];
-  for (const entry of cloudFirstOrder(pool, failed)) {
+  const allCandidates = cloudFirstOrder(pool, failed);
+  const healthyCandidates = allCandidates.filter((k) => !isKeyOnCooldown(k.id));
+  const order = healthyCandidates.length ? healthyCandidates : allCandidates;
+  for (const entry of order) {
     const info = PROVIDERS[entry.provider];
+    let streamUrl = '';
+    let streamModel = '';
+    let streamStatus: number | undefined;
     try {
       if (info.protocol === 'anthropic') {
         const r = await callProvider(entry, prompt, opts);
@@ -726,6 +828,8 @@ export async function streamRoutedCloudFirst(
         routingMode: opts.routingMode,
         prompt,
       });
+      streamUrl = `${base}/chat/completions`;
+      streamModel = model;
       const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
       const started = Date.now();
       const content = opts.image
@@ -734,7 +838,7 @@ export async function streamRoutedCloudFirst(
             { type: 'image_url', image_url: { url: opts.image } },
           ]
         : prompt;
-      const res = await fetch(`${base}/chat/completions`, {
+      const res = await fetch(streamUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
         body: JSON.stringify({
@@ -749,6 +853,7 @@ export async function streamRoutedCloudFirst(
         }),
         ...(signal ? { signal } : {}),
       });
+      streamStatus = res.status;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       if (!res.body || !ctype.includes('text/event-stream')) {
@@ -799,7 +904,13 @@ export async function streamRoutedCloudFirst(
       return { text: full.trim(), via: `${info.name} (…${entry.key.slice(-4)})` };
     } catch (e) {
       failed.add(entry.id);
-      errors.push(`${info.name}: ${msg(e)}`);
+      if (streamUrl) {
+        const diag = recordDiagnostic(entry, streamModel, streamUrl, streamStatus, msg(e));
+        maybeCooldownKey(entry, streamStatus, msg(e));
+        errors.push(formatProviderError(diag));
+      } else {
+        errors.push(`${info.name}: ${msg(e)}`);
+      }
     }
   }
   throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
@@ -819,13 +930,16 @@ export async function askRoutedCloudFirst(
   }
   const failed = new Set<string>();
   const errors: string[] = [];
-  for (const entry of cloudFirstOrder(pool, failed)) {
+  const allCandidates = cloudFirstOrder(pool, failed);
+  const healthyCandidates = allCandidates.filter((k) => !isKeyOnCooldown(k.id));
+  const order = healthyCandidates.length ? healthyCandidates : allCandidates;
+  for (const entry of order) {
     try {
       const r = await callProvider(entry, prompt, opts);
       return { text: r.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
     } catch (e) {
       failed.add(entry.id);
-      errors.push(`${PROVIDERS[entry.provider].name}: ${msg(e)}`);
+      errors.push(msg(e));
     }
   }
   throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
@@ -845,14 +959,17 @@ export async function askRouted(
   }
   const failed = new Set<string>();
   const errors: string[] = [];
-  for (const entry of rotation(pool, failed)) {
+  const allCandidates = rotation(pool, failed);
+  const healthyCandidates = allCandidates.filter((k) => !isKeyOnCooldown(k.id));
+  const order = healthyCandidates.length ? healthyCandidates : allCandidates;
+  for (const entry of order) {
     try {
       const r = await callProvider(entry, prompt, opts);
       cursor = pool.findIndex((k) => k.id === entry.id) + 1;
       return { text: r.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
     } catch (e) {
       failed.add(entry.id);
-      errors.push(`${PROVIDERS[entry.provider].name}: ${msg(e)}`);
+      errors.push(msg(e));
     }
   }
   throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);

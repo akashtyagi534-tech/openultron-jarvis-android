@@ -3,15 +3,20 @@ import {
   advance,
   askLiveBrain,
   askRouted,
+  askRoutedCloudFirst,
   assertSecureEndpoint,
   checkProviderHealth,
   classifyTaskComplexity,
+  clearProviderDiagnostics,
   cloudFirstOrder,
   compareModels,
+  getProviderDiagnostics,
+  isKeyOnCooldown,
   loadPool,
   loadProviderPriority,
   needsVerification,
   normalizePool,
+  PROVIDERS,
   resetRotation,
   rotation,
   savePool,
@@ -40,6 +45,7 @@ class MemoryStorage {
 beforeEach(() => {
   vi.stubGlobal('localStorage', new MemoryStorage());
   resetRotation();
+  clearProviderDiagnostics();
 });
 
 afterEach(() => {
@@ -175,7 +181,7 @@ describe('askRouted', () => {
     );
     const out = await askRouted('what is this?', { image: 'data:image/jpeg;base64,xxxx' });
     expect(out.text).toBe('a cat');
-    expect(body?.model).toBe('gemini-3.5-flash');
+    expect(body?.model).toBe('gemini-2.5-flash');
     const content = body?.messages[0].content as Array<{ type: string }>;
     expect(content.some((c) => c.type === 'image_url')).toBe(true);
   });
@@ -354,5 +360,67 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(res.via).toContain('Gemini');
     expect(calls[0]).toContain(':generateContent');
     expect(calls[1]).toContain('/chat/completions');
+  });
+
+  it('uses active models, logs redacted 404/400/410 diagnostics, and skips exhausted OpenAI credits cleanly', async () => {
+    expect(PROVIDERS.gemini.model).toBe('gemini-2.5-flash');
+    expect(PROVIDERS.gemini.fastModel).toBe('gemini-2.5-flash');
+    expect(PROVIDERS.gemini.powerfulModel).toBe('gemini-2.5-flash');
+    expect(PROVIDERS.openrouter.model).toBe('openrouter/free');
+    expect(PROVIDERS.nvidia.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+    expect(PROVIDERS.nvidia.model).not.toContain('llama-3.1-70b');
+
+    const keys = normalizePool([
+      { provider: 'gemini', key: 'gem-bad-111111' },
+      { provider: 'openrouter', key: 'or-lim-222222' },
+      { provider: 'nvidia', key: 'nv-old-333333' },
+      { provider: 'openai', key: 'oa-nocred-444444' },
+      { provider: 'huggingface', key: 'hf-ok-555555' },
+    ]);
+    await savePool(keys);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const attempted: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        attempted.push(url);
+        if (url.includes('generativelanguage.googleapis.com')) {
+          return { ok: false, status: 404, json: async () => ({ error: { message: 'model not found' } }) };
+        }
+        if (url.includes('openrouter.ai')) {
+          return { ok: false, status: 400, json: async () => ({ error: { message: 'rate limit reached' } }) };
+        }
+        if (url.includes('integrate.api.nvidia.com')) {
+          return { ok: false, status: 410, json: async () => ({ error: { message: 'model deprecated' } }) };
+        }
+        if (url.includes('api.openai.com')) {
+          return { ok: false, status: 429, json: async () => ({ error: { message: 'You exceeded your current quota (insufficient_quota)' } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Healthy HF reply.' } }] }) };
+      }),
+    );
+
+    const first = await askRoutedCloudFirst('Hello');
+    expect(first.text).toBe('Healthy HF reply.');
+    expect(first.via).toMatch(/Hugging Face/);
+
+    const diags = getProviderDiagnostics();
+    expect(diags.map((d) => d.status)).toEqual([429, 410, 400, 404]);
+    expect(diags.find((d) => d.provider === 'gemini')?.model).toBe('gemini-2.5-flash');
+    expect(diags.find((d) => d.provider === 'openrouter')?.url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(diags.find((d) => d.provider === 'nvidia')?.status).toBe(410);
+    expect(diags.find((d) => d.provider === 'openai')?.reason).toMatch(/insufficient_quota/i);
+    expect(isKeyOnCooldown(keys[3].id)).toBe(true); // OpenAI credits exhausted -> cooled down
+    expect(isKeyOnCooldown(keys[2].id)).toBe(true); // NVIDIA 410 -> cooled down
+    expect(isKeyOnCooldown(keys[1].id)).toBe(true); // OpenRouter limit -> cooled down
+
+    // Second call skips OpenRouter, NVIDIA, and OpenAI immediately without stalling.
+    attempted.length = 0;
+    const second = await askRoutedCloudFirst('Hello again');
+    expect(second.via).toMatch(/Hugging Face/);
+    expect(attempted.some((u) => u.includes('api.openai.com'))).toBe(false);
+    expect(attempted.some((u) => u.includes('integrate.api.nvidia.com'))).toBe(false);
+    expect(attempted.some((u) => u.includes('openrouter.ai'))).toBe(false);
+    warnSpy.mockRestore();
   });
 });
