@@ -2,14 +2,22 @@
  * Executes a matched local voice command through the native Android
  * AccessibilityService bridge, with honest confirmations/failures and no LLM.
  */
-import { UltronAutomation } from '../../plugins/automation';
+import { UltronAutomation, type NativeExecutionIncident, type ProStepVerification } from '../../plugins/automation';
 import {
   ACCESSIBILITY_OFF_MESSAGE,
   NO_INPUT_FIELD_MESSAGE,
   type LocalVoiceAction,
 } from './localRouter';
 
-export type LocalActionResult = { ok: boolean; text: string };
+export type LocalActionResult = {
+  ok: boolean;
+  text: string;
+  sent?: boolean;
+  stepsRun?: number;
+  total?: number;
+  incident?: NativeExecutionIncident | null;
+  verification?: ProStepVerification[];
+};
 
 type LocalRunnableAction = Exclude<LocalVoiceAction, { kind: 'stop' }>;
 
@@ -92,10 +100,14 @@ export async function executeLocalAction(action: LocalRunnableAction): Promise<L
           ...(action.contact ? { contact: action.contact } : {}),
         });
         const text = (res?.message || '').trim() || (res?.ok ? 'Done.' : 'Live action poora nahi hua.');
+        const extra = {
+          ...(res?.incident ? { incident: res.incident } : {}),
+          ...(res?.verification ? { verification: res.verification } : {}),
+        };
         if (!res || res.ok === false) {
-          return { ok: false, text };
+          return { ok: false, text, ...extra };
         }
-        return { ok: true, text };
+        return { ok: true, text, ...extra };
       }
     }
     return { ok: true, text: successText(action) };

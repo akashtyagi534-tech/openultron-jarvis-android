@@ -30,6 +30,19 @@ import { speakAsAgent, stopAgentSpeech } from '../elevenlabs';
 import { getActiveAgentId, getAgent, type AgentId } from '../agents/registry';
 import { parseCommand, yesNo } from './commands';
 import { autocorrectTranscriptText } from './autocorrect';
+import {
+  clearIncidentOnSuccess,
+  createProChecklist,
+  fromNativeIncident,
+  nextFallbackStrategy,
+  recordIncident,
+  selectExecutionProfile,
+  updateProChecklistStep,
+  verifyProFinalGoal,
+  type ExecutionIncident,
+  type ExecutionProfile,
+  type ProChecklistState,
+} from '../orchestrator';
 
 /** `standby` = passive offline AudioRecord wake-word/VAD gate (mic indicator quiet). */
 export type LoopStateName = 'off' | 'standby' | 'listening' | 'thinking' | 'confirming';
@@ -42,6 +55,9 @@ export type LoopState = {
   reply?: string;
   pending?: PendingAction;
   turns: Turn[];
+  profile?: ExecutionProfile;
+  incident?: ExecutionIncident | null;
+  checklist?: ProChecklistState | null;
 };
 
 export type JarvisStatus = {
@@ -102,8 +118,11 @@ export class VoiceLoop {
   private lastWakeAt = 0;
   private pending?: PendingAction;
   private activeAgent: AgentId = getActiveAgentId();
+  private activeIncident: ExecutionIncident | null = null;
+  private activeChecklist: ProChecklistState | null = null;
+  private activeProfile: ExecutionProfile = 'flash';
   private listeners = new Set<(s: LoopState) => void>();
-  private current: LoopState = { state: 'off', turns: [] };
+  private current: LoopState = { state: 'off', turns: [], profile: 'flash', incident: null, checklist: null };
   private nextTurnId = 1;
 
   get isRunning(): boolean {
@@ -362,19 +381,105 @@ export class VoiceLoop {
           consumePendingComms();
         }
         this.pending = undefined;
+        this.activeIncident = null;
+        this.activeChecklist = null;
         this.turn('system', 'Stopped.');
         this.overlay('Stopped.');
-        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: 'Stopped.', pending: undefined });
+        this.set({
+          state: this.running ? 'standby' : 'off',
+          heard: text,
+          reply: 'Stopped.',
+          pending: undefined,
+          incident: null,
+          checklist: null,
+        });
         void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
         return;
       }
+      const profile: ExecutionProfile = selectExecutionProfile({
+        command: text,
+        stepsCount: localAction.kind === 'step_queue' ? localAction.steps.length : 1,
+        hasMultiStep: localAction.kind === 'step_queue',
+      });
+      this.activeProfile = profile;
+      if (localAction.kind === 'step_queue') {
+        let checklist = createProChecklist(text, localAction.steps, localAction.contact ?? '');
+        const result = await executeLocalAction(localAction);
+        if (result.verification?.length) {
+          for (const v of result.verification) {
+            checklist = updateProChecklistStep(checklist, v.index, v.verified, {
+              ...(v.evidence ? { evidence: v.evidence } : {}),
+              strategy: v.strategy,
+            });
+          }
+        } else {
+          // If native bridge returned only ok/text (no per-step verification array),
+          // mark steps strictly from result.ok so a failure never passes the final gate.
+          for (let i = 0; i < checklist.items.length; i++) {
+            checklist = updateProChecklistStep(checklist, i, result.ok, {
+              evidence: result.ok ? result.text : (result.incident?.reason || result.text),
+            });
+          }
+        }
+        const finalCheck = verifyProFinalGoal(checklist, {
+          ...(result.ok ? {} : { failReason: result.text }),
+          ...(localAction.steps.some((s) => s.action === 'CLICK_SEND') && !result.ok ? { sent: false } : {}),
+        });
+        this.activeChecklist = finalCheck.checklist;
+        let line = result.text;
+        if (!finalCheck.passed || !result.ok) {
+          const fromNative = fromNativeIncident(this.activeIncident, result.incident);
+          this.activeIncident = fromNative ?? recordIncident(this.activeIncident, {
+            step: localAction.kind,
+            target: localAction.contact || localAction.app || 'step_queue',
+            reason: finalCheck.message || result.text,
+            kind: 'verify_failed',
+            strategy: nextFallbackStrategy(this.activeIncident),
+          });
+          line = result.text || finalCheck.message;
+        } else {
+          this.activeIncident = clearIncidentOnSuccess(this.activeIncident).incident;
+        }
+        this.turn(finalCheck.passed && result.ok ? 'jarvis' : 'system', line);
+        this.overlay(line);
+        // Compound live queue speaks ONLY the short clean final result (statuses stay on overlay).
+        await this.say(line);
+        this.set({
+          state: this.running ? 'standby' : 'off',
+          heard: text,
+          reply: line,
+          profile: 'pro',
+          incident: this.activeIncident,
+          checklist: this.activeChecklist,
+        });
+        void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+        return;
+      }
+      // Flash Mode (default for simple/routine commands): zero extra planning overhead.
       const result = await executeLocalAction(localAction);
       const line = result.text;
+      if (result.ok) {
+        this.activeIncident = clearIncidentOnSuccess(this.activeIncident).incident;
+      } else {
+        this.activeIncident = recordIncident(this.activeIncident, {
+          step: localAction.kind,
+          target: localAction.kind === 'search_type' ? localAction.text : localAction.kind,
+          reason: line,
+          kind: 'exec_error',
+          strategy: nextFallbackStrategy(this.activeIncident),
+        });
+      }
+      this.activeChecklist = null;
       this.turn(result.ok ? 'jarvis' : 'system', line);
       this.overlay(line);
-      // Compound live queue speaks ONLY the short clean final result (statuses stay on overlay).
-      if (localAction.kind === 'step_queue') await this.say(line);
-      this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: line });
+      this.set({
+        state: this.running ? 'standby' : 'off',
+        heard: text,
+        reply: line,
+        profile: 'flash',
+        incident: this.activeIncident,
+        checklist: null,
+      });
       void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
       return;
     }
@@ -412,12 +517,41 @@ export class VoiceLoop {
       // Offline Instant Command Router (native AccessibilityService): back/home/
       // reel/upar/send execute with zero LLM delay. handled=false -> Live Brain
       // (Gemini + Google Search grounding) via the normal intent/chat path.
-      const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false }));
+      const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false as const }));
       if (offline?.handled) {
+        if ('ok' in offline && offline.ok === false) {
+          const nativeInc = 'incident' in offline ? offline.incident : null;
+          this.activeIncident = fromNativeIncident(this.activeIncident, nativeInc) ?? recordIncident(this.activeIncident, {
+            step: ('action' in offline && offline.action) || 'offline_command',
+            target: text,
+            reason: ('reason' in offline && offline.reason) || 'Action nahi ho paya.',
+            kind: 'exec_error',
+            strategy: nextFallbackStrategy(this.activeIncident),
+          });
+          const failMsg = ('reason' in offline && offline.reason) || 'Action nahi ho paya — kripya screen check karein.';
+          this.turn('system', failMsg);
+          this.overlay(failMsg);
+          this.set({
+            state: this.running ? 'standby' : 'off',
+            heard: text,
+            reply: failMsg,
+            profile: 'flash',
+            incident: this.activeIncident,
+          });
+          void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
+          return;
+        }
+        this.activeIncident = clearIncidentOnSuccess(this.activeIncident).incident;
         const doneMsg = 'Ho gaya.';
         this.turn('jarvis', doneMsg);
         this.overlay(doneMsg);
-        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: doneMsg });
+        this.set({
+          state: this.running ? 'standby' : 'off',
+          heard: text,
+          reply: doneMsg,
+          profile: 'flash',
+          incident: null,
+        });
         void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
         return;
       }
@@ -430,10 +564,17 @@ export class VoiceLoop {
           (parsed.kind === 'openUnknown' && early === 'maps' && /map/i.test(parsed.heard));
         if (alreadyOpened) {
           this.lastEarlyOpen = { app: '', at: 0 };
+          this.activeIncident = clearIncidentOnSuccess(this.activeIncident).incident;
           const doneMsg = `${early} khol diya.`;
           this.turn('jarvis', doneMsg);
           this.overlay(doneMsg);
-          this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: doneMsg });
+          this.set({
+            state: this.running ? 'standby' : 'off',
+            heard: text,
+            reply: doneMsg,
+            profile: 'flash',
+            incident: null,
+          });
           void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
           return;
         }
@@ -442,23 +583,59 @@ export class VoiceLoop {
       // Explicit WhatsApp send commands: type in the verified chat entry box
       // (:id/entry first, visible EditText fallback) and auto-send 500ms later.
       if (parsed.kind === 'whatsapp' && parsed.to && parsed.message && parsed.send) {
+        this.activeProfile = selectExecutionProfile({ command: text, hasMultiStep: true });
+        let waChecklist = createProChecklist(text, [
+          { action: 'OPEN_WHATSAPP' },
+          { action: 'FIND_AND_CLICK', text: parsed.to },
+          { action: 'TYPE_IN_BOX', text: parsed.message, box: 'message' },
+          { action: 'CLICK_SEND' },
+        ], parsed.to);
         const res = await UltronAutomation.whatsappCompose({
           to: parsed.to,
           message: parsed.message,
           autoSend: true,
         });
-        const safeText = res && res.sent === false
-          ? 'Message type ho gaya, par send verify nahi hua — WhatsApp me check karein.'
-          : 'Bhej diya.';
+        const typedOk = !res || res.typed !== false;
+        const sentOk = !(res && res.sent === false);
+        waChecklist = updateProChecklistStep(waChecklist, 0, true, { evidence: 'WhatsApp launch requested' });
+        waChecklist = updateProChecklistStep(waChecklist, 1, typedOk, { evidence: typedOk ? 'Chat matched' : 'Chat not verified' });
+        waChecklist = updateProChecklistStep(waChecklist, 2, typedOk, { evidence: typedOk ? 'Composer populated' : 'Composer empty' });
+        waChecklist = updateProChecklistStep(waChecklist, 3, sentOk, {
+          evidence: sentOk ? 'Composer cleared after send' : 'Composer did not clear after send',
+        });
+        const finalCheck = verifyProFinalGoal(waChecklist, { sent: sentOk });
+        this.activeChecklist = finalCheck.checklist;
+        if (!finalCheck.passed) {
+          this.activeIncident = recordIncident(this.activeIncident, {
+            step: 'whatsapp_send',
+            target: parsed.to,
+            reason: finalCheck.message,
+            kind: 'verify_failed',
+            strategy: nextFallbackStrategy(this.activeIncident),
+          });
+        } else {
+          this.activeIncident = clearIncidentOnSuccess(this.activeIncident).incident;
+        }
+        const safeText = finalCheck.passed
+          ? 'Bhej diya.'
+          : 'Message type ho gaya, par send verify nahi hua — WhatsApp me check karein.';
         const safe = stripVendorSelfIntro(safeText, prefs.assistantName);
-        this.turn('jarvis', safe);
+        this.turn(finalCheck.passed ? 'jarvis' : 'system', safe);
         this.overlay(safe);
         await this.say(safe);
-        this.set({ state: this.running ? 'standby' : 'off', heard: text, reply: safe });
+        this.set({
+          state: this.running ? 'standby' : 'off',
+          heard: text,
+          reply: safe,
+          profile: this.activeProfile,
+          incident: this.activeIncident,
+          checklist: this.activeChecklist,
+        });
         void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
         return;
       }
 
+      this.activeProfile = selectExecutionProfile({ command: text });
       const reply = await runIntent(parsed, {
         onStatus: (s) => this.set({ state: 'thinking', heard: text, reply: s }),
         onCameraAsk: (ask) => {
@@ -474,6 +651,7 @@ export class VoiceLoop {
         // native follow-up window without a wake word just for that answer.
         void UltronAutomation.extendFollowUp?.({ durationSec: 20 })?.catch(() => undefined);
       }
+      this.activeIncident = clearIncidentOnSuccess(this.activeIncident).incident;
       const safeText = stripVendorSelfIntro(reply.text, prefs.assistantName);
       this.turn('jarvis', safeText);
       this.overlay(safeText);
@@ -485,14 +663,27 @@ export class VoiceLoop {
         heard: text,
         reply: safeText,
         pending: this.pending,
+        profile: this.activeProfile,
+        incident: this.activeIncident,
       });
       void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     } catch (e) {
       const m = errMsg(e);
+      this.activeIncident = recordIncident(this.activeIncident, {
+        step: 'voice_turn',
+        target: text,
+        reason: m,
+        kind: 'exec_error',
+        strategy: nextFallbackStrategy(this.activeIncident),
+      });
       this.turn('system', `Nahi ho paya: ${short(m, 240)}`);
       this.overlay(`Error: ${short(m, 120)}`);
       await this.say(`Sorry, ye nahi ho paya: ${short(m, 200)}`);
-      this.set({ state: this.running ? 'standby' : 'off', reply: m });
+      this.set({
+        state: this.running ? 'standby' : 'off',
+        reply: m,
+        incident: this.activeIncident,
+      });
       void UltronAutomation.setVoiceState?.({ state: 'IDLE' })?.catch(() => undefined);
     }
   }

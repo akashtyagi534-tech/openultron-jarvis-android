@@ -1211,10 +1211,14 @@ export function UltronPage() {
       // Offline Instant Command Router (native AccessibilityService): back/home/
       // reel/upar/send execute with zero LLM delay. handled=false -> Live Brain
       // (Gemini 2.5 Flash + Google Search grounding) via the intent/chat path.
-      const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false }));
+      const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false as const }));
       if (offline?.handled) {
         abortRef.current = null;
-        await localReply('Ho gaya.');
+        if ('ok' in offline && offline.ok === false) {
+          await localReply(('reason' in offline && offline.reason) || 'Action nahi ho paya — kripya screen check karein.');
+        } else {
+          await localReply('Ho gaya.');
+        }
         return;
       }
 

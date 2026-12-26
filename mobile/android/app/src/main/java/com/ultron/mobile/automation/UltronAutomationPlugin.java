@@ -648,6 +648,12 @@ public class UltronAutomationPlugin extends Plugin {
                 ret.put("total", res.optInt("total", 0));
                 ret.put("sent", res.optBoolean("sent", false));
                 ret.put("lastAction", res.optString("lastAction", ""));
+                if (res.has("incident") && !res.isNull("incident")) {
+                    ret.put("incident", res.optJSONObject("incident"));
+                }
+                if (res.has("verification") && !res.isNull("verification")) {
+                    ret.put("verification", res.optJSONArray("verification"));
+                }
                 call.resolve(ret);
             } catch (Exception e) {
                 FloatingOrbService.setVisualLoopActive(false, "STOP");
@@ -767,6 +773,114 @@ public class UltronAutomationPlugin extends Plugin {
         resolveOk(call, ok, "Nothing matching that was found on screen.");
     }
 
+    /** ARTEMIS XML-first tap with PortalSafetyGuard pre-check and coordinate fallback. */
+    @PluginMethod
+    public void tapWithFallback(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final String text = call.getString("text", "");
+        final String viewId = call.getString("viewId", "");
+        final int x = call.getInt("x") != null ? call.getInt("x") : -1;
+        final int y = call.getInt("y") != null ? call.getInt("y") : -1;
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                JSONObject res = svc.tapWithFallback(text, viewId, x, y);
+                JSObject ret = new JSObject();
+                ret.put("ok", res.optBoolean("ok", false));
+                ret.put("via", res.optString("via", "none"));
+                if (res.has("healedX")) ret.put("healedX", res.optInt("healedX"));
+                if (res.has("healedY")) ret.put("healedY", res.optInt("healedY"));
+                if (res.has("reason")) ret.put("reason", res.optString("reason"));
+                if (res.has("incident") && !res.isNull("incident")) {
+                    ret.put("incident", res.optJSONObject("incident"));
+                }
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Tap failed." : e.getMessage());
+            }
+        });
+    }
+
+    /** ARTEMIS click_sequence: 2-3+ rapid back-to-back taps (120-250ms spacing) for transient UI. */
+    @PluginMethod
+    public void clickSequence(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final JSArray points;
+        try {
+            points = call.getArray("points");
+        } catch (Exception e) {
+            call.reject("Invalid click sequence points.");
+            return;
+        }
+        final int delayMs = call.getInt("delayMs", 180);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                JSONObject res = svc.clickSequence(points, delayMs);
+                JSObject ret = new JSObject();
+                ret.put("ok", res.optBoolean("ok", false));
+                ret.put("executed", res.optInt("executed", 0));
+                ret.put("total", res.optInt("total", 0));
+                ret.put("skipped", res.optInt("skipped", 0));
+                if (res.has("abortedAt")) ret.put("abortedAt", res.optInt("abortedAt"));
+                if (res.has("incident") && !res.isNull("incident")) {
+                    ret.put("incident", res.optJSONObject("incident"));
+                }
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Click sequence failed." : e.getMessage());
+            }
+        });
+    }
+
+    /** ARTEMIS fast-action burst: back-to-back taps/swipes/waits with no LLM round-trip. */
+    @PluginMethod
+    public void runActionBurst(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final JSArray actions;
+        try {
+            actions = call.getArray("actions");
+        } catch (Exception e) {
+            call.reject("Invalid action burst list.");
+            return;
+        }
+        final int delayMs = call.getInt("delayMs", 180);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                JSONObject res = svc.runActionBurst(actions, delayMs);
+                JSObject ret = new JSObject();
+                ret.put("ok", res.optBoolean("ok", false));
+                ret.put("executed", res.optInt("executed", 0));
+                ret.put("total", res.optInt("total", 0));
+                ret.put("skipped", res.optInt("skipped", 0));
+                if (res.has("abortedAt")) ret.put("abortedAt", res.optInt("abortedAt"));
+                if (res.has("incident") && !res.isNull("incident")) {
+                    ret.put("incident", res.optJSONObject("incident"));
+                }
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Action burst failed." : e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void lastIncident(PluginCall call) {
+        UltronAccessibilityService svc = UltronAccessibilityService.get();
+        JSObject ret = new JSObject();
+        JSONObject inc = svc == null ? null : svc.getLastIncident();
+        if (inc != null) {
+            ret.put("incident", inc);
+        } else {
+            ret.put("incident", JSONObject.NULL);
+        }
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void scroll(PluginCall call) {
         UltronAccessibilityService svc = needAccessibility(call);
@@ -797,17 +911,28 @@ public class UltronAutomationPlugin extends Plugin {
 
     /**
      * Offline Instant Command Router: runs before any LLM call. Returns
-     * { handled: true } when a local phone command matched, otherwise
-     * { handled: false } so the caller forwards the query to Live Brain.
+     * { handled: true, ok: true|false, action, reason?, incident? } when a
+     * local phone command matched, otherwise { handled: false } so the caller
+     * forwards the query to Live Brain. Never fakes ok=true on failure.
      */
     @PluginMethod
     public void offlineCommand(PluginCall call) {
         UltronAccessibilityService svc = UltronAccessibilityService.get();
         String text = call.getString("text", "");
         JSObject ret = new JSObject();
-        boolean handled = svc != null && text != null && !text.trim().isEmpty()
-                && svc.handleOfflineCommand(text, svc);
-        ret.put("handled", handled);
+        if (svc == null || text == null || text.trim().isEmpty()) {
+            ret.put("handled", false);
+            call.resolve(ret);
+            return;
+        }
+        JSONObject res = svc.handleOfflineCommandDetailed(text, svc);
+        ret.put("handled", res.optBoolean("handled", false));
+        if (res.has("ok")) ret.put("ok", res.optBoolean("ok", false));
+        if (res.has("action")) ret.put("action", res.optString("action", ""));
+        if (res.has("reason")) ret.put("reason", res.optString("reason", ""));
+        if (res.has("incident") && !res.isNull("incident")) {
+            ret.put("incident", res.optJSONObject("incident"));
+        }
         call.resolve(ret);
     }
 

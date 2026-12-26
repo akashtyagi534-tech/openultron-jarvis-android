@@ -87,6 +87,8 @@ export type ProQueueResult = {
   total?: number;
   sent?: boolean;
   lastAction?: string;
+  incident?: NativeExecutionIncident | null;
+  verification?: ProStepVerification[];
 };
 
 export type LiveStatusEvent = {
@@ -96,6 +98,67 @@ export type LiveStatusEvent = {
   done: boolean;
   ok: boolean;
   message: string;
+};
+
+export type LocatorStrategy = 'resource_id' | 'text_desc' | 'coordinate' | 'action';
+
+export type NativeExecutionIncident = {
+  step: string;
+  target: string;
+  reason: string;
+  kind: 'safety_net' | 'exec_error' | 'verify_failed';
+  strategy: LocatorStrategy;
+  consecutiveFailures: number;
+  at: number;
+};
+
+export type TapFallbackResult = {
+  ok: boolean;
+  via: 'resource_id' | 'text_desc' | 'coordinate' | 'blocked' | 'none';
+  healedX?: number;
+  healedY?: number;
+  reason?: string;
+  incident?: NativeExecutionIncident | null;
+};
+
+export type ClickSequencePoint = {
+  x: number;
+  y: number;
+  text?: string;
+  viewId?: string;
+  delayMs?: number;
+};
+
+export type BurstAction =
+  | { type: 'tap'; x?: number; y?: number; text?: string; viewId?: string; delayMs?: number }
+  | { type: 'swipe'; x1: number; y1: number; x2: number; y2: number; durationMs?: number; delayMs?: number }
+  | { type: 'wait'; delayMs: number };
+
+export type ActionBurstResult = {
+  ok: boolean;
+  executed: number;
+  total: number;
+  abortedAt?: number;
+  skipped: number;
+  incident?: NativeExecutionIncident | null;
+};
+
+export type ProStepVerification = {
+  index: number;
+  action: string;
+  target: string;
+  postCondition: string;
+  verified: boolean;
+  strategy: LocatorStrategy;
+  evidence?: string;
+};
+
+export type OfflineCommandResult = {
+  handled: boolean;
+  ok?: boolean;
+  action?: string;
+  reason?: string;
+  incident?: NativeExecutionIncident | null;
 };
 
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
@@ -110,13 +173,20 @@ export interface UltronAutomationPlugin {
   screenText(): Promise<{ text: string; pkg: string }>;
   screenNodes(): Promise<{ nodes: ScreenNode[]; pkg: string }>;
   tap(options: { text?: string; x?: number; y?: number }): Promise<void>;
+  /** XML-first tap with PortalSafetyGuard pre-check and coordinate fallback for Canvas/Flutter/Compose. */
+  tapWithFallback?(options: { text?: string; viewId?: string; x?: number; y?: number }): Promise<TapFallbackResult>;
+  /** Execute 2–3+ back-to-back taps/swipes (120–250ms spacing) for transient UI controls without an LLM round-trip. */
+  clickSequence?(options: { points: ClickSequencePoint[]; delayMs?: number }): Promise<ActionBurstResult>;
+  runActionBurst?(options: { actions: BurstAction[]; delayMs?: number }): Promise<ActionBurstResult>;
+  /** Latest native execution incident (cleared automatically when a subsequent action succeeds). */
+  lastIncident?(): Promise<{ incident: NativeExecutionIncident | null }>;
   scroll(options?: { direction?: 'forward' | 'back' }): Promise<void>;
   typeText(options: { text: string }): Promise<void>;
   /** Focus the active app's input field (or tap Search icon first) and set text via AccessibilityService. */
   searchOrType(options: { text: string }): Promise<{ ok?: boolean; via?: 'set_text' | 'paste' } | void>;
   press(options: { action: 'back' | 'home' | 'recents' }): Promise<void>;
   /** Offline Instant Command Router (zero-LLM): back/home/reel/upar/send. handled=false -> route to Live Brain. */
-  offlineCommand(options: { text: string }): Promise<{ handled: boolean }>;
+  offlineCommand(options: { text: string }): Promise<OfflineCommandResult>;
   openApp(options: { app: TargetApp }): Promise<void>;
   /** Opens an http(s) URL in the default handler (e.g. YouTube search). Resolves with how it opened. */
   openUrl(options: { url: string }): Promise<{ opened?: 'url' | 'youtube-search' | 'youtube-home' }>;

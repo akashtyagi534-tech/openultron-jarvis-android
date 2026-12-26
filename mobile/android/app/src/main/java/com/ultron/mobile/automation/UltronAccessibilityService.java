@@ -22,7 +22,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Module 2: the app controller and text reader.
@@ -76,6 +79,323 @@ public class UltronAccessibilityService extends AccessibilityService {
     private static final int PRO_MAX_ATTEMPTS = 3;
     private static final long PRO_SETTLE_MS = 520L;
     private static final String[] WHATSAPP_PKGS = new String[]{"com.whatsapp", "com.whatsapp.w4b"};
+
+    // ---- ARTEMIS Reliability Layer: Pre-Execution Safety Net, Bounds Cache & Incidents ----
+    private static final int MAX_BOUNDS_CACHE = 48;
+    private static final int BURST_MAX_ACTIONS = 8;
+    private static final int BURST_DEFAULT_DELAY_MS = 180;
+    private static final int BURST_MIN_AUTO_DELAY_MS = 120;
+    private static final int BURST_MAX_AUTO_DELAY_MS = 250;
+
+    private final Object boundsLock = new Object();
+    private String boundsCachePkg = "";
+    private final Map<String, Rect> lastKnownBounds = new LinkedHashMap<String, Rect>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Rect> eldest) {
+            return size() > MAX_BOUNDS_CACHE;
+        }
+    };
+    private volatile JSONObject lastIncident = null;
+
+    private enum PreCheckStatus {
+        PASS,
+        BLOCKED_SENSITIVE,
+        BLOCKED_DISABLED,
+        BLOCKED_MISSING,
+        BYPASSED_TO_COORDS
+    }
+
+    private static final class PreCheckResult {
+        final PreCheckStatus status;
+        final String reason;
+        final AccessibilityNodeInfo node;
+        final Rect bounds;
+        final int healedX;
+        final int healedY;
+        final String strategy;
+
+        PreCheckResult(PreCheckStatus status, String reason, AccessibilityNodeInfo node,
+                       Rect bounds, int healedX, int healedY, String strategy) {
+            this.status = status;
+            this.reason = reason == null ? "" : reason;
+            this.node = node;
+            this.bounds = bounds;
+            this.healedX = healedX;
+            this.healedY = healedY;
+            this.strategy = strategy == null ? "action" : strategy;
+        }
+    }
+
+    private void recordNativeIncident(String step, String target, String reason, String kind, String strategy) {
+        try {
+            int consecutive = 1;
+            JSONObject prev = lastIncident;
+            if (prev != null) {
+                consecutive = Math.max(1, prev.optInt("consecutiveFailures", 0) + 1);
+            }
+            JSONObject inc = new JSONObject();
+            inc.put("step", step == null ? "" : step);
+            inc.put("target", target == null ? "" : target);
+            inc.put("reason", reason == null ? "" : reason);
+            inc.put("kind", kind == null ? "exec_error" : kind);
+            inc.put("strategy", strategy == null ? "action" : strategy);
+            inc.put("consecutiveFailures", consecutive);
+            inc.put("at", System.currentTimeMillis());
+            lastIncident = inc;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void clearNativeIncident() {
+        lastIncident = null;
+    }
+
+    public JSONObject getLastIncident() {
+        JSONObject cur = lastIncident;
+        if (cur == null) return null;
+        try {
+            return new JSONObject(cur.toString());
+        } catch (Exception e) {
+            return cur;
+        }
+    }
+
+    private String normalizeCacheKey(String key) {
+        return key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private void rememberBounds(String pkg, String key, Rect bounds) {
+        String norm = normalizeCacheKey(key);
+        if (norm.isEmpty() || bounds == null || bounds.width() <= 0 || bounds.height() <= 0) return;
+        synchronized (boundsLock) {
+            String curPkg = pkg == null ? "" : pkg;
+            if (!curPkg.equals(boundsCachePkg)) {
+                lastKnownBounds.clear();
+                boundsCachePkg = curPkg;
+            }
+            lastKnownBounds.put(norm, new Rect(bounds));
+        }
+    }
+
+    private Rect recallBounds(String pkg, String key) {
+        String norm = normalizeCacheKey(key);
+        if (norm.isEmpty()) return null;
+        synchronized (boundsLock) {
+            String curPkg = pkg == null ? "" : pkg;
+            if (!curPkg.equals(boundsCachePkg)) return null;
+            Rect r = lastKnownBounds.get(norm);
+            return r == null ? null : new Rect(r);
+        }
+    }
+
+    /** Check whether a live node is visible to user, enabled, and has positive screen bounds. */
+    private static boolean isNodeVisibleAndUsable(AccessibilityNodeInfo node, Rect outBounds) {
+        if (node == null) return false;
+        try {
+            if (!node.isVisibleToUser()) return false;
+            if (!node.isEnabled()) return false;
+            if (outBounds != null) {
+                node.getBoundsInScreen(outBounds);
+                return outBounds.width() > 0 && outBounds.height() > 0;
+            }
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            return r.width() > 0 && r.height() > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isSensitiveSelfOrParent(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo p = node;
+        for (int i = 0; p != null && i < 3; i++, p = p.getParent()) {
+            try {
+                if (PortalSafetyGuard.isSensitiveNode(p)) return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private void findSmallestOccupant(AccessibilityNodeInfo n, int x, int y,
+                                      AccessibilityNodeInfo[] best, long[] bestArea, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            if (n.isVisibleToUser()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0 && r.contains(x, y)) {
+                    long area = (long) r.width() * (long) r.height();
+                    if (area < bestArea[0]) {
+                        bestArea[0] = area;
+                        best[0] = n;
+                    }
+                    for (int i = 0; i < n.getChildCount(); i++) {
+                        findSmallestOccupant(n.getChild(i), x, y, best, bestArea, depth + 1);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isCoordinateSensitive(AccessibilityNodeInfo root, int x, int y) {
+        if (root == null) return false;
+        AccessibilityNodeInfo[] best = new AccessibilityNodeInfo[1];
+        long[] bestArea = new long[]{Long.MAX_VALUE};
+        findSmallestOccupant(root, x, y, best, bestArea, 0);
+        return best[0] != null && isSensitiveSelfOrParent(best[0]);
+    }
+
+    /**
+     * Pre-Execution Safety Net for editable inputs: verifies live visibility,
+     * enabled state, and non-sensitivity before typing or pasting.
+     */
+    private PreCheckResult verifyInputTarget(AccessibilityNodeInfo node, String step, String label) {
+        if (node == null) {
+            recordNativeIncident(step, label, "Input node missing on active window.", "safety_net", "resource_id");
+            return new PreCheckResult(PreCheckStatus.BLOCKED_MISSING,
+                    "Input node missing on active window.", null, null, -1, -1, "resource_id");
+        }
+        try {
+            node.refresh();
+        } catch (Exception ignored) {
+        }
+        if (PortalSafetyGuard.isSensitiveNode(node)) {
+            recordNativeIncident(step, label, "Blocked sensitive input field (password/OTP/PIN/CVV).", "safety_net", "resource_id");
+            return new PreCheckResult(PreCheckStatus.BLOCKED_SENSITIVE,
+                    "Blocked sensitive input field (password/OTP/PIN/CVV).", node, null, -1, -1, "resource_id");
+        }
+        Rect bounds = new Rect();
+        if (!isNodeVisibleAndUsable(node, bounds)) {
+            recordNativeIncident(step, label, "Input node is hidden or disabled.", "safety_net", "resource_id");
+            return new PreCheckResult(PreCheckStatus.BLOCKED_DISABLED,
+                    "Input node is hidden or disabled.", node, bounds, -1, -1, "resource_id");
+        }
+        return new PreCheckResult(PreCheckStatus.PASS, "", node, bounds, bounds.centerX(), bounds.centerY(), "resource_id");
+    }
+
+    /**
+     * ARTEMIS XML-first Pre-Execution Safety Net with coordinate fallback for
+     * custom Canvas / Flutter / Compose UIs where AccessibilityNodeInfo is absent.
+     * Never bypasses PortalSafetyGuard.isSensitiveNode.
+     */
+    private PreCheckResult verifyClickTarget(AccessibilityNodeInfo root, String targetText,
+                                             String viewId, int fallbackX, int fallbackY) {
+        String pkg = "";
+        try {
+            pkg = root != null && root.getPackageName() != null ? root.getPackageName().toString() : "";
+        } catch (Exception ignored) {
+        }
+        String label = (viewId != null && !viewId.trim().isEmpty()) ? viewId.trim()
+                : (targetText != null && !targetText.trim().isEmpty()) ? targetText.trim()
+                : ("(" + fallbackX + "," + fallbackY + ")");
+
+        if (root != null) {
+            boolean sawSensitive = false;
+            boolean sawDisabled = false;
+
+            // 1. Dynamic locator: exact view ID first.
+            if (viewId != null && !viewId.trim().isEmpty()) {
+                List<AccessibilityNodeInfo> byId = null;
+                try {
+                    byId = root.findAccessibilityNodeInfosByViewId(viewId.trim());
+                } catch (Exception ignored) {
+                }
+                if (byId != null) {
+                    for (AccessibilityNodeInfo n : byId) {
+                        if (n == null) continue;
+                        if (isSensitiveSelfOrParent(n)) {
+                            sawSensitive = true;
+                            continue;
+                        }
+                        Rect r = new Rect();
+                        if (isNodeVisibleAndUsable(n, r)) {
+                            rememberBounds(pkg, viewId, r);
+                            if (targetText != null && !targetText.trim().isEmpty()) rememberBounds(pkg, targetText, r);
+                            return new PreCheckResult(PreCheckStatus.PASS, "", n, r,
+                                    r.centerX(), r.centerY(), "resource_id");
+                        }
+                        sawDisabled = true;
+                    }
+                }
+            }
+
+            // 2. Dynamic locator: text / contentDescription fallback.
+            if (targetText != null && !targetText.trim().isEmpty()) {
+                List<AccessibilityNodeInfo> byText = null;
+                try {
+                    byText = root.findAccessibilityNodeInfosByText(targetText.trim());
+                } catch (Exception ignored) {
+                }
+                if (byText != null) {
+                    for (AccessibilityNodeInfo n : byText) {
+                        if (n == null) continue;
+                        if (isSensitiveSelfOrParent(n)) {
+                            sawSensitive = true;
+                            continue;
+                        }
+                        Rect r = new Rect();
+                        if (isNodeVisibleAndUsable(n, r)) {
+                            rememberBounds(pkg, targetText, r);
+                            return new PreCheckResult(PreCheckStatus.PASS, "", n, r,
+                                    r.centerX(), r.centerY(), "text_desc");
+                        }
+                        sawDisabled = true;
+                    }
+                }
+                ScoredNode scored = new ScoredNode();
+                scoreClickNode(root, targetText.trim().toLowerCase(Locale.ROOT), scored, 0);
+                if (scored.node != null) {
+                    if (isSensitiveSelfOrParent(scored.node)) {
+                        sawSensitive = true;
+                    } else {
+                        Rect r = new Rect();
+                        if (isNodeVisibleAndUsable(scored.node, r)) {
+                            rememberBounds(pkg, targetText, r);
+                            return new PreCheckResult(PreCheckStatus.PASS, "", scored.node, r,
+                                    r.centerX(), r.centerY(), "text_desc");
+                        }
+                        sawDisabled = true;
+                    }
+                }
+            }
+
+            // Never fall back to coordinate tap to bypass a sensitive block.
+            if (sawSensitive) {
+                return new PreCheckResult(PreCheckStatus.BLOCKED_SENSITIVE,
+                        "Target blocked by PortalSafetyGuard (sensitive node).", null, null, -1, -1, "resource_id");
+            }
+            if (sawDisabled && fallbackX < 0 && fallbackY < 0) {
+                return new PreCheckResult(PreCheckStatus.BLOCKED_DISABLED,
+                        "Target node found but hidden or disabled.", null, null, -1, -1, "text_desc");
+            }
+        }
+
+        // 3. Coordinate fallback (custom Canvas / Flutter / Compose or last known bounds).
+        int tx = fallbackX;
+        int ty = fallbackY;
+        if (tx < 0 || ty < 0) {
+            Rect cached = recallBounds(pkg, viewId != null && !viewId.trim().isEmpty() ? viewId : targetText);
+            if (cached != null && cached.width() > 0 && cached.height() > 0) {
+                tx = cached.centerX();
+                ty = cached.centerY();
+            }
+        }
+        if (tx >= 0 && ty >= 0) {
+            if (isCoordinateSensitive(root, tx, ty)) {
+                return new PreCheckResult(PreCheckStatus.BLOCKED_SENSITIVE,
+                        "Coordinate target hits a sensitive field (PortalSafetyGuard).", null, null, -1, -1, "coordinate");
+            }
+            return new PreCheckResult(PreCheckStatus.BYPASSED_TO_COORDS,
+                    root == null ? "Live window tree unavailable; using coordinate fallback."
+                            : "No matching AccessibilityNodeInfo; using coordinate fallback.",
+                    null, null, tx, ty, "coordinate");
+        }
+        return new PreCheckResult(PreCheckStatus.BLOCKED_MISSING,
+                root == null ? "Live window tree unavailable." : ("Target '" + label + "' not found on screen."),
+                null, null, -1, -1, "text_desc");
+    }
 
     public static void setProStatusListener(ProStatusListener listener) {
         proStatusListener = listener;
@@ -505,46 +825,257 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Smart node tap: find the clickable node (self or ancestor), glide the
-     * floating cursor to the target node's bounds center, pulse, then try
-     * ACTION_CLICK and fall back to a coordinate dispatchGesture at the cursor.
+     * Smart node tap with Pre-Execution Safety Net: verify live visibility,
+     * enabled state, and non-sensitivity (PortalSafetyGuard), glide cursor to
+     * bounds center, pulse, then try ACTION_CLICK and fall back to coordinate
+     * dispatchGesture at the healed bounds center.
      */
     private boolean clickSelfOrParent(AccessibilityNodeInfo n) {
         if (n == null) return false;
+        try {
+            n.refresh();
+        } catch (Exception ignored) {
+        }
+        if (isSensitiveSelfOrParent(n)) {
+            recordNativeIncident("click", String.valueOf(n.getViewIdResourceName()),
+                    "Blocked sensitive node by PortalSafetyGuard.", "safety_net", "resource_id");
+            return false;
+        }
         AccessibilityNodeInfo clickable = null;
         AccessibilityNodeInfo p = n;
         for (int i = 0; p != null && i < 8; i++, p = p.getParent()) {
-            if (p.isClickable() && p.isEnabled()) {
+            if (PortalSafetyGuard.isSensitiveNode(p)) {
+                recordNativeIncident("click", String.valueOf(p.getViewIdResourceName()),
+                        "Blocked sensitive clickable ancestor by PortalSafetyGuard.", "safety_net", "resource_id");
+                return false;
+            }
+            if (p.isClickable() && p.isEnabled() && p.isVisibleToUser()) {
                 clickable = p;
                 break;
             }
         }
         Rect target = new Rect();
-        try {
-            n.getBoundsInScreen(target);
-        } catch (Exception ignored) {
-        }
-        if ((target.width() <= 0 || target.height() <= 0) && clickable != null) {
+        boolean usable = isNodeVisibleAndUsable(n, target);
+        if (!usable && clickable != null) {
             target = new Rect();
-            try {
-                clickable.getBoundsInScreen(target);
-            } catch (Exception ignored) {
-            }
+            usable = isNodeVisibleAndUsable(clickable, target);
         }
-        if (target.width() > 0 && target.height() > 0) {
+        if (usable && target.width() > 0 && target.height() > 0) {
+            String pkg = activePackage();
+            String cacheKey = n.getViewIdResourceName() != null ? n.getViewIdResourceName()
+                    : (n.getText() != null ? n.getText().toString()
+                    : (n.getContentDescription() != null ? n.getContentDescription().toString() : ""));
+            if (!cacheKey.isEmpty()) rememberBounds(pkg, cacheKey, target);
             int cx = target.centerX();
             int cy = target.centerY();
             glideCursorTo(cx, cy);
             pulseCursor();
             if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                clearNativeIncident();
                 return true;
             }
-            return dispatchTapGesture(cx, cy);
+            boolean dispatched = dispatchTapGesture(cx, cy);
+            if (dispatched) clearNativeIncident();
+            return dispatched;
         }
-        if (clickable != null) {
-            return clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        if (clickable != null && clickable.isVisibleToUser() && clickable.isEnabled()) {
+            boolean ok = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (ok) clearNativeIncident();
+            return ok;
         }
         return false;
+    }
+
+    /**
+     * XML-first tap with PortalSafetyGuard pre-execution check and clean
+     * GestureDescription coordinate fallback for custom Canvas / Flutter / Compose UI.
+     */
+    public JSONObject tapWithFallback(String text, String viewId, int fallbackX, int fallbackY) {
+        JSONObject out = new JSONObject();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        PreCheckResult check = verifyClickTarget(root, text, viewId, fallbackX, fallbackY);
+        String label = (viewId != null && !viewId.trim().isEmpty()) ? viewId.trim()
+                : (text != null && !text.trim().isEmpty()) ? text.trim()
+                : ("(" + fallbackX + "," + fallbackY + ")");
+        try {
+            if (check.status == PreCheckStatus.BLOCKED_SENSITIVE
+                    || check.status == PreCheckStatus.BLOCKED_DISABLED
+                    || check.status == PreCheckStatus.BLOCKED_MISSING) {
+                recordNativeIncident("tap", label, check.reason, "safety_net", check.strategy);
+                out.put("ok", false);
+                out.put("via", check.status == PreCheckStatus.BLOCKED_SENSITIVE ? "blocked" : "none");
+                out.put("reason", check.reason);
+                out.put("incident", getLastIncident());
+                return out;
+            }
+            if (check.status == PreCheckStatus.PASS && check.node != null) {
+                if (clickSelfOrParent(check.node)) {
+                    clearNativeIncident();
+                    out.put("ok", true);
+                    out.put("via", check.strategy);
+                    out.put("healedX", check.healedX);
+                    out.put("healedY", check.healedY);
+                    return out;
+                }
+                if (check.healedX >= 0 && check.healedY >= 0 && tap(check.healedX, check.healedY)) {
+                    clearNativeIncident();
+                    out.put("ok", true);
+                    out.put("via", "coordinate");
+                    out.put("healedX", check.healedX);
+                    out.put("healedY", check.healedY);
+                    return out;
+                }
+                recordNativeIncident("tap", label, "Node matched but click & gesture dispatch failed.", "exec_error", check.strategy);
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", "Node matched but click & gesture dispatch failed.");
+                out.put("incident", getLastIncident());
+                return out;
+            }
+            // BYPASSED_TO_COORDS (Canvas / Flutter / Compose or last-known bounds).
+            boolean ok = check.healedX >= 0 && check.healedY >= 0 && dispatchTapGesture(check.healedX, check.healedY);
+            if (ok) {
+                glideCursorTo(check.healedX, check.healedY);
+                pulseCursor();
+                clearNativeIncident();
+                out.put("ok", true);
+                out.put("via", "coordinate");
+                out.put("healedX", check.healedX);
+                out.put("healedY", check.healedY);
+                return out;
+            }
+            recordNativeIncident("tap", label, "Coordinate gesture dispatch failed.", "exec_error", "coordinate");
+            out.put("ok", false);
+            out.put("via", "none");
+            out.put("reason", "Coordinate gesture dispatch failed.");
+            out.put("incident", getLastIncident());
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * Action Burst (ARTEMIS click_sequence / fast-action burst): execute 2-3+
+     * back-to-back taps/swipes with short 120-250ms delays in one native call
+     * (no LLM round-trip between transient UI frames). Aborts on first failure.
+     */
+    public JSONObject runActionBurst(JSONArray actions, int defaultDelayMs) {
+        JSONObject out = new JSONObject();
+        int rawTotal = actions == null ? 0 : actions.length();
+        int total = Math.min(rawTotal, BURST_MAX_ACTIONS);
+        int baseDelay = defaultDelayMs <= 0
+                ? BURST_DEFAULT_DELAY_MS
+                : Math.max(BURST_MIN_AUTO_DELAY_MS, Math.min(BURST_MAX_AUTO_DELAY_MS, defaultDelayMs));
+        if (actions == null || total == 0) {
+            recordNativeIncident("action_burst", "burst", "Action burst list is empty.", "exec_error", "action");
+            try {
+                out.put("ok", false);
+                out.put("executed", 0);
+                out.put("total", 0);
+                out.put("skipped", 0);
+                out.put("incident", getLastIncident());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+        int executed = 0;
+        int abortedAt = -1;
+        for (int i = 0; i < total; i++) {
+            JSONObject act = actions.optJSONObject(i);
+            if (act == null) {
+                abortedAt = i;
+                recordNativeIncident("action_burst[" + i + "]", "action", "Invalid burst action entry.", "exec_error", "action");
+                break;
+            }
+            String type = act.optString("type", "tap").trim().toLowerCase(Locale.ROOT);
+            int stepDelay = act.has("delayMs") ? Math.max(0, Math.min(1000, act.optInt("delayMs", baseDelay))) : baseDelay;
+            boolean ok = false;
+            if ("wait".equals(type)) {
+                SystemClock.sleep(Math.max(0, Math.min(1500, act.optInt("delayMs", baseDelay))));
+                ok = true;
+            } else if ("swipe".equals(type)) {
+                int x1 = act.optInt("x1", -1);
+                int y1 = act.optInt("y1", -1);
+                int x2 = act.optInt("x2", -1);
+                int y2 = act.optInt("y2", -1);
+                int dur = act.optInt("durationMs", 360);
+                if (x1 >= 0 && y1 >= 0 && x2 >= 0 && y2 >= 0) {
+                    ok = swipe(x1, y1, x2, y2, dur);
+                    if (!ok) {
+                        recordNativeIncident("action_burst[" + i + "]", "swipe",
+                                "Swipe gesture failed to dispatch.", "exec_error", "coordinate");
+                    }
+                } else {
+                    recordNativeIncident("action_burst[" + i + "]", "swipe",
+                            "Missing swipe coordinates.", "exec_error", "coordinate");
+                }
+            } else {
+                // Default: tap (XML-first if text/viewId provided, coordinate fallback otherwise).
+                String text = act.optString("text", "");
+                String viewId = act.optString("viewId", "");
+                int x = act.has("x") ? act.optInt("x", -1) : -1;
+                int y = act.has("y") ? act.optInt("y", -1) : -1;
+                if (!text.isEmpty() || !viewId.isEmpty()) {
+                    JSONObject tapRes = tapWithFallback(text, viewId, x, y);
+                    ok = tapRes != null && tapRes.optBoolean("ok", false);
+                } else if (x >= 0 && y >= 0) {
+                    ok = tap(x, y);
+                    if (!ok) {
+                        recordNativeIncident("action_burst[" + i + "]", "(" + x + "," + y + ")",
+                                "Burst tap blocked or failed.", "exec_error", "coordinate");
+                    }
+                } else {
+                    recordNativeIncident("action_burst[" + i + "]", "tap",
+                            "Burst tap missing target text/viewId/coordinates.", "exec_error", "coordinate");
+                }
+            }
+            if (!ok) {
+                abortedAt = i;
+                break;
+            }
+            executed++;
+            if (i < total - 1 && !"wait".equals(type) && stepDelay > 0) {
+                SystemClock.sleep(stepDelay);
+            }
+        }
+        boolean allOk = abortedAt < 0 && executed == total;
+        int skipped = Math.max(0, total - executed - (abortedAt >= 0 ? 1 : 0));
+        if (allOk) clearNativeIncident();
+        try {
+            out.put("ok", allOk);
+            out.put("executed", executed);
+            out.put("total", total);
+            out.put("skipped", skipped);
+            if (abortedAt >= 0) {
+                out.put("abortedAt", abortedAt);
+                out.put("incident", getLastIncident());
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Convenience ARTEMIS click_sequence helper delegating to runActionBurst. */
+    public JSONObject clickSequence(JSONArray points, int delayMs) {
+        JSONArray actions = new JSONArray();
+        if (points != null) {
+            for (int i = 0; i < points.length(); i++) {
+                JSONObject p = points.optJSONObject(i);
+                if (p == null) continue;
+                try {
+                    JSONObject a = new JSONObject();
+                    a.put("type", "tap");
+                    if (p.has("x")) a.put("x", p.optInt("x", -1));
+                    if (p.has("y")) a.put("y", p.optInt("y", -1));
+                    if (p.has("text")) a.put("text", p.optString("text", ""));
+                    if (p.has("viewId")) a.put("viewId", p.optString("viewId", ""));
+                    if (p.has("delayMs")) a.put("delayMs", p.optInt("delayMs", BURST_DEFAULT_DELAY_MS));
+                    actions.put(a);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return runActionBurst(actions, delayMs);
     }
 
     /** Raw single-finger tap gesture at the given screen coordinates. */
@@ -601,32 +1132,42 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     public boolean tapText(String text) {
-        AccessibilityNodeInfo n = findNode(text, "");
-        if (n == null) return false;
-        if (clickSelfOrParent(n)) return true;
-        Rect r = new Rect();
-        n.getBoundsInScreen(r);
-        return tap(r.centerX(), r.centerY());
+        JSONObject res = tapWithFallback(text, null, -1, -1);
+        return res != null && res.optBoolean("ok", false);
     }
 
     /** Tap a node whose visible text or contentDescription matches exactly (case-insensitive, trimmed). */
     public boolean tapTextExact(String text) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || text == null || text.trim().isEmpty()) return false;
-        String wanted = text.trim().toLowerCase();
-        return clickExactNode(root, wanted, 0);
+        if (root == null || text == null || text.trim().isEmpty()) {
+            recordNativeIncident("tap_exact", text == null ? "" : text,
+                    root == null ? "Live window tree unavailable." : "Empty target text.",
+                    "safety_net", "text_desc");
+            return false;
+        }
+        String wanted = text.trim().toLowerCase(Locale.ROOT);
+        boolean ok = clickExactNode(root, wanted, 0);
+        if (ok) {
+            clearNativeIncident();
+        } else {
+            recordNativeIncident("tap_exact", text, "Exact text node not found or blocked.", "safety_net", "text_desc");
+        }
+        return ok;
     }
 
     private boolean clickExactNode(AccessibilityNodeInfo n, String wanted, int depth) {
         if (n == null || depth > 40) return false;
         try {
-            String txt = n.getText() == null ? "" : n.getText().toString().trim().toLowerCase();
-            String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim().toLowerCase();
+            String txt = n.getText() == null ? "" : n.getText().toString().trim().toLowerCase(Locale.ROOT);
+            String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim().toLowerCase(Locale.ROOT);
             if (txt.equals(wanted) || desc.equals(wanted)) {
-                if (clickSelfOrParent(n)) return true;
+                if (isSensitiveSelfOrParent(n)) return false;
                 Rect r = new Rect();
-                n.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0) return tap(r.centerX(), r.centerY());
+                if (isNodeVisibleAndUsable(n, r)) {
+                    if (clickSelfOrParent(n)) return true;
+                    return tap(r.centerX(), r.centerY());
+                }
+                if (clickSelfOrParent(n)) return true;
             }
             for (int i = 0; i < n.getChildCount(); i++) {
                 if (clickExactNode(n.getChild(i), wanted, depth + 1)) return true;
@@ -648,9 +1189,23 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     public boolean tap(int x, int y) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (isCoordinateSensitive(root, x, y)) {
+            recordNativeIncident("tap", "(" + x + "," + y + ")",
+                    "Coordinate target blocked by PortalSafetyGuard (sensitive node).",
+                    "safety_net", "coordinate");
+            return false;
+        }
         glideCursorTo(x, y);
         pulseCursor();
-        return dispatchTapGesture(x, y);
+        boolean ok = dispatchTapGesture(x, y);
+        if (ok) {
+            clearNativeIncident();
+        } else {
+            recordNativeIncident("tap", "(" + x + "," + y + ")",
+                    "GestureDescription tap failed to dispatch.", "exec_error", "coordinate");
+        }
+        return ok;
     }
 
     public boolean swipe(int x1, int y1, int x2, int y2, int ms) {
@@ -916,22 +1471,31 @@ public class UltronAccessibilityService extends AccessibilityService {
             JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
             if (ime != null && ime.hasInputConnection()) {
                 JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
-                return r == JarvisKeyboardIME.InputResult.VERIFIED
+                boolean ok = r == JarvisKeyboardIME.InputResult.VERIFIED
                         || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED;
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("type_text", "ime", "IME inputText failed.", "exec_error", "action");
+                return ok;
             }
+            recordNativeIncident("type_text", "input", "No editable input field found.", "safety_net", "resource_id");
             return false;
         }
-        if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
+        PreCheckResult check = verifyInputTarget(edit, "type_text", String.valueOf(edit.getViewIdResourceName()));
+        if (check.status != PreCheckStatus.PASS) return false;
         glideCursorToNode(edit);
         pulseCursor();
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            clearNativeIncident();
+            return true;
+        }
         JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
         if (ime != null && ime.hasInputConnection()) {
             JarvisKeyboardIME.InputResult r = ime.inputText(text, false, false);
             if (r == JarvisKeyboardIME.InputResult.VERIFIED
                     || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
+                clearNativeIncident();
                 return true;
             }
         }
@@ -939,10 +1503,15 @@ public class UltronAccessibilityService extends AccessibilityService {
         // clear the clipboard so private message text does not linger.
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm == null) return false;
+        if (cm == null) {
+            recordNativeIncident("type_text", "input", "ACTION_SET_TEXT and clipboard unavailable.", "exec_error", "resource_id");
+            return false;
+        }
         cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
         boolean ok = edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
         scheduleClipboardClear(cm);
+        if (ok) clearNativeIncident();
+        else recordNativeIncident("type_text", "input", "ACTION_SET_TEXT and ACTION_PASTE both failed.", "exec_error", "resource_id");
         return ok;
     }
 
@@ -952,8 +1521,12 @@ public class UltronAccessibilityService extends AccessibilityService {
      */
     public boolean pasteAndClear(String text) {
         AccessibilityNodeInfo edit = findEditable(getRootInActiveWindow(), 0);
-        if (edit == null) return false;
-        if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
+        if (edit == null) {
+            recordNativeIncident("paste_text", "input", "No editable input field found.", "safety_net", "resource_id");
+            return false;
+        }
+        PreCheckResult check = verifyInputTarget(edit, "paste_text", String.valueOf(edit.getViewIdResourceName()));
+        if (check.status != PreCheckStatus.PASS) return false;
         glideCursorToNode(edit);
         pulseCursor();
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
@@ -967,6 +1540,8 @@ public class UltronAccessibilityService extends AccessibilityService {
             ok = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
         }
         scheduleClipboardClear(cm);
+        if (ok) clearNativeIncident();
+        else recordNativeIncident("paste_text", "input", "Paste and SET_TEXT fallback failed.", "exec_error", "resource_id");
         return ok;
     }
 
@@ -1017,12 +1592,17 @@ public class UltronAccessibilityService extends AccessibilityService {
             JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
             if (ime != null && ime.hasInputConnection()) {
                 JarvisKeyboardIME.InputResult r = ime.inputText(text, true, false);
-                return r == JarvisKeyboardIME.InputResult.VERIFIED
+                boolean ok = r == JarvisKeyboardIME.InputResult.VERIFIED
                         || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED;
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("clear_and_type", "ime", "IME clearAndType failed.", "exec_error", "action");
+                return ok;
             }
+            recordNativeIncident("clear_and_type", "input", "No editable input field found.", "safety_net", "resource_id");
             return false;
         }
-        if (PortalSafetyGuard.isSensitiveNode(edit)) return false;
+        PreCheckResult check = verifyInputTarget(edit, "clear_and_type", String.valueOf(edit.getViewIdResourceName()));
+        if (check.status != PreCheckStatus.PASS) return false;
         glideCursorToNode(edit);
         pulseCursor();
         Bundle clearArgs = new Bundle();
@@ -1031,12 +1611,16 @@ public class UltronAccessibilityService extends AccessibilityService {
         edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle setArgs = new Bundle();
         setArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) return true;
+        if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
+            clearNativeIncident();
+            return true;
+        }
         JarvisKeyboardIME ime = JarvisKeyboardIME.getInstance();
         if (ime != null && ime.hasInputConnection()) {
             JarvisKeyboardIME.InputResult r = ime.inputText(text, true, false);
             if (r == JarvisKeyboardIME.InputResult.VERIFIED
                     || r == JarvisKeyboardIME.InputResult.ACCEPTED_UNVERIFIED) {
+                clearNativeIncident();
                 return true;
             }
         }
@@ -1251,10 +1835,18 @@ public class UltronAccessibilityService extends AccessibilityService {
     /** Focus the bottom chat composer (never the top search box), type/paste message, verify, and clear clipboard. */
     public boolean focusAndTypeMessageBox(String text) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return false;
+        if (root == null) {
+            recordNativeIncident("type_message", "composer", "Live window tree unavailable.", "safety_net", "resource_id");
+            return false;
+        }
         AccessibilityNodeInfo box = findMessageBoxStrict(root);
-        if (box == null) return false;
-        if (PortalSafetyGuard.isSensitiveNode(box)) return false;
+        if (box == null) {
+            recordNativeIncident("type_message", "composer", "Message box not found on screen.", "safety_net", "resource_id");
+            return false;
+        }
+        PreCheckResult check = verifyInputTarget(box, "type_message",
+                box.getViewIdResourceName() == null ? "composer" : box.getViewIdResourceName());
+        if (check.status != PreCheckStatus.PASS) return false;
         glideCursorToNode(box);
         pulseCursor();
         box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
@@ -1277,15 +1869,24 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         if (!ok) {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm == null) return false;
+            if (cm == null) {
+                recordNativeIncident("type_message", "composer", "Clipboard unavailable after ACTION_SET_TEXT failed.", "exec_error", "resource_id");
+                return false;
+            }
             cm.setPrimaryClip(ClipData.newPlainText("Ultron", text));
             ok = box.performAction(AccessibilityNodeInfo.ACTION_PASTE);
             scheduleClipboardClear(cm);
         }
-        if (!ok) return false;
+        if (!ok) {
+            recordNativeIncident("type_message", "composer", "Failed to populate message composer.", "exec_error", "resource_id");
+            return false;
+        }
         SystemClock.sleep(180L);
         String now = getComposerText();
-        return textsMatch(now, text);
+        boolean verified = textsMatch(now, text);
+        if (verified) clearNativeIncident();
+        else recordNativeIncident("type_message", "composer", "Composer text did not verify after typing.", "verify_failed", "resource_id");
+        return verified;
     }
 
     /**
@@ -1757,7 +2358,9 @@ public class UltronAccessibilityService extends AccessibilityService {
                 box = findSearchBoxStrict(root);
             }
         }
-        if (box == null || PortalSafetyGuard.isSensitiveNode(box)) return false;
+        PreCheckResult check = verifyInputTarget(box, "type_search",
+                box == null || box.getViewIdResourceName() == null ? "search_box" : box.getViewIdResourceName());
+        if (check.status != PreCheckStatus.PASS) return false;
         glideCursorToNode(box);
         pulseCursor();
         box.performAction(AccessibilityNodeInfo.ACTION_CLICK);
@@ -1779,14 +2382,23 @@ public class UltronAccessibilityService extends AccessibilityService {
             } catch (Exception ignored) {
             }
         }
-        if (!ok) return false;
+        if (!ok) {
+            recordNativeIncident("type_search", "search_box", "Failed to populate search bar.", "exec_error", "resource_id");
+            return false;
+        }
         SystemClock.sleep(160L);
         AccessibilityNodeInfo root2 = getRootInActiveWindow();
         AccessibilityNodeInfo box2 = findSearchBoxStrict(root2);
-        if (box2 == null) return true;
+        if (box2 == null) {
+            clearNativeIncident();
+            return true;
+        }
         CharSequence now = box2.getText();
         String nowStr = now == null ? "" : now.toString().trim();
-        return nowStr.isEmpty() || textsMatch(nowStr, text);
+        boolean verified = nowStr.isEmpty() || textsMatch(nowStr, text);
+        if (verified) clearNativeIncident();
+        else recordNativeIncident("type_search", "search_box", "Search box text did not verify after typing.", "verify_failed", "resource_id");
+        return verified;
     }
 
     private void scoreClickNode(AccessibilityNodeInfo n, String lowQuery, ScoredNode best, int depth) {
@@ -2175,6 +2787,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         boolean didSend = false;
         String lastAction = "";
         String firstAction = "";
+        JSONArray verification = new JSONArray();
         JSONObject firstStep = steps.optJSONObject(0);
         if (firstStep != null) firstAction = firstStep.optString("action", "").toUpperCase();
         try {
@@ -2185,6 +2798,7 @@ public class UltronAccessibilityService extends AccessibilityService {
                 emitProStatus("Checking WhatsApp...", 0, total, false, false, "");
                 if (!ensureWhatsAppActive()) {
                     failMessage = "WhatsApp open nahi ho paya, kripya manually check karein.";
+                    recordNativeIncident("open_whatsapp", "WhatsApp", failMessage, "verify_failed", "action");
                 }
             }
             if (failMessage.isEmpty()) {
@@ -2206,47 +2820,101 @@ public class UltronAccessibilityService extends AccessibilityService {
                     emitProStatus(status, i + 1, total, false, false, "");
                     int maxAttempts = "CLICK_SEND".equals(action) ? 1 : PRO_MAX_ATTEMPTS;
                     boolean ok = false;
+                    String usedStrategy = "resource_id";
+                    String evidence = "";
                     for (int attempt = 1; attempt <= maxAttempts; attempt++) {
                         if (proCancelled) {
                             cancelled = true;
                             break;
                         }
+                        usedStrategy = attempt == 1 ? "resource_id" : (attempt == 2 ? "text_desc" : "coordinate");
                         String beforeSig = screenSignature();
                         ok = executeProStep(action, text, box, whatsapp, contactName, attempt, i + 1, total);
+                        // Incident-driven locator fallback: if primary selector failed on FIND_AND_CLICK,
+                        // retry with text/content-desc then cached coordinate fallback instead of repeating blindly.
+                        if (!ok && "FIND_AND_CLICK".equals(action) && !proCancelled) {
+                            if (attempt == 2) {
+                                ok = tapDescription(text) || tapTextExact(text);
+                            } else if (attempt >= 3) {
+                                Rect cached = recallBounds(activePackage(), text);
+                                if (cached != null && cached.width() > 0 && cached.height() > 0) {
+                                    ok = tap(cached.centerX(), cached.centerY());
+                                }
+                            }
+                        }
                         if (ok) {
                             // Wait 400-700ms and re-read rootInActiveWindow before the next step.
                             SystemClock.sleep(PRO_SETTLE_MS + (attempt * 45L));
                             AccessibilityNodeInfo afterRoot = getRootInActiveWindow();
-                            if (afterRoot == null && !"CLICK_SEND".equals(action)) ok = false;
+                            if (afterRoot == null && !"CLICK_SEND".equals(action)) {
+                                ok = false;
+                                evidence = "Window root unavailable after action";
+                            }
                             String afterSig = screenSignature();
                             boolean verifyChange = "BACK".equals(action) || "SCROLL_DOWN".equals(action)
                                     || "SCROLL_UP".equals(action);
                             if (verifyChange && beforeSig.equals(afterSig) && attempt < maxAttempts) {
                                 ok = false; // step did not change the screen: retry, never loop forever
+                                evidence = "Screen signature unchanged";
+                            } else if ("CLICK_SEND".equals(action)) {
+                                ok = getComposerText().isEmpty();
+                                evidence = ok ? "Composer cleared after send" : "Composer still populated after send";
+                            } else if ("OPEN_WHATSAPP".equals(action)) {
+                                ok = isWhatsAppActive();
+                                evidence = ok ? "WhatsApp foreground verified" : "WhatsApp not active";
+                            } else if ("TYPE_IN_BOX".equals(action) && !"search".equalsIgnoreCase(box)) {
+                                String composer = getComposerText();
+                                ok = !composer.isEmpty() && textsMatch(composer, text);
+                                evidence = ok ? "Composer populated" : "Composer text mismatch";
+                            } else if (ok) {
+                                evidence = verifyChange ? "Screen signature changed" : "Step verified";
                             }
                         } else {
+                            evidence = "Step action returned false via " + usedStrategy;
+                            recordNativeIncident("Step " + (i + 1) + "/" + total + ": " + action,
+                                    text.isEmpty() ? contactName : text,
+                                    proStepFailure(action, text, box, contactName),
+                                    "exec_error", usedStrategy);
                             SystemClock.sleep(320L);
                         }
                         if (!ok && attempt < maxAttempts && !proCancelled) {
                             emitProStatus(status + " (retry " + attempt + "/" + (maxAttempts - 1) + ")",
                                     i + 1, total, false, false, "");
                         }
+                        if (ok) break;
                     }
                     if (cancelled || proCancelled) {
                         cancelled = true;
                         failMessage = "Live action cancel kar diya.";
                         break;
                     }
+                    try {
+                        JSONObject v = new JSONObject();
+                        v.put("index", i);
+                        v.put("action", action);
+                        v.put("target", text.isEmpty() ? contactName : text);
+                        v.put("postCondition", proStepPostCondition(action, box));
+                        v.put("verified", ok);
+                        v.put("strategy", usedStrategy);
+                        v.put("evidence", evidence);
+                        verification.put(v);
+                    } catch (Exception ignored) {
+                    }
                     if (!ok) {
                         failMessage = proStepFailure(action, text, box, contactName);
+                        recordNativeIncident("Step " + (i + 1) + "/" + total + ": " + action,
+                                text.isEmpty() ? contactName : text,
+                                failMessage, "verify_failed", usedStrategy);
                         break;
                     }
+                    clearNativeIncident();
                     completed = i + 1;
                     if ("CLICK_SEND".equals(action)) didSend = true;
                 }
             }
         } catch (Exception e) {
             failMessage = "Live action error: " + (e.getMessage() == null ? "unknown" : e.getMessage());
+            recordNativeIncident("pro_queue", lastAction, failMessage, "exec_error", "action");
         } finally {
             proRunning = false;
             proCancelled = false;
@@ -2264,10 +2932,30 @@ public class UltronAccessibilityService extends AccessibilityService {
             out.put("total", total);
             out.put("lastAction", lastAction);
             out.put("sent", didSend && success);
+            out.put("verification", verification);
+            if (!success && !cancelled) {
+                JSONObject inc = getLastIncident();
+                if (inc != null) out.put("incident", inc);
+            }
         } catch (Exception ignored) {
         }
         emitProStatus(message, completed, total, true, success, message);
         return out;
+    }
+
+    private static String proStepPostCondition(String action, String box) {
+        if ("OPEN_WHATSAPP".equals(action)) return "Target app (WhatsApp) is active in foreground";
+        if ("FIND_AND_CLICK".equals(action)) return "Target selected / chat header matched";
+        if ("TYPE_IN_BOX".equals(action)) {
+            return (box != null && box.toLowerCase().contains("search"))
+                    ? "Search box populated"
+                    : "Message composer populated";
+        }
+        if ("CLICK_SEND".equals(action)) return "Composer cleared after send";
+        if ("BACK".equals(action) || "SCROLL_DOWN".equals(action) || "SCROLL_UP".equals(action)) {
+            return "Screen state changed";
+        }
+        return "Action dispatched";
     }
 
     /** ------------------------------------------------------------
@@ -2277,36 +2965,107 @@ public class UltronAccessibilityService extends AccessibilityService {
      *  instantly offline (0ms LLM delay) and DO NOT call the backend AI.
      *  ------------------------------------------------------------------*/
     public boolean handleOfflineCommand(String rawText, AccessibilityService service) {
-        String cmd = rawText.toLowerCase().trim();
+        JSONObject res = handleOfflineCommandDetailed(rawText, service);
+        return res != null && res.optBoolean("handled", false);
+    }
 
-        if (cmd.contains("back") || cmd.contains("बैक") || cmd.contains("पीछे")) {
-            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-            return true;
+    /**
+     * Detailed Offline Instant Command Router: returns { handled, ok, action,
+     * reason?, incident? } so callers never say "Ho gaya." when an offline
+     * action (e.g. send/swipe/back) failed to dispatch.
+     */
+    public JSONObject handleOfflineCommandDetailed(String rawText, AccessibilityService service) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("handled", false);
+            if (rawText == null || service == null) return out;
+            String cmd = rawText.toLowerCase(Locale.ROOT).trim();
+
+            if (cmd.contains("back") || cmd.contains("बैक") || cmd.contains("पीछे")) {
+                boolean ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_back", "BACK", "Android refused BACK action.", "exec_error", "action");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "BACK");
+                if (!ok) {
+                    out.put("reason", "Back action nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            if (cmd.contains("home") || cmd.contains("होम")) {
+                boolean ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_home", "HOME", "Android refused HOME action.", "exec_error", "action");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "HOME");
+                if (!ok) {
+                    out.put("reason", "Home action nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            if (cmd.contains("reel") || cmd.contains("रील")) {
+                boolean ok = performSwipe(service, 0.78f, 0.22f);
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_reel", "reel_swipe", "Reel swipe gesture failed.", "exec_error", "coordinate");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "REEL_SWIPE");
+                if (!ok) {
+                    out.put("reason", "Reel scroll nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            if (cmd.contains("upar") || cmd.contains("ऊपर")) {
+                boolean ok = performSwipe(service, 0.28f, 0.78f);
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_scroll_up", "scroll_up", "Swipe up gesture failed.", "exec_error", "coordinate");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "SCROLL_UP");
+                if (!ok) {
+                    out.put("reason", "Screen upar scroll nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            // Only short pure send commands hit the instant router; full WhatsApp
+            // compose/send sentences go to the WhatsApp flow so they can type first.
+            String bare = cmd.replaceAll("[\\p{Punct}]+", " ").replaceAll("\\s+", " ").trim();
+            if (bare.matches("(?:send|send karo|send kar do|send kro|send button|send button dabao|send it|bhej do|bhejo|bhej de|bhej dena|भेजो|भेज दो)")) {
+                boolean ok = clickWhatsAppSend(service);
+                if (ok) {
+                    clearNativeIncident();
+                } else {
+                    recordNativeIncident("offline_send", "send_button",
+                            "Send button nahi mila ya click verify nahi hua.", "safety_net", "resource_id");
+                }
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "SEND");
+                if (!ok) {
+                    out.put("reason", "Send button nahi mila — WhatsApp me check karein.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+        } catch (Exception e) {
+            try {
+                out.put("handled", false);
+                out.put("ok", false);
+                out.put("reason", e.getMessage() == null ? "Offline router error." : e.getMessage());
+            } catch (Exception ignored) {
+            }
         }
-        if (cmd.contains("home") || cmd.contains("होम")) {
-            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
-            return true;
-        }
-        if (cmd.contains("reel") || cmd.contains("रील")) {
-            performSwipe(service, 0.78f, 0.22f);
-            return true;
-        }
-        if (cmd.contains("upar") || cmd.contains("ऊपर")) {
-            performSwipe(service, 0.28f, 0.78f);
-            return true;
-        }
-        // Only short pure send commands hit the instant router; full WhatsApp
-        // compose/send sentences go to the WhatsApp flow so they can type first.
-        String bare = cmd.replaceAll("[\\p{Punct}]+", " ").replaceAll("\\s+", " ").trim();
-        if (bare.matches("(?:send|send karo|send kar do|send kro|send button|send button dabao|send it|bhej do|bhejo|bhej de|bhej dena|भेजो|भेज दो)")) {
-            clickWhatsAppSend(service);
-            return true;
-        }
-        return false; // No offline match -> Forward query to Live Brain (Gemini API)
+        return out; // No offline match -> Forward query to Live Brain (Gemini API)
     }
 
     /** Perform a vertical swipe gesture for reel/previous navigation. */
-    private void performSwipe(AccessibilityService service, float startY, float endY) {
+    private boolean performSwipe(AccessibilityService service, float startY, float endY) {
         float x = getResources().getDisplayMetrics().widthPixels / 2f;
         Path path = new Path();
         path.moveTo(x, getResources().getDisplayMetrics().heightPixels * startY);
@@ -2314,7 +3073,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         GestureDescription gesture = new GestureDescription.Builder()
             .addStroke(new GestureDescription.StrokeDescription(path, 0, 280))
             .build();
-        service.dispatchGesture(gesture, null, null);
+        return service.dispatchGesture(gesture, null, null);
     }
 
     /** Click WhatsApp Send button using view IDs, clickable parent, or content descriptions. */
@@ -2330,7 +3089,8 @@ public class UltronAccessibilityService extends AccessibilityService {
                 List<AccessibilityNodeInfo> byId = root.findAccessibilityNodeInfosByViewId(id);
                 if (byId == null) continue;
                 for (AccessibilityNodeInfo n : byId) {
-                    if (n == null) continue;
+                    if (n == null || !n.isEnabled() || !n.isVisibleToUser()) continue;
+                    if (isSensitiveSelfOrParent(n)) continue;
                     if (clickSelfOrParent(n)) return true;
                     if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
                 }
@@ -2342,7 +3102,8 @@ public class UltronAccessibilityService extends AccessibilityService {
             List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText(label);
             if (byText == null) continue;
             for (AccessibilityNodeInfo node : byText) {
-                if (node == null || !node.isEnabled()) continue;
+                if (node == null || !node.isEnabled() || !node.isVisibleToUser()) continue;
+                if (isSensitiveSelfOrParent(node)) continue;
                 if (clickSelfOrParent(node)) return true;
                 if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
             }

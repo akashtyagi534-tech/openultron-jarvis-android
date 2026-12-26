@@ -23,8 +23,267 @@ import { agentMemoryContext, recordAgentTurn } from './agents/agentMemory';
 import { formatContextWindow, pushContextTurn } from './agents/contextBuffer';
 import { searchKnowledgeContext } from './knowledge/rag';
 import type { ThemeId } from './themes';
-import { UltronAutomation, type AutomationStatus, type TargetApp } from '../plugins/automation';
+import { UltronAutomation, type AutomationStatus, type LocatorStrategy, type NativeExecutionIncident, type ProLiveStep, type TargetApp } from '../plugins/automation';
 import { UltronScreen, type ScreenShot } from '../plugins/screen';
+
+export type { LocatorStrategy };
+
+/** ARTEMIS-inspired execution profiles: Flash (fast reactive default) vs Pro (checklist + verification). */
+export type ExecutionProfile = 'flash' | 'pro';
+
+/** Recorded execution incident carried in the active turn's context until a later action succeeds. */
+export type ExecutionIncident = {
+  step: string;
+  target: string;
+  reason: string;
+  kind?: 'safety_net' | 'exec_error' | 'verify_failed';
+  strategy?: LocatorStrategy;
+  consecutiveFailures: number;
+  at: number;
+};
+
+export type StepChecklistItem = {
+  index: number;
+  step: string;
+  action: ProLiveStep['action'];
+  target: string;
+  postCondition: string;
+  status: 'pending' | 'running' | 'verified' | 'failed' | 'skipped';
+  evidence?: string;
+  strategy?: LocatorStrategy;
+};
+
+export type ProChecklistState = {
+  goal: string;
+  profile: 'pro';
+  items: StepChecklistItem[];
+  verifiedCount: number;
+  finalGoalPassed: boolean;
+  finalNote: string;
+};
+
+const MULTI_STEP_CUE_RE =
+  /(?:,|;|।\s*\S|\b(?:aur|and|then|phir|fir|uske\s+baad|iske\s+baad|baad\s+me(?:in)?)\b.*\b(?:open|kholo|click|tap|dabao|type|likho|send|bhejo|scroll|search)\b)/i;
+
+/**
+ * Select Flash (default reactive observe-and-act, zero planning overhead) or
+ * Pro (multi-step checklist + post-condition verification + final goal check).
+ */
+export function selectExecutionProfile(input: {
+  command?: string;
+  stepsCount?: number;
+  hasMultiStep?: boolean;
+  explicit?: ExecutionProfile;
+}): ExecutionProfile {
+  if (input.explicit) return input.explicit;
+  if (input.hasMultiStep || (input.stepsCount ?? 0) >= 2) return 'pro';
+  const cmd = (input.command ?? '').trim();
+  if (cmd && MULTI_STEP_CUE_RE.test(cmd)) return 'pro';
+  return 'flash';
+}
+
+/** Deterministic fallback progression so a failed locator never repeats blindly. */
+export function nextFallbackStrategy(incident: Pick<ExecutionIncident, 'strategy'> | null | undefined): LocatorStrategy {
+  switch (incident?.strategy) {
+    case 'resource_id':
+      return 'text_desc';
+    case 'text_desc':
+      return 'coordinate';
+    case 'coordinate':
+      return 'coordinate';
+    default:
+      return 'resource_id';
+  }
+}
+
+/** Open or escalate an execution incident, incrementing consecutiveFailures if one is already active. */
+export function recordIncident(
+  previous: ExecutionIncident | null | undefined,
+  input: {
+    step: string;
+    target: string;
+    reason: string;
+    kind?: ExecutionIncident['kind'];
+    strategy?: LocatorStrategy;
+    at?: number;
+  },
+): ExecutionIncident {
+  const consecutiveFailures = previous ? previous.consecutiveFailures + 1 : 1;
+  return {
+    step: input.step.trim() || 'action',
+    target: input.target.trim() || 'screen',
+    reason: input.reason.trim() || 'Action failed without details.',
+    kind: input.kind ?? 'exec_error',
+    strategy: input.strategy ?? 'resource_id',
+    consecutiveFailures,
+    at: input.at ?? Date.now(),
+  };
+}
+
+/** Convert a native Android incident payload into the orchestrator's ExecutionIncident shape. */
+export function fromNativeIncident(
+  previous: ExecutionIncident | null | undefined,
+  native: NativeExecutionIncident | null | undefined,
+): ExecutionIncident | null {
+  if (!native || !native.reason) return null;
+  return recordIncident(previous, {
+    step: native.step || 'native_action',
+    target: native.target || 'screen',
+    reason: native.reason,
+    kind: native.kind || 'exec_error',
+    strategy: native.strategy || 'resource_id',
+    at: native.at || Date.now(),
+  });
+}
+
+/** Clear an open incident when a subsequent action succeeds; returns a short closed summary if one was open. */
+export function clearIncidentOnSuccess(previous: ExecutionIncident | null | undefined): {
+  incident: null;
+  closedNote: string | null;
+} {
+  if (!previous) return { incident: null, closedNote: null };
+  return {
+    incident: null,
+    closedNote: `Recovered from prior incident on "${previous.target}" (${previous.step}).`,
+  };
+}
+
+/** Ephemeral prompt block injected ONLY while an incident is active (never saved to long-term memory). */
+export function formatIncidentContext(incident: ExecutionIncident | null | undefined): string {
+  if (!incident) return '';
+  const fallback = nextFallbackStrategy(incident);
+  return [
+    'ACTIVE EXECUTION INCIDENT (do NOT claim "Ho gaya" until resolved):',
+    `- Step: ${incident.step}`,
+    `- Target: ${incident.target}`,
+    `- Reason: ${incident.reason}`,
+    `- Kind: ${incident.kind ?? 'exec_error'}`,
+    `- Last strategy: ${incident.strategy ?? 'resource_id'}`,
+    `- Consecutive failures: ${incident.consecutiveFailures}`,
+    `- Next recommended fallback strategy: ${fallback}`,
+  ].join('\n');
+}
+
+function defaultPostCondition(step: ProLiveStep): string {
+  switch (step.action) {
+    case 'OPEN_WHATSAPP':
+      return 'Target app (WhatsApp) is active in foreground';
+    case 'FIND_AND_CLICK':
+      return `Target "${step.text}" selected / chat header matched`;
+    case 'TYPE_IN_BOX':
+      return step.box === 'search' ? 'Search box populated with query' : 'Message composer populated';
+    case 'CLICK_SEND':
+      return 'Composer cleared after send button click';
+    case 'BACK':
+      return 'Screen navigated back (signature changed)';
+    case 'HOME':
+      return 'Returned to home screen';
+    case 'SCROLL_DOWN':
+    case 'SCROLL_UP':
+      return 'Scrollable view moved (signature changed)';
+  }
+}
+
+function stepTargetLabel(step: ProLiveStep, fallbackContact = ''): string {
+  switch (step.action) {
+    case 'OPEN_WHATSAPP':
+      return 'WhatsApp';
+    case 'FIND_AND_CLICK':
+      return step.text;
+    case 'TYPE_IN_BOX':
+      return step.box === 'search' ? `search:${step.text}` : `composer:${step.text}`;
+    case 'CLICK_SEND':
+      return fallbackContact ? `send:${fallbackContact}` : 'send';
+    default:
+      return step.action.toLowerCase();
+  }
+}
+
+/** Build the lightweight in-memory Pro Mode checklist for a multi-step workflow. */
+export function createProChecklist(goal: string, steps: ProLiveStep[], contact = ''): ProChecklistState {
+  const items: StepChecklistItem[] = steps.map((step, i) => ({
+    index: i,
+    step: `Step ${i + 1}/${steps.length}: ${step.action}`,
+    action: step.action,
+    target: stepTargetLabel(step, contact),
+    postCondition: defaultPostCondition(step),
+    status: 'pending',
+  }));
+  return {
+    goal: goal.trim(),
+    profile: 'pro',
+    items,
+    verifiedCount: 0,
+    finalGoalPassed: false,
+    finalNote: '',
+  };
+}
+
+/** Record verified or failed post-condition evidence for a checklist step. */
+export function updateProChecklistStep(
+  checklist: ProChecklistState,
+  index: number,
+  ok: boolean,
+  opts: { evidence?: string; strategy?: LocatorStrategy } = {},
+): ProChecklistState {
+  const items = checklist.items.map((item, i) => {
+    if (i !== index) return item;
+    return {
+      ...item,
+      status: (ok ? 'verified' : 'failed') as StepChecklistItem['status'],
+      ...(opts.evidence ? { evidence: opts.evidence } : {}),
+      ...(opts.strategy ? { strategy: opts.strategy } : {}),
+    };
+  });
+  const verifiedCount = items.filter((it) => it.status === 'verified').length;
+  return { ...checklist, items, verifiedCount };
+}
+
+/**
+ * Exit final goal check before allowing "Ho gaya." / "Bhej diya.".
+ * Never returns passed=true when any step failed, remained pending, or lacked
+ * verified post-condition (especially composer cleared after CLICK_SEND).
+ */
+export function verifyProFinalGoal(
+  checklist: ProChecklistState,
+  extra: { sent?: boolean; failReason?: string } = {},
+): { passed: boolean; message: string; checklist: ProChecklistState } {
+  const failed = checklist.items.find((it) => it.status === 'failed');
+  if (failed) {
+    const msg = extra.failReason?.trim()
+      || `${failed.target} verify nahi hua (${failed.postCondition}) — kripya manually check karein.`;
+    return {
+      passed: false,
+      message: msg,
+      checklist: { ...checklist, finalGoalPassed: false, finalNote: msg },
+    };
+  }
+  const hasSend = checklist.items.some((it) => it.action === 'CLICK_SEND');
+  if (hasSend && extra.sent === false) {
+    const msg = 'Message type ho gaya, par send verify nahi hua — WhatsApp me check karein.';
+    return {
+      passed: false,
+      message: msg,
+      checklist: { ...checklist, finalGoalPassed: false, finalNote: msg },
+    };
+  }
+  const unverified = checklist.items.find((it) => it.status !== 'verified');
+  if (unverified) {
+    const msg = extra.failReason?.trim()
+      || `${unverified.step} verify nahi hua (${unverified.postCondition}) — kripya manually check karein.`;
+    return {
+      passed: false,
+      message: msg,
+      checklist: { ...checklist, finalGoalPassed: false, finalNote: msg },
+    };
+  }
+  const okMsg = hasSend && extra.sent ? 'Bhej diya.' : 'Ho gaya.';
+  return {
+    passed: true,
+    message: okMsg,
+    checklist: { ...checklist, finalGoalPassed: true, finalNote: okMsg },
+  };
+}
 
 type Msg = { role: string; content: string };
 
@@ -154,7 +413,15 @@ export async function askLocalLlm(
  */
 export async function askWithMemoryWithAction(
   prompt: string,
-  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId; specialistRole?: SpecialistRoleId } = {},
+  opts: {
+    system?: string;
+    image?: string | null;
+    signal?: AbortSignal;
+    agentId?: AgentId | ThemeId;
+    specialistRole?: SpecialistRoleId;
+    incident?: ExecutionIncident | null;
+    profile?: ExecutionProfile;
+  } = {},
 ): Promise<{ text: string; action: StructuredToolAction | null; sources: string[]; verificationNote?: string }> {
   const activeId = normalizeAgentId(opts.agentId ?? getActiveAgentId());
   const specialist = opts.specialistRole ? getSpecialistSubRole(opts.specialistRole) : null;
@@ -166,8 +433,9 @@ export async function askWithMemoryWithAction(
     searchKnowledgeContext(prompt, activeId, 900).catch(() => ({ context: '', sources: [] as string[] })),
   ]);
   const agentPersona = buildAgentSystemPrompt(activeId, loadJarvisSettings().assistantName);
+  const incidentCtx = formatIncidentContext(opts.incident);
   const system = withIdentity(
-    [agentPersona, specialist?.systemPrompt, opts.system, permCtx, shortCtx, rag.context, agentCtx, sharedCtx]
+    [agentPersona, specialist?.systemPrompt, opts.system, incidentCtx, permCtx, shortCtx, rag.context, agentCtx, sharedCtx]
       .filter(Boolean)
       .join('\n\n'),
   );
@@ -225,7 +493,15 @@ export async function askWithMemoryWithAction(
  */
 export async function askWithMemory(
   prompt: string,
-  opts: { system?: string; image?: string | null; signal?: AbortSignal; agentId?: AgentId | ThemeId; specialistRole?: SpecialistRoleId } = {},
+  opts: {
+    system?: string;
+    image?: string | null;
+    signal?: AbortSignal;
+    agentId?: AgentId | ThemeId;
+    specialistRole?: SpecialistRoleId;
+    incident?: ExecutionIncident | null;
+    profile?: ExecutionProfile;
+  } = {},
 ): Promise<string> {
   const { text } = await askWithMemoryWithAction(prompt, opts);
   return text;
