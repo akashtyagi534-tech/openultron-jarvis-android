@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArchiveRestore,
+  BookOpen,
   Brain,
+  CheckCircle2,
   ClipboardList,
   Download,
+  GitBranch,
   Globe2,
   MapPin,
   MessageSquare,
@@ -16,6 +19,7 @@ import {
   ShieldAlert,
   Sparkles,
   StepForward,
+  XCircle,
 } from 'lucide-react';
 import type { AgentId } from '../lib/agents/registry';
 import { virtualWorldEngine } from '../lib/world/engine';
@@ -51,6 +55,11 @@ export function VirtualWorldView() {
   const [sendMode, setSendMode] = useState<'broadcast' | 'task'>('broadcast');
   const [assignedId, setAssignedId] = useState<AgentId>('jarvis');
   const [stepping, setStepping] = useState(false);
+  const [learnUrl, setLearnUrl] = useState('');
+  const [learnTarget, setLearnTarget] = useState<AgentId | 'all'>('hacker');
+  const [learning, setLearning] = useState(false);
+  const [learnStatus, setLearnStatus] = useState('');
+  const [learnError, setLearnError] = useState('');
   const [toast, setToast] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState<AgentId>('jarvis');
   const feedEndRef = useRef<HTMLDivElement | null>(null);
@@ -121,6 +130,28 @@ export function VirtualWorldView() {
     if (sent) {
       setDraft('');
       flash(sendMode === 'task' ? 'Task added to Board & broadcast.' : 'Message sent to Virtual Room.');
+    }
+  };
+
+  const handleLearnUrl = async () => {
+    if (learning || !learnUrl.trim()) return;
+    setLearning(true);
+    setLearnError('');
+    setLearnStatus('Fetching read-only source & running safety audit…');
+    try {
+      const res = await virtualWorldEngine.learnFromUrl(learnUrl, { target: learnTarget });
+      if (!res.ok) {
+        setLearnStatus('');
+        setLearnError(res.blocked ? `BLOCKED (HIGH risk — loop paused): ${res.error}` : res.error);
+        return;
+      }
+      setLearnUrl('');
+      setLearnStatus(
+        `Learned ${res.skills.length} skill(s) from ${res.sourceType === 'github' ? 'GitHub' : 'Website'} — saved to Memory & Gallery (${res.artifact.proposedBranch ?? 'pending review'}).`,
+      );
+      setPanel('artifacts');
+    } finally {
+      setLearning(false);
     }
   };
 
@@ -292,6 +323,56 @@ export function VirtualWorldView() {
             </div>
           )}
           {toast && <p className="sa-ok" style={{ marginTop: 6 }}>{toast}</p>}
+        </div>
+
+        {/* Read-Only Skill Learning (GitHub Repo / Public Website) */}
+        <div className="sa-card" style={{ marginBottom: 8 }}>
+          <div className="sa-row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+            <BookOpen size={13} aria-hidden />
+            <b style={{ fontSize: 12 }}>Learn Skill from GitHub / Website URL</b>
+            <span className="sa-badge" style={{ fontSize: 9 }}>Read-only · Audited · No auto-push to main</span>
+          </div>
+          <div className="sa-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <input
+              type="url"
+              value={learnUrl}
+              onChange={(e) => setLearnUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleLearnUrl();
+              }}
+              placeholder="https://github.com/owner/repo or https://example.com"
+              style={{
+                flex: 1,
+                minWidth: 180,
+                background: 'rgba(10,14,24,0.85)',
+                color: '#fff',
+                border: '1px solid rgba(255,255,255,0.18)',
+                borderRadius: 8,
+                padding: '6px 9px',
+                fontSize: 12,
+              }}
+            />
+            <select
+              value={learnTarget}
+              onChange={(e) => setLearnTarget(e.target.value as AgentId | 'all')}
+              style={{ background: 'rgba(10,14,24,0.9)', color: '#fff', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 6, padding: '6px 7px', fontSize: 11.5 }}
+            >
+              <option value="hacker">Hacker</option>
+              <option value="jarvis">Jarvis</option>
+              <option value="dilruba">Dilruba</option>
+              <option value="all">All Agents</option>
+            </select>
+            <button
+              type="button"
+              className="sa-btn sm primary"
+              disabled={learning || !learnUrl.trim()}
+              onClick={() => void handleLearnUrl()}
+            >
+              {learning ? 'Learning…' : 'Learn Skill'}
+            </button>
+          </div>
+          {learnStatus && <p className="sa-ok" style={{ marginTop: 6, fontSize: 11 }}>{learnStatus}</p>}
+          {learnError && <p style={{ marginTop: 6, fontSize: 11, color: '#ff5c7c', marginBottom: 0 }}>{learnError}</p>}
         </div>
 
         {/* Panel Switcher */}
@@ -514,6 +595,17 @@ export function VirtualWorldView() {
                         <b style={{ color: art.accent }}>{art.title}</b>
                         <span className="sa-badge" style={{ fontSize: 9 }}>{art.kind}</span>
                         <span className="sa-badge" style={{ fontSize: 9 }}>{roomIcon(art.room)} {art.room}</span>
+                        {art.sourceType && (
+                          <span className="sa-badge" style={{ fontSize: 9 }}>{art.sourceType.toUpperCase()}</span>
+                        )}
+                        {art.proposedBranch && (
+                          <span className="sa-badge" style={{ fontSize: 9, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <GitBranch size={9} aria-hidden /> {art.proposedBranch}
+                          </span>
+                        )}
+                        {art.reviewStatus && (
+                          <span className="sa-badge" style={{ fontSize: 9 }}>{art.reviewStatus.replace('_', ' ')}</span>
+                        )}
                         {art.riskLevel !== 'low' && (
                           <span className="sa-badge" style={{ fontSize: 9, background: rc.bg, borderColor: rc.border, color: rc.text }}>
                             {art.riskLevel.toUpperCase()}
@@ -523,6 +615,37 @@ export function VirtualWorldView() {
                       <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
                         by {art.createdByName} · {new Date(art.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                       </div>
+                      {art.sourceUrl && (
+                        <div style={{ fontSize: 10, opacity: 0.65, marginTop: 2, wordBreak: 'break-all' }}>
+                          Source: {art.sourceUrl}
+                        </div>
+                      )}
+                      {art.reviewStatus === 'pending_review' && (
+                        <div className="sa-row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="sa-btn sm"
+                            style={{ fontSize: 10, padding: '2px 8px' }}
+                            onClick={() => {
+                              virtualWorldEngine.reviewArtifact(art.id, 'approved');
+                              flash('Proposal approved (review only — no auto-push to main).');
+                            }}
+                          >
+                            <CheckCircle2 size={11} aria-hidden /> Approve Proposal
+                          </button>
+                          <button
+                            type="button"
+                            className="sa-btn sm danger"
+                            style={{ fontSize: 10, padding: '2px 8px' }}
+                            onClick={() => {
+                              virtualWorldEngine.reviewArtifact(art.id, 'rejected');
+                              flash('Proposal rejected.');
+                            }}
+                          >
+                            <XCircle size={11} aria-hidden /> Reject
+                          </button>
+                        </div>
+                      )}
                       <details style={{ marginTop: 4 }} open={world.artifacts.length <= 5}>
                         <summary style={{ cursor: 'pointer', fontSize: 11, opacity: 0.85 }}>View content</summary>
                         <pre style={{ margin: '6px 0 0', fontSize: 11.5, whiteSpace: 'pre-wrap', fontFamily: 'inherit', lineHeight: 1.45 }}>

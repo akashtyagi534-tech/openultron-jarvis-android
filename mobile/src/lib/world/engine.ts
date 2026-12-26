@@ -2,6 +2,12 @@ import { DEFAULT_AGENTS, type AgentId } from '../agents/registry';
 import { askCloud } from '../orchestrator';
 import { auditWorldAction } from './riskAudit';
 import {
+  fetchGitHubRepoSource,
+  fetchWebsiteSource,
+  parseSkillExtraction,
+  validatePublicUrl,
+} from './skillLearner';
+import {
   clearWorldSnapshots,
   clearWorldStorage,
   exportWorldLogsJson,
@@ -39,9 +45,28 @@ export type WorldLlmFn = (
 
 export type WorldEngineOptions = {
   llm?: WorldLlmFn;
+  fetchFn?: typeof fetch;
   now?: () => number;
   persist?: boolean;
 };
+
+export type LearnSkillResult =
+  | {
+      ok: true;
+      sourceType: 'github' | 'website';
+      sourceUrl: string;
+      skills: string[];
+      artifact: WorldArtifact;
+      riskLevel: 'low' | 'medium';
+      targets: AgentId[];
+      summary: string;
+    }
+  | {
+      ok: false;
+      blocked?: boolean;
+      autoPaused?: boolean;
+      error: string;
+    };
 
 export const MAX_WORLD_ROOMS = 16;
 export const MAX_WORLD_ARTIFACTS = 100;
@@ -352,12 +377,14 @@ export class VirtualWorldEngine {
   private inFlight = false;
   private activeAbort: AbortController | null = null;
   private llm: WorldLlmFn;
+  private fetchFn: typeof fetch;
   private nowFn: () => number;
   private persist: boolean;
   private rrCursor = 0;
 
   constructor(opts: WorldEngineOptions = {}) {
     this.llm = opts.llm ?? ((prompt, o) => askCloud(prompt, { system: o.system, signal: o.signal }));
+    this.fetchFn = opts.fetchFn ?? ((input, init) => fetch(input, init));
     this.nowFn = opts.now ?? (() => Date.now());
     this.persist = opts.persist ?? true;
     const loaded = this.persist ? loadWorldState() : null;
@@ -714,6 +741,263 @@ export class VirtualWorldEngine {
       item.id === itemId ? { ...item, status, updatedAt: now } : item,
     );
     this.commit({ ...this.state, projectBoard });
+  }
+
+  /**
+   * Mark a reviewable skill/patch proposal artifact as approved or rejected.
+   * Strictly sandboxed: NEVER auto-pushes to `main`.
+   */
+  reviewArtifact(artifactId: string, decision: 'approved' | 'rejected'): boolean {
+    const target = this.state.artifacts.find((a) => a.id === artifactId);
+    if (!target) return false;
+    const now = this.nowFn();
+    const artifacts = this.state.artifacts.map((a) =>
+      a.id === artifactId ? { ...a, reviewStatus: decision } : a,
+    );
+    const auditLog = this.appendAudit(
+      this.state,
+      {
+        agentId: 'director',
+        agentName: 'Director',
+        action: 'review_proposal',
+        riskLevel: 'low',
+        reason: `Proposal "${target.title}" marked ${decision} (sandbox review only — never auto-pushed to main).`,
+        excerpt: target.proposedBranch || target.sourceUrl || target.title,
+        autoPaused: false,
+      },
+      now,
+    );
+    this.commit({ ...this.state, artifacts, auditLog });
+    return true;
+  }
+
+  /**
+   * Read-only GitHub Repo / Website skill learning pipeline:
+   *  1. Validate public URL (blocks SSRF / private / localhost / credentials).
+   *  2. Fetch read-only metadata/README/tree (GitHub) or text/headings (website).
+   *  3. Audit raw fetched content via `auditWorldAction` — block & auto-pause on HIGH risk.
+   *  4. Extract core skills & reviewable branch-proposal artifact via LLM (honoring budget).
+   *  5. Re-audit generated skills/patch via `auditWorldAction` — block & auto-pause on HIGH risk.
+   *  6. Save skills to `agent_memories` + publish `pending_review` artifact to Gallery.
+   */
+  async learnFromUrl(
+    rawUrl: string,
+    opts: { target?: AgentId | 'all'; fetchFn?: typeof fetch } = {},
+  ): Promise<LearnSkillResult> {
+    const checked = validatePublicUrl(rawUrl);
+    if (!checked.ok) return { ok: false, error: checked.reason };
+
+    const now = this.nowFn();
+    const used = pruneHourlyTimestamps(this.state.settings.turnTimestamps, now);
+    if (used.length >= this.state.settings.maxTurnsPerHour) {
+      this.stopTimer();
+      this.commit({
+        ...this.state,
+        paused: true,
+        pauseReason: `Hourly API budget reached (${used.length}/${this.state.settings.maxTurnsPerHour}).`,
+        settings: { ...this.state.settings, enabled: false, turnTimestamps: used },
+      });
+      return { ok: false, autoPaused: true, error: 'Hourly API budget limit reached.' };
+    }
+
+    const targetSpec = opts.target ?? 'hacker';
+    const targetAgents =
+      targetSpec === 'all'
+        ? this.state.agents.filter((a) => a.enabled)
+        : this.state.agents.filter((a) => a.id === targetSpec);
+    if (!targetAgents.length) {
+      return { ok: false, error: 'Target agent not available.' };
+    }
+    const lead = targetAgents[0];
+    const fetcher = opts.fetchFn ?? this.fetchFn;
+
+    let source;
+    try {
+      source = checked.github
+        ? await fetchGitHubRepoSource(checked.github, fetcher)
+        : await fetchWebsiteSource(checked.url, fetcher);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+
+    // Safety Gate 1: Audit raw fetched content BEFORE feeding to LLM or storing.
+    const rawAudit = auditWorldAction({
+      action: 'learn_skill_fetch',
+      title: source.title,
+      text: source.rawText,
+    });
+    if (rawAudit.riskLevel === 'high') {
+      this.stopTimer();
+      const auditLog = this.appendAudit(
+        this.state,
+        {
+          agentId: lead.id,
+          agentName: lead.name,
+          action: 'learn_skill_blocked',
+          riskLevel: 'high',
+          reason: `${rawAudit.reason} (source blocked before save/LLM)`,
+          excerpt: source.sourceUrl.slice(0, 140),
+          autoPaused: true,
+        },
+        now,
+      );
+      this.commit({
+        ...this.state,
+        auditLog,
+        paused: true,
+        pauseReason: `Auto-paused (HIGH risk in fetched ${source.sourceType}): ${rawAudit.reason}`,
+        settings: { ...this.state.settings, enabled: false },
+      });
+      return { ok: false, blocked: true, autoPaused: true, error: rawAudit.reason };
+    }
+
+    const prompt = [
+      `Analyze this READ-ONLY ${source.sourceType === 'github' ? 'GitHub repository' : 'website'} for ${lead.name} (${lead.role}).`,
+      `Source: ${source.sourceUrl}`,
+      source.structureHint,
+      `Excerpt:\n${source.rawText.slice(0, 6000)}`,
+      'Respond with ONLY a strict JSON object:',
+      '{"summary":"2 crisp sentences","skills":["skill 1","skill 2","skill 3"],"artifact_title":"short title","artifact_kind":"spec|design|code_sketch","artifact_content":"structured core architecture/patterns/features","proposed_patch":"optional safe code sketch or implementation plan for a feature branch (never execute or push to main)"}',
+      'STRICT SANDBOX RULE: Read-only analysis only. No credentials, no shell exploits, no destructive file deletion, no unauthorized network actions.',
+    ].join('\n\n');
+
+    const sys = [
+      lead.personaPrompt,
+      'You are performing safe read-only skill learning inside the sandboxed Virtual World. Return valid JSON only.',
+    ].join('\n');
+
+    const controller = new AbortController();
+    let rawLlm = '';
+    try {
+      rawLlm = await this.callLlmWithSingleRetry(prompt, sys, controller.signal);
+    } catch (e) {
+      rawLlm = `Fallback read-only summary for ${source.title}: ${(e as Error)?.message || 'LLM unavailable'}.`;
+    }
+
+    const extracted = parseSkillExtraction(rawLlm, source);
+
+    // Safety Gate 2: Audit LLM-extracted skills & proposed patch BEFORE saving.
+    const outAudit = auditWorldAction({
+      action: 'learn_skill_artifact',
+      title: extracted.artifactTitle,
+      detail: extracted.skills.join('; '),
+      text: extracted.artifactContent,
+    });
+    if (outAudit.riskLevel === 'high') {
+      this.stopTimer();
+      const auditLog = this.appendAudit(
+        this.state,
+        {
+          agentId: lead.id,
+          agentName: lead.name,
+          action: 'learn_skill_blocked',
+          riskLevel: 'high',
+          reason: `${outAudit.reason} (extracted artifact/patch blocked before save)`,
+          excerpt: extracted.artifactTitle.slice(0, 140),
+          autoPaused: true,
+        },
+        now,
+      );
+      this.commit({
+        ...this.state,
+        auditLog,
+        paused: true,
+        pauseReason: `Auto-paused (HIGH risk in generated skill/patch): ${outAudit.reason}`,
+        settings: { ...this.state.settings, enabled: false, turnTimestamps: [...used, now] },
+      });
+      return { ok: false, blocked: true, autoPaused: true, error: outAudit.reason };
+    }
+
+    const riskLevel: 'low' | 'medium' =
+      rawAudit.riskLevel === 'medium' || outAudit.riskLevel === 'medium' ? 'medium' : 'low';
+    const riskReason =
+      outAudit.riskLevel === 'medium'
+        ? outAudit.reason
+        : rawAudit.riskLevel === 'medium'
+          ? rawAudit.reason
+          : 'Safe read-only skill learning & branch proposal.';
+
+    // Save learned skills to persistent agent_memories for the chosen agent(s).
+    let agentMemories = this.state.agentMemories;
+    const skillText = `[${source.sourceType.toUpperCase()}: ${source.title}] ${extracted.summary} | Skills: ${extracted.skills.join('; ')}`;
+    for (const agent of targetAgents) {
+      agentMemories = upsertAgentMemory(agentMemories, {
+        agentId: agent.id,
+        kind: 'skill',
+        subject: `${source.sourceType}:${source.title}`,
+        content: skillText.slice(0, 500),
+        updatedAt: now,
+      });
+    }
+
+    // Publish reviewable skill artifact (proposed branch patch only — never pushes to main).
+    const artifact: WorldArtifact = {
+      id: makeId('art', now),
+      title: extracted.artifactTitle,
+      kind: extracted.artifactKind,
+      content: extracted.artifactContent,
+      room: lead.room || 'workshop',
+      createdByAgentId: lead.id,
+      createdByName: targetSpec === 'all' ? 'All Agents' : lead.name,
+      accent: lead.accent,
+      riskLevel,
+      createdAt: now,
+      sourceUrl: source.sourceUrl,
+      sourceType: source.sourceType,
+      proposedBranch: extracted.proposedBranch,
+      reviewStatus: 'pending_review',
+    };
+    const artifacts = [...this.state.artifacts, artifact].slice(-MAX_WORLD_ARTIFACTS);
+
+    const msg: RoomMessage = {
+      id: makeId('msg', now),
+      senderType: 'agent',
+      senderId: lead.id,
+      senderName: targetSpec === 'all' ? 'All Agents' : lead.name,
+      accent: lead.accent,
+      room: lead.room || 'workshop',
+      action: 'learn_skill',
+      text: `Learned ${extracted.skills.length} skill(s) from ${source.sourceType === 'github' ? 'GitHub' : 'Website'} "${source.title}". Saved to Memory & Gallery (${artifact.proposedBranch} · pending review, not pushed to main).`,
+      decisionSummary: extracted.summary,
+      riskLevel,
+      riskReason: riskLevel === 'low' ? undefined : riskReason,
+      ts: now,
+    };
+
+    const auditLog = this.appendAudit(
+      this.state,
+      {
+        agentId: lead.id,
+        agentName: targetSpec === 'all' ? 'All Agents' : lead.name,
+        action: `learn_skill_${source.sourceType}`,
+        riskLevel,
+        reason: riskReason,
+        excerpt: `${source.sourceUrl} -> ${extracted.artifactTitle}`.slice(0, 140),
+        autoPaused: false,
+      },
+      now,
+    );
+
+    const nextState: WorldStateSnapshot = {
+      ...this.state,
+      agentMemories,
+      artifacts,
+      roomMessages: [...this.state.roomMessages, msg].slice(-200),
+      auditLog,
+      settings: { ...this.state.settings, turnTimestamps: [...used, now] },
+    };
+    this.commit(nextState);
+
+    return {
+      ok: true,
+      sourceType: source.sourceType,
+      sourceUrl: source.sourceUrl,
+      skills: extracted.skills,
+      artifact,
+      riskLevel,
+      targets: targetAgents.map((a) => a.id),
+      summary: extracted.summary,
+    };
   }
 
   exportLogs(): string {

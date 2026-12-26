@@ -213,6 +213,7 @@ export function VoiceCloneDialog({ onClose }: { onClose: () => void }) {
       return;
     }
     setBusy('clone');
+    setNote('Waking up VelvetVoice server...');
     setVelvetConsent(true);
     const fallbackName = clip.name.replace(/\.[^.]+$/, '').trim();
     const name = (voiceName.trim() || fallbackName || 'My Voice').slice(0, 80);
@@ -221,6 +222,7 @@ export function VoiceCloneDialog({ onClose }: { onClose: () => void }) {
       fileName: clip.name,
       consent: true,
       previewText: VELVET_DEFAULT_TEST_TEXT,
+      waitForWarmup: true,
       ...(targetAgent === 'all' ? { assignToAll: true } : { agentId: targetAgent }),
       onProgress: (message) => setNote(message),
     });

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseCommand } from './commands';
 import {
   DEFAULT_VELVET_BACKEND_URL,
+  VELVET_CLONE_RETRY_DELAYS_MS,
   VELVET_DEFAULT_TEST_TEXT,
+  VELVET_WARMUP_MAX_WAIT_MS,
   clearPendingVoiceClip,
   getActiveVelvetProfile,
   getPendingVoiceClip,
@@ -19,6 +21,7 @@ import {
   setVelvetBackendUrl,
   setVelvetEnabled,
   validateClipDuration,
+  waitForVelvetReady,
 } from './velvetVoice';
 
 function makeStorage() {
@@ -269,5 +272,105 @@ describe('VelvetVoice voice command auto-implement', () => {
       expect(failed.error).toMatch(/after 3 attempts/);
       expect(failed.error).not.toContain('<!DOCTYPE');
     }
+  });
+
+  it('uses a long Render warm-up schedule (10 attempts, ~90s health poll) and reports waking status', async () => {
+    expect(VELVET_CLONE_RETRY_DELAYS_MS.length).toBeGreaterThanOrEqual(8);
+    expect(VELVET_CLONE_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(80_000);
+    expect(VELVET_WARMUP_MAX_WAIT_MS).toBeGreaterThanOrEqual(90_000);
+
+    const seen: string[] = [];
+    const progress: string[] = [];
+    let healthCount = 0;
+    globalThis.fetch = vi.fn(async (url: string) => {
+      seen.push(String(url));
+      if (String(url).endsWith('/health')) {
+        healthCount += 1;
+        if (healthCount === 1) {
+          return { ok: false, status: 503, json: async () => ({}) } as unknown as Response;
+        }
+        return { ok: true, status: 200, json: async () => ({ status: 'ok' }) } as unknown as Response;
+      }
+      if (String(url).endsWith('/voices')) {
+        const modelLoaded = healthCount >= 3;
+        return { ok: true, status: 200, json: async () => ({ model_loaded: modelLoaded }) } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            voice_id: 'warm-voice-1',
+            voice_name: 'Warm Voice',
+            voice_type: 'cloned',
+            audio_base64: btoa('RIFFfakewavdata'),
+          }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const warm = await waitForVelvetReady(DEFAULT_VELVET_BACKEND_URL, {
+      maxWaitMs: 5000,
+      retryDelaysMs: [0, 0, 0],
+      onProgress: (m) => progress.push(m),
+    });
+    expect(warm.ok).toBe(true);
+    expect(warm.attempts).toBe(3);
+    expect(progress[0]).toBe('Waking up VelvetVoice server...');
+    expect(progress.some((m) => m.includes('model loading'))).toBe(true);
+
+    // waitForWarmup polls /health before sending the multipart clone upload.
+    seen.length = 0;
+    progress.length = 0;
+    const res = await implementVoiceClip(new Blob([new Uint8Array(1024)], { type: 'audio/wav' }), {
+      name: 'Warm Voice',
+      consent: true,
+      waitForWarmup: true,
+      warmupMaxWaitMs: 5000,
+      warmupRetryDelaysMs: [0],
+      retryDelaysMs: [0],
+      onProgress: (m) => progress.push(m),
+    });
+    expect(res.ok).toBe(true);
+    expect(seen[0]).toMatch(/\/health$/);
+    expect(seen[seen.length - 1]).toMatch(/\/tts\/clone\?response_format=json$/);
+    expect(progress.some((m) => m.includes('Waking up VelvetVoice server...'))).toBe(true);
+  });
+
+  it('keeps retrying beyond 4 attempts while Render says model is warming up', async () => {
+    let calls = 0;
+    const progress: string[] = [];
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      if (calls <= 5) {
+        return {
+          ok: false,
+          status: 503,
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ detail: 'VelvetVoice model is warming up — retry in a few seconds' }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            voice_id: 'after-warmup-1',
+            voice_name: 'After Warmup',
+            voice_type: 'cloned',
+            audio_base64: btoa('RIFFfakewavdata'),
+          }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const res = await implementVoiceClip(new Blob([new Uint8Array(1024)], { type: 'audio/wav' }), {
+      name: 'After Warmup',
+      consent: true,
+      retryDelaysMs: [0, 0, 0, 0, 0, 0],
+      onProgress: (m) => progress.push(m),
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toBe(6);
+    expect(progress[0]).toContain('Waking up VelvetVoice server...');
+    expect(progress[0]).toContain('retry 1/6');
   });
 });

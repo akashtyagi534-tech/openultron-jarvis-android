@@ -372,12 +372,16 @@ export function VoiceLabPanel() {
       return;
     }
     setBusy('clone');
+    setStatus('Waking up VelvetVoice server...');
     setVelvetConsent(true);
     const targetLabel = targetAgent === 'all' ? 'Jarvis + sab agents' : `${targetAgent} agent`;
     const res = await implementVoiceClip(clip.blob, {
       name: voiceName.trim() || clip.name || 'My Voice',
+      fileName: clip.name,
       consent: true,
       previewText: VELVET_DEFAULT_TEST_TEXT,
+      waitForWarmup: true,
+      onProgress: (message) => setStatus(message),
       ...(targetAgent === 'all' ? { assignToAll: true } : { agentId: targetAgent }),
     });
     setBusy(null);
@@ -403,8 +407,11 @@ export function VoiceLabPanel() {
       return;
     }
     setBusy('design');
+    setStatus('Waking up VelvetVoice server...');
     const res = await designVelvetVoice(designDesc, {
       name: designName.trim() || undefined,
+      waitForWarmup: true,
+      onProgress: (message) => setStatus(message),
       ...(targetAgent === 'all' ? { assignToAll: true } : { agentId: targetAgent }),
     });
     setBusy(null);

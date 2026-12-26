@@ -48,7 +48,7 @@ export type WorldAgentState = {
 export type AgentMemoryEntry = {
   id: string;
   agentId: AgentId;
-  kind: 'relationship' | 'preference' | 'summary' | 'note';
+  kind: 'relationship' | 'preference' | 'summary' | 'note' | 'skill';
   subject?: string;
   content: string;
   updatedAt: number;
@@ -65,6 +65,10 @@ export type WorldArtifact = {
   accent: string;
   riskLevel: RiskLevel;
   createdAt: number;
+  sourceUrl?: string;
+  sourceType?: 'github' | 'website';
+  proposedBranch?: string;
+  reviewStatus?: 'pending_review' | 'approved' | 'rejected';
 };
 
 export type RoomMessage = {
@@ -74,7 +78,7 @@ export type RoomMessage = {
   senderName: string;
   accent: string;
   room: VirtualRoomId;
-  action: WorldAgentAction | 'user_broadcast' | 'user_task' | 'system';
+  action: WorldAgentAction | 'user_broadcast' | 'user_task' | 'learn_skill' | 'system';
   replyTo?: string;
   mentions?: string[];
   text: string;

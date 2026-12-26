@@ -36,8 +36,11 @@ export const VELVET_ALLOWED_UPLOAD_EXTS = [
   '.aac',
   '.mp4',
 ] as const;
-/** Backoff between clone attempts when Render is warming up / restarting. */
-export const VELVET_CLONE_RETRY_DELAYS_MS = [1500, 3500, 7000] as const;
+/** Backoff between clone attempts when Render is warming up / restarting (~88s across 10 attempts). */
+export const VELVET_CLONE_RETRY_DELAYS_MS = [3000, 5000, 7000, 9000, 10000, 12000, 12000, 15000, 15000] as const;
+/** Progressive health-poll schedule used to wake a sleeping Render free instance before cloning. */
+export const VELVET_WARMUP_MAX_WAIT_MS = 90_000;
+export const VELVET_WARMUP_RETRY_DELAYS_MS = [2500, 4000, 6000, 8000, 10000, 10000, 12000] as const;
 export const VELVET_DEFAULT_TEST_TEXT = 'Namaste! Ab main aapki nayi awaaz mein baat kar raha hoon.';
 export const VELVET_TEST_SAMPLES: Array<{ label: string; lang: 'hi' | 'hinglish' | 'en'; text: string }> = [
   { label: 'हिंदी', lang: 'hi', text: 'नमस्ते! अब मैं आपकी नई आवाज़ में बात कर रहा हूँ।' },
@@ -506,7 +509,7 @@ function cloneFailureMessage(info: ResponseErrorInfo, attempts: number): string 
   const tried = attempts > 1 ? ` after ${attempts} attempts` : '';
   const low = info.message.toLowerCase();
   if (/warming up|model.*warm/.test(low)) {
-    return `${info.message}${tried}. Render free instance ko warm hone do (~30–50s), phir Upload & Clone Voice dobara tap karo.`;
+    return `${info.message}${tried}. Render free instance abhi bhi wake/load ho raha hai — ~30s wait karke Upload & Clone Voice dobara tap karo.`;
   }
   if (/html 50[234]|502|503|504/.test(low) && /html|gateway|restarting|unavailable/.test(low)) {
     return `${info.message}${tried}. Render free instance restart ho raha hoga — 10–20s wait karke dobara try karo.`;
@@ -544,6 +547,58 @@ export async function checkVelvetHealth(baseUrl = getVelvetBackendUrl()): Promis
     return { ok: json.status === 'ok', status, url, ...(modelLoaded !== undefined ? { modelLoaded } : {}) };
   } catch (e) {
     return { ok: false, status: errMsg(e), url };
+  }
+}
+
+export type VelvetWarmupResult = {
+  ok: boolean;
+  health: VelvetHealth;
+  attempts: number;
+  waitedMs: number;
+};
+
+/**
+ * Poll `/health` (+ `/voices` `model_loaded`) with backoff for up to ~90s so
+ * Render free instances can wake and finish loading VelvetVoice before upload.
+ */
+export async function waitForVelvetReady(
+  baseUrl = getVelvetBackendUrl(),
+  opts: {
+    maxWaitMs?: number;
+    retryDelaysMs?: readonly number[];
+    onProgress?: (message: string) => void;
+  } = {},
+): Promise<VelvetWarmupResult> {
+  const url = baseUrl.trim().replace(/\/+$/, '') || DEFAULT_VELVET_BACKEND_URL;
+  const maxWaitMs = Math.max(0, opts.maxWaitMs ?? VELVET_WARMUP_MAX_WAIT_MS);
+  const delays = opts.retryDelaysMs && opts.retryDelaysMs.length ? opts.retryDelaysMs : VELVET_WARMUP_RETRY_DELAYS_MS;
+  const startedAt = Date.now();
+  const deadline = startedAt + maxWaitMs;
+  let attempts = 0;
+  let lastHealth: VelvetHealth = { ok: false, status: 'starting', url };
+
+  opts.onProgress?.('Waking up VelvetVoice server...');
+  while (true) {
+    attempts += 1;
+    lastHealth = await checkVelvetHealth(url);
+    const ready = lastHealth.ok && lastHealth.modelLoaded !== false;
+    if (ready) {
+      return { ok: true, health: lastHealth, attempts, waitedMs: Date.now() - startedAt };
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return { ok: false, health: lastHealth, attempts, waitedMs: Date.now() - startedAt };
+    }
+    const baseDelay = delays[Math.min(attempts - 1, delays.length - 1)] ?? 8000;
+    const waitMs = Math.min(baseDelay, remainingMs);
+    const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    const detail = lastHealth.ok
+      ? `model loading (${elapsedSec}s)`
+      : `${lastHealth.status} (${elapsedSec}s)`;
+    opts.onProgress?.(
+      `Waking up VelvetVoice server... ${detail} — checking again in ${Math.max(1, Math.ceil(waitMs / 1000))}s`,
+    );
+    await sleep(waitMs);
   }
 }
 
@@ -595,6 +650,12 @@ export type ImplementVoiceOptions = {
   fileName?: string;
   /** Called with readable retry status while Render is warming up/restarting. */
   onProgress?: (message: string) => void;
+  /** Poll `/health` (+ `model_loaded`) first so Render wakes before heavy multipart upload. */
+  waitForWarmup?: boolean;
+  /** Override max health warm-up wait duration in ms (default 90s). */
+  warmupMaxWaitMs?: number;
+  /** Override warm-up poll backoff schedule (tests). */
+  warmupRetryDelaysMs?: readonly number[];
   /** Override backoff schedule (tests). */
   retryDelaysMs?: readonly number[];
   maxAttempts?: number;
@@ -603,7 +664,8 @@ export type ImplementVoiceOptions = {
 /**
  * Clone the clip on Render VelvetVoice (`POST /tts/clone?response_format=json`),
  * uploaded as streamed multipart/form-data (much lower RAM than base64 JSON),
- * retrying readable 502/503/504/warming-up errors, then save the named profile
+ * optionally waking Render via `/health` first (up to 90s), retrying readable
+ * 502/503/504/warming-up errors (up to 10 attempts), then save the named profile
  * locally and make it active (all agents by default, or a single agent).
  */
 export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions = {}): Promise<ImplementVoiceResult> {
@@ -614,6 +676,18 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
   const base = (opts.baseUrl || getVelvetBackendUrl()).replace(/\/+$/, '');
   const delays = opts.retryDelaysMs && opts.retryDelaysMs.length ? opts.retryDelaysMs : VELVET_CLONE_RETRY_DELAYS_MS;
   const maxAttempts = Math.max(1, opts.maxAttempts ?? delays.length + 1);
+  if (opts.waitForWarmup) {
+    const warm = await waitForVelvetReady(base, {
+      maxWaitMs: opts.warmupMaxWaitMs ?? VELVET_WARMUP_MAX_WAIT_MS,
+      retryDelaysMs: opts.warmupRetryDelaysMs,
+      onProgress: opts.onProgress,
+    });
+    if (warm.ok) {
+      opts.onProgress?.('VelvetVoice server ready — uploading & cloning voice...');
+    } else {
+      opts.onProgress?.('VelvetVoice server still waking up — attempting upload with auto-retry...');
+    }
+  }
   let lastInfo: ResponseErrorInfo = { message: 'Voice clone failed', retryable: false, status: 0 };
   let attempts = 0;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -653,10 +727,12 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
       const info = errorInfoFromException(e);
       lastInfo = info;
       if (!info.retryable || attempt >= maxAttempts) break;
-      const backoff = delays[Math.min(attempt - 1, delays.length - 1)] ?? 3000;
+      const backoff = delays[Math.min(attempt - 1, delays.length - 1)] ?? 5000;
       const waitMs = info.retryAfterMs !== undefined ? Math.min(Math.max(backoff, info.retryAfterMs), 15000) : backoff;
+      const isWarming = /warming up|model.*warm|50[234]|unavailable|restarting/i.test(info.message);
+      const prefix = isWarming ? 'Waking up VelvetVoice server... ' : '';
       opts.onProgress?.(
-        `${info.message} — retry ${attempt}/${maxAttempts - 1} in ${Math.max(1, Math.ceil(waitMs / 1000))}s…`,
+        `${prefix}${info.message} — retry ${attempt}/${maxAttempts - 1} in ${Math.max(1, Math.ceil(waitMs / 1000))}s…`,
       );
       await sleep(waitMs);
     }
@@ -666,12 +742,27 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
 
 export async function designVelvetVoice(
   description: string,
-  opts: { name?: string; text?: string; baseUrl?: string; assignToAll?: boolean; agentId?: string } = {},
+  opts: {
+    name?: string;
+    text?: string;
+    baseUrl?: string;
+    assignToAll?: boolean;
+    agentId?: string;
+    onProgress?: (message: string) => void;
+    waitForWarmup?: boolean;
+  } = {},
 ): Promise<ImplementVoiceResult> {
   const desc = description.trim();
   if (!desc) return { ok: false, error: 'Voice description likho (e.g. "warm Hindi female, soft and playful").' };
   const previewText = (opts.text || VELVET_DEFAULT_TEST_TEXT).trim();
   const base = (opts.baseUrl || getVelvetBackendUrl()).replace(/\/+$/, '');
+  if (opts.waitForWarmup) {
+    const warm = await waitForVelvetReady(base, {
+      maxWaitMs: VELVET_WARMUP_MAX_WAIT_MS,
+      onProgress: opts.onProgress,
+    });
+    if (warm.ok) opts.onProgress?.('VelvetVoice server ready — designing voice...');
+  }
   try {
     const resp = await fetchWithTimeout(
       `${base}/tts/design?response_format=json`,
