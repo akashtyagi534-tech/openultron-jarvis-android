@@ -30,6 +30,7 @@ import { speakAsAgent, stopAgentSpeech } from '../elevenlabs';
 import { getActiveAgentId, getAgent, type AgentId } from '../agents/registry';
 import { parseCommand, yesNo } from './commands';
 import { autocorrectTranscriptText } from './autocorrect';
+import { transliterateDevanagariToHinglish } from './transliterate';
 import {
   clearIncidentOnSuccess,
   createProChecklist,
@@ -112,6 +113,7 @@ export class VoiceLoop {
   private wake = true;
   private handle?: PluginListenerHandle;
   private partialHandle?: PluginListenerHandle;
+  private bargeInHandle?: PluginListenerHandle;
   private liveHandle?: PluginListenerHandle;
   private lastEarlyOpen = { app: '', at: 0 };
   private lastProcessed = { text: '', at: 0 };
@@ -186,6 +188,16 @@ export class VoiceLoop {
       this.partialHandle = undefined;
     }
     try {
+      // Continuous full-duplex barge-in: user started talking while TTS was playing.
+      this.bargeInHandle = await UltronAutomation.addListener('bargeIn', () => {
+        stopAgentSpeech();
+        this.overlay('Sun raha hoon…');
+        if (this.running) this.set({ state: 'listening' });
+      });
+    } catch {
+      this.bargeInHandle = undefined;
+    }
+    try {
       // Pro Mode live queue status: short "Step 2/5: ..." line on overlay/HUD.
       this.liveHandle = await UltronAutomation.addListener('liveStatus', (e) => {
         const line = (e?.status || '').trim();
@@ -201,12 +213,15 @@ export class VoiceLoop {
   private async detach(): Promise<void> {
     const h = this.handle;
     const ph = this.partialHandle;
+    const bh = this.bargeInHandle;
     const lh = this.liveHandle;
     this.handle = undefined;
     this.partialHandle = undefined;
+    this.bargeInHandle = undefined;
     this.liveHandle = undefined;
     await h?.remove().catch(() => undefined);
     await ph?.remove().catch(() => undefined);
+    await bh?.remove().catch(() => undefined);
     await lh?.remove().catch(() => undefined);
   }
 
@@ -583,16 +598,17 @@ export class VoiceLoop {
       // Explicit WhatsApp send commands: type in the verified chat entry box
       // (:id/entry first, visible EditText fallback) and auto-send 500ms later.
       if (parsed.kind === 'whatsapp' && parsed.to && parsed.message && parsed.send) {
+        const latinMessage = transliterateDevanagariToHinglish(parsed.message);
         this.activeProfile = selectExecutionProfile({ command: text, hasMultiStep: true });
         let waChecklist = createProChecklist(text, [
           { action: 'OPEN_WHATSAPP' },
           { action: 'FIND_AND_CLICK', text: parsed.to },
-          { action: 'TYPE_IN_BOX', text: parsed.message, box: 'message' },
+          { action: 'TYPE_IN_BOX', text: latinMessage, box: 'message' },
           { action: 'CLICK_SEND' },
         ], parsed.to);
         const res = await UltronAutomation.whatsappCompose({
           to: parsed.to,
-          message: parsed.message,
+          message: latinMessage,
           autoSend: true,
         });
         const typedOk = !res || res.typed !== false;

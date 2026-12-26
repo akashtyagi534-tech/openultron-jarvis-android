@@ -886,6 +886,138 @@ public class UltronAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    private boolean verifySubtreeContainsQuery(AccessibilityNodeInfo node, String query) {
+        if (node == null || query == null || query.trim().isEmpty()) return false;
+        String qCompact = compactNorm(query);
+        String qLow = query.trim().toLowerCase(Locale.ROOT);
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(node);
+        int guard = 0;
+        while (!stack.isEmpty() && guard++ < 60) {
+            AccessibilityNodeInfo cur = stack.remove(stack.size() - 1);
+            if (cur == null) continue;
+            String txt = cur.getText() == null ? "" : cur.getText().toString().trim();
+            String desc = cur.getContentDescription() == null ? "" : cur.getContentDescription().toString().trim();
+            if (!txt.isEmpty() && (txt.toLowerCase(Locale.ROOT).contains(qLow)
+                    || (!qCompact.isEmpty() && compactNorm(txt).contains(qCompact)))) {
+                return true;
+            }
+            if (!desc.isEmpty() && (desc.toLowerCase(Locale.ROOT).contains(qLow)
+                    || (!qCompact.isEmpty() && compactNorm(desc).contains(qCompact)))) {
+                return true;
+            }
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                try {
+                    stack.add(cur.getChild(i));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Exact verified node click: refreshes the matched node right before dispatch,
+     * confirms its text still matches `query` (never clicks a stale neighbor row),
+     * restricts clickable ancestor walk to a single row container (height <= 28% screen),
+     * and falls back to the EXACT matched text node's center coordinates.
+     */
+    private boolean clickExactVerifiedNode(AccessibilityNodeInfo matchedNode, String query) {
+        if (matchedNode == null) return false;
+        try {
+            matchedNode.refresh();
+        } catch (Exception ignored) {
+        }
+        if (isSensitiveSelfOrParent(matchedNode)) {
+            recordNativeIncident("click_exact", query == null ? "" : query,
+                    "Blocked sensitive node by PortalSafetyGuard.", "safety_net", "resource_id");
+            return false;
+        }
+        Rect nodeBounds = new Rect();
+        if (!isNodeVisibleAndUsable(matchedNode, nodeBounds)) return false;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        if (nodeBounds.bottom <= 0 || nodeBounds.top >= screenH
+                || nodeBounds.right <= 0 || nodeBounds.left >= screenW) {
+            return false;
+        }
+        if (query != null && !query.trim().isEmpty() && !verifySubtreeContainsQuery(matchedNode, query)) {
+            recordNativeIncident("click_exact", query,
+                    "Node text changed before click (stale row rejected).", "safety_net", "text_desc");
+            return false;
+        }
+        AccessibilityNodeInfo rowClickable = null;
+        int maxRowHeight = Math.round(screenH * 0.28f);
+        AccessibilityNodeInfo p = matchedNode;
+        for (int i = 0; p != null && i < 4; i++, p = p.getParent()) {
+            try {
+                p.refresh();
+            } catch (Exception ignored) {
+            }
+            if (PortalSafetyGuard.isSensitiveNode(p)) {
+                recordNativeIncident("click_exact", query == null ? "" : query,
+                        "Blocked sensitive ancestor by PortalSafetyGuard.", "safety_net", "resource_id");
+                return false;
+            }
+            if (p.isClickable() && p.isEnabled() && p.isVisibleToUser()) {
+                Rect pr = new Rect();
+                p.getBoundsInScreen(pr);
+                if (pr.width() > 0 && pr.height() > 0 && pr.height() <= maxRowHeight
+                        && (query == null || query.trim().isEmpty() || verifySubtreeContainsQuery(p, query))) {
+                    rowClickable = p;
+                    break;
+                }
+            }
+        }
+        // Save exact text node bounds (never a bloated parent container).
+        if (query != null && !query.trim().isEmpty()) {
+            rememberBounds(activePackage(), query, nodeBounds);
+        }
+        int cx = Math.max(nodeBounds.left + 2, Math.min(nodeBounds.right - 2, nodeBounds.centerX()));
+        int cy = Math.max(nodeBounds.top + 2, Math.min(nodeBounds.bottom - 2, nodeBounds.centerY()));
+        if (rowClickable != null && rowClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            clearNativeIncident();
+            return true;
+        }
+        // Fallback: dispatch tap directly at the EXACT matched text node's live center.
+        boolean ok = dispatchTapGesture(cx, cy);
+        if (ok) clearNativeIncident();
+        return ok;
+    }
+
+    /** Instant non-blocking swipe helper (skips cursor latch & full-tree findScrollable walks). */
+    public boolean performFastSwipe(String direction) {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        Path path = new Path();
+        if ("left".equalsIgnoreCase(direction)) {
+            float y = h * 0.50f;
+            path.moveTo(w * 0.18f, y);
+            path.lineTo(w * 0.82f, y);
+        } else if ("right".equalsIgnoreCase(direction)) {
+            float y = h * 0.50f;
+            path.moveTo(w * 0.82f, y);
+            path.lineTo(w * 0.18f, y);
+        } else if ("up".equalsIgnoreCase(direction) || "prev".equalsIgnoreCase(direction)) {
+            float x = w * 0.50f;
+            path.moveTo(x, h * 0.25f);
+            path.lineTo(x, h * 0.78f);
+        } else {
+            float x = w * 0.50f;
+            path.moveTo(x, h * 0.74f);
+            path.lineTo(x, h * 0.26f);
+        }
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 260))
+                .build();
+        return dispatchGesture(gesture, null, null);
+    }
+
+    /** Instant native GLOBAL_ACTION_BACK (zero LLM / WebView / cursor delay). */
+    public boolean performFastBack() {
+        return performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
     /**
      * XML-first tap with PortalSafetyGuard pre-execution check and clean
      * GestureDescription coordinate fallback for custom Canvas / Flutter / Compose UI.
@@ -909,7 +1041,10 @@ public class UltronAccessibilityService extends AccessibilityService {
                 return out;
             }
             if (check.status == PreCheckStatus.PASS && check.node != null) {
-                if (clickSelfOrParent(check.node)) {
+                boolean exactOk = (text != null && !text.trim().isEmpty())
+                        ? clickExactVerifiedNode(check.node, text)
+                        : clickSelfOrParent(check.node);
+                if (exactOk) {
                     clearNativeIncident();
                     out.put("ok", true);
                     out.put("via", check.strategy);
@@ -917,18 +1052,20 @@ public class UltronAccessibilityService extends AccessibilityService {
                     out.put("healedY", check.healedY);
                     return out;
                 }
-                if (check.healedX >= 0 && check.healedY >= 0 && tap(check.healedX, check.healedY)) {
-                    clearNativeIncident();
-                    out.put("ok", true);
-                    out.put("via", "coordinate");
-                    out.put("healedX", check.healedX);
-                    out.put("healedY", check.healedY);
-                    return out;
+                if (text == null || text.trim().isEmpty()) {
+                    if (check.healedX >= 0 && check.healedY >= 0 && tap(check.healedX, check.healedY)) {
+                        clearNativeIncident();
+                        out.put("ok", true);
+                        out.put("via", "coordinate");
+                        out.put("healedX", check.healedX);
+                        out.put("healedY", check.healedY);
+                        return out;
+                    }
                 }
-                recordNativeIncident("tap", label, "Node matched but click & gesture dispatch failed.", "exec_error", check.strategy);
+                recordNativeIncident("tap", label, "Node matched but verified click failed (row rejected or gesture failed).", "exec_error", check.strategy);
                 out.put("ok", false);
                 out.put("via", "none");
-                out.put("reason", "Node matched but click & gesture dispatch failed.");
+                out.put("reason", "Node matched but verified click failed.");
                 out.put("incident", getLastIncident());
                 return out;
             }
@@ -1669,28 +1806,37 @@ public class UltronAccessibilityService extends AccessibilityService {
         Rect bounds;
     }
 
-    private void scoreContactNodes(AccessibilityNodeInfo n, String lowQuery, ScoredNode best, int depth) {
+    private void scoreContactNodes(AccessibilityNodeInfo n, String lowQuery, ScoredNode best, int screenW, int screenH, int depth) {
         if (n == null || depth > 40) return;
         try {
-            if (!n.isEditable()) {
+            if (!n.isEditable() && n.isVisibleToUser() && n.isEnabled()) {
                 Rect r = new Rect();
                 n.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0 && !isHeaderOrSearchNode(n, r)) {
+                boolean onScreen = r.width() > 0 && r.height() > 0
+                        && r.bottom > 0 && r.top < screenH
+                        && r.right > 0 && r.left < screenW;
+                if (onScreen && !isHeaderOrSearchNode(n, r)) {
                     String txt = n.getText() == null ? "" : n.getText().toString().trim();
                     String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
                     String label = !txt.isEmpty() ? txt : desc;
-                    if (!label.isEmpty()) {
-                        String low = label.toLowerCase();
+                    if (!label.isEmpty() && r.height() <= Math.round(screenH * 0.22f)) {
+                        String low = label.toLowerCase(Locale.ROOT);
+                        String cLabel = compactNorm(label);
+                        String cQuery = compactNorm(lowQuery);
                         int score = 0;
-                        if (low.equals(lowQuery)) score = 100;
-                        else if (low.startsWith(lowQuery + " ") || low.startsWith(lowQuery)) score = 80;
-                        else if (low.contains(" " + lowQuery + " ") || low.endsWith(" " + lowQuery)) score = 68;
-                        else if (low.contains(lowQuery)) score = 45;
-                        if (score > 0) {
-                            String idLow = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase();
+                        if (low.equals(lowQuery) || (!cQuery.isEmpty() && cLabel.equals(cQuery))) score = 120;
+                        else if (low.startsWith(lowQuery + " ") || low.startsWith(lowQuery + ",")) score = 95;
+                        else if (low.startsWith(lowQuery) || (!cQuery.isEmpty() && cLabel.startsWith(cQuery))) score = 82;
+                        else if (low.contains(" " + lowQuery + " ") || low.endsWith(" " + lowQuery)) score = 70;
+                        else if (low.contains(lowQuery) || (cQuery.length() >= 3 && cLabel.contains(cQuery))) score = 48;
+                        if (score > 0 && !isSensitiveSelfOrParent(n)) {
+                            String idLow = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase(Locale.ROOT);
                             if (isContactRowId(idLow)) score += 20;
+                            // Prefer exact compact text node (shorter label = tighter row title, avoids message snippet rows).
+                            if (label.length() > lowQuery.length() + 30) score -= 24;
+                            if (!txt.isEmpty()) score += 4;
                             if (n.isClickable() || hasClickableParent(n)) score += 5;
-                            if (score > best.score) {
+                            if (score > best.score || (score == best.score && best.bounds != null && r.height() < best.bounds.height())) {
                                 best.score = score;
                                 best.node = n;
                                 best.bounds = r;
@@ -1700,24 +1846,22 @@ public class UltronAccessibilityService extends AccessibilityService {
                 }
             }
             for (int i = 0; i < n.getChildCount(); i++) {
-                scoreContactNodes(n.getChild(i), lowQuery, best, depth + 1);
+                scoreContactNodes(n.getChild(i), lowQuery, best, screenW, screenH, depth + 1);
             }
         } catch (Exception ignored) {
         }
     }
 
-    /** Order-Bot contact search row selector: exact > startsWith > word match > contains; skips search input & headers. */
+    /** Order-Bot contact search row selector: exact visible node, verified before dispatch, rejects neighbor rows. */
     public boolean tapBestContactRow(String query) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || query == null || query.trim().isEmpty()) return false;
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
         ScoredNode best = new ScoredNode();
-        scoreContactNodes(root, query.trim().toLowerCase(), best, 0);
+        scoreContactNodes(root, query.trim().toLowerCase(Locale.ROOT), best, screenW, screenH, 0);
         if (best.node == null) return false;
-        if (clickSelfOrParent(best.node)) return true;
-        if (best.bounds != null && best.bounds.width() > 0 && best.bounds.height() > 0) {
-            return tap(best.bounds.centerX(), best.bounds.centerY());
-        }
-        return false;
+        return clickExactVerifiedNode(best.node, query.trim());
     }
 
     /** Tap WhatsApp's search bar using view IDs first, then common labels and descriptions. */
@@ -1845,8 +1989,10 @@ public class UltronAccessibilityService extends AccessibilityService {
         return findFirstVisibleEditable(root, 0);
     }
 
-    /** Focus the bottom chat composer (never the top search box), type/paste message, verify, and clear clipboard. */
-    public boolean focusAndTypeMessageBox(String text) {
+    /** Focus the bottom chat composer (never the top search box), transliterate Devanagari -> Hinglish, type/paste message, verify, and clear clipboard. */
+    public boolean focusAndTypeMessageBox(String rawText) {
+        final String text = DevanagariTransliterator.toHinglish(rawText);
+        if (text.isEmpty()) return false;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) {
             recordNativeIncident("type_message", "composer", "Live window tree unavailable.", "safety_net", "resource_id");
@@ -1907,7 +2053,8 @@ public class UltronAccessibilityService extends AccessibilityService {
      * :id/entry first (fallback: first visible EditText / ACTION_SET_TEXT
      * editable node), verify the text, then auto-send 500ms later.
      */
-    public boolean typeWhatsAppAndAutoSend(String contact, String message) {
+    public boolean typeWhatsAppAndAutoSend(String contact, String rawMessage) {
+        final String message = DevanagariTransliterator.toHinglish(rawMessage);
         if (message == null || message.trim().isEmpty()) return false;
         if (!ensureWhatsAppActive()) return false;
         if (!isWhatsAppChatOpen()) return false;
@@ -2426,10 +2573,15 @@ public class UltronAccessibilityService extends AccessibilityService {
     private void scoreClickNode(AccessibilityNodeInfo n, String lowQuery, ScoredNode best, int depth) {
         if (n == null || depth > 40) return;
         try {
-            if (!n.isEditable()) {
+            if (!n.isEditable() && n.isVisibleToUser() && n.isEnabled()) {
+                int screenH = getResources().getDisplayMetrics().heightPixels;
+                int screenW = getResources().getDisplayMetrics().widthPixels;
                 Rect r = new Rect();
                 n.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0 && !isHeaderOrSearchNode(n, r)) {
+                boolean onScreen = r.width() > 0 && r.height() > 0
+                        && r.bottom > 0 && r.top < screenH
+                        && r.right > 0 && r.left < screenW;
+                if (onScreen && !isHeaderOrSearchNode(n, r)) {
                     String txt = n.getText() == null ? "" : n.getText().toString().trim();
                     String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
                     String label = !txt.isEmpty() ? txt : desc;
@@ -3057,8 +3209,9 @@ public class UltronAccessibilityService extends AccessibilityService {
 
             if (cmd.contains("back") || cmd.contains("baith jao") || cmd.contains("beg jao")
                     || cmd.contains("beck jao") || cmd.contains("bech jao")
-                    || cmd.contains("बैक") || cmd.contains("बैठ जाओ") || cmd.contains("पीछे")) {
-                boolean ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+                    || cmd.contains("peeche") || cmd.contains("piche") || cmd.contains("wapas")
+                    || cmd.contains("बैक") || cmd.contains("बैठ जाओ") || cmd.contains("पीछे") || cmd.contains("वापस")) {
+                boolean ok = performFastBack();
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_back", "BACK", "Android refused BACK action.", "exec_error", "action");
                 out.put("handled", true);
@@ -3096,7 +3249,7 @@ public class UltronAccessibilityService extends AccessibilityService {
             if (wantsLeft) {
                 // "swipe left" drags right->left (reveals right); plain "left"/"baaye" reveals left.
                 String dir = cmd.contains("swipe left") ? "right" : "left";
-                boolean ok = horizontalSwipe(dir);
+                boolean ok = performFastSwipe(dir);
                 String act = "left".equals(dir) ? "SCROLL_LEFT" : "SCROLL_RIGHT";
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_left", act, "Left swipe gesture failed.", "exec_error", "coordinate");
@@ -3111,7 +3264,7 @@ public class UltronAccessibilityService extends AccessibilityService {
             }
             if (wantsRight) {
                 String dir = cmd.contains("swipe right") ? "left" : "right";
-                boolean ok = horizontalSwipe(dir);
+                boolean ok = performFastSwipe(dir);
                 String act = "right".equals(dir) ? "SCROLL_RIGHT" : "SCROLL_LEFT";
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_right", act, "Right swipe gesture failed.", "exec_error", "coordinate");
@@ -3125,9 +3278,7 @@ public class UltronAccessibilityService extends AccessibilityService {
                 return out;
             }
             if (isReel) {
-                boolean ok = wantsUp
-                        ? performSwipe(service, 0.22f, 0.78f)
-                        : performSwipe(service, 0.78f, 0.22f);
+                boolean ok = performFastSwipe(wantsUp ? "up" : "down");
                 String act = wantsUp ? "REEL_SWIPE_UP" : "REEL_SWIPE_DOWN";
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_reel", act, "Reel swipe gesture failed.", "exec_error", "coordinate");
@@ -3141,7 +3292,7 @@ public class UltronAccessibilityService extends AccessibilityService {
                 return out;
             }
             if (wantsUp && !cmd.contains("search")) {
-                boolean ok = performSwipe(service, 0.28f, 0.78f);
+                boolean ok = performFastSwipe("up");
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_scroll_up", "scroll_up", "Swipe up gesture failed.", "exec_error", "coordinate");
                 out.put("handled", true);
@@ -3154,7 +3305,7 @@ public class UltronAccessibilityService extends AccessibilityService {
                 return out;
             }
             if (wantsScroll && !cmd.contains("search")) {
-                boolean ok = scroll("forward");
+                boolean ok = performFastSwipe("down");
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_scroll_down", "scroll_down", "Scroll down gesture failed.", "exec_error", "coordinate");
                 out.put("handled", true);
@@ -3481,13 +3632,11 @@ public class UltronAccessibilityService extends AccessibilityService {
             }
             return out;
         }
-        boolean ok = clickSelfOrParent(chosen.node)
-                || (chosen.bounds != null && tap(chosen.bounds.centerX(), chosen.bounds.centerY()));
+        boolean ok = clickExactVerifiedNode(chosen.node, target);
         if (ok) {
-            rememberBounds(activePackage(), target, chosen.bounds);
             clearNativeIncident();
         } else {
-            recordNativeIncident("tap_spatial", target, "Spatial tap dispatch failed.", "exec_error", "coordinate");
+            recordNativeIncident("tap_spatial", target, "Verified spatial tap rejected or dispatch failed.", "exec_error", "text_desc");
         }
         try {
             out.put("ok", ok);

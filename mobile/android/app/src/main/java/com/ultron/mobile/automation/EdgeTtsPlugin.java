@@ -459,7 +459,13 @@ public class EdgeTtsPlugin extends Plugin {
         deleteQuiet(f);
     }
 
-    private void stopActiveResources(String reason) {
+    /** Immediately stop active Edge Neural TTS playback from native code (e.g. barge-in). */
+    public static void stopPlaybackNow() {
+        PLAY_SEQ.incrementAndGet();
+        stopActiveResources("barge_in");
+    }
+
+    private static void stopActiveResources(String reason) {
         SSLSocket s;
         MediaPlayer mp;
         File f;

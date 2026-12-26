@@ -87,6 +87,10 @@ public class UltronAutomationPlugin extends Plugin {
             o.put("text", text);
             notifyListeners("voicePartial", o);
         });
+        JarvisVoiceService.setBargeInHook(() -> {
+            // Immediately tell the web layer to cut Android TTS / VelvetVoice / queues.
+            new Handler(Looper.getMainLooper()).post(() -> notifyListeners("bargeIn", new JSObject()));
+        });
         FloatingOrbService.setStopLoopListener(() -> {
             // Orb STOP pill: immediately cancel any running Pro Mode queue too.
             UltronAccessibilityService running = UltronAccessibilityService.get();
@@ -1344,7 +1348,7 @@ public class UltronAutomationPlugin extends Plugin {
     @PluginMethod
     public void whatsappCompose(PluginCall call) {
         final String to = call.getString("to", "").trim();
-        final String message = call.getString("message", "");
+        final String message = DevanagariTransliterator.toHinglish(call.getString("message", ""));
         final boolean autoSend = Boolean.TRUE.equals(call.getBoolean("autoSend", false));
         final String pkg = whatsappPackage();
         String digits = to.replaceAll("[^0-9]", "");

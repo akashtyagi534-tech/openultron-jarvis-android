@@ -20,6 +20,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -84,8 +85,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static final long SHAKE_FOLLOW_UP_MS = 15_000L;
     private static final long ACTIVE_ACTION_FOLLOW_UP_MS = 20_000L;
     private static final ExecutorService NATIVE_CMD_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService INSTANT_NAV_EXEC = Executors.newSingleThreadExecutor();
     // Paired with JS 100ms tail => ~550ms strict half-duplex cooldown after TTS finishes.
     private static final long TTS_TAIL_BUFFER_MS = 450L;
+    private static final long BARGE_IN_GRACE_MS = 350L;
+    private static final double BARGE_IN_RMS = 1800.0;
+    private static final int BARGE_IN_FRAMES = 3;
 
     public static final String STATE_IDLE = "IDLE";
     public static final String STATE_LISTENING = "LISTENING";
@@ -104,6 +109,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     private static volatile Consumer hook;
     private static volatile Consumer partialHook;
+    private static volatile Runnable bargeInHook;
     private static volatile boolean running;
     private static volatile boolean wakeWord = true;
     private static volatile String lastHeard = "";
@@ -123,6 +129,36 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     public static void setPartialHook(Consumer c) {
         partialHook = c;
+    }
+
+    public static void setBargeInHook(Runnable r) {
+        bargeInHook = r;
+    }
+
+    /** Immediately interrupt TTS playback (native Edge TTS + JS TTS) and switch straight to listening. */
+    public static void triggerBargeIn() {
+        EdgeTtsPlugin.stopPlaybackNow();
+        Runnable cb = bargeInHook;
+        if (cb != null) {
+            try {
+                cb.run();
+            } catch (Exception ignored) {
+            }
+        }
+        speaking = false;
+        JarvisVoiceService svc = instance;
+        if (svc == null) return;
+        svc.handler.post(() -> {
+            if (svc.stopped) return;
+            svc.stopBargeInMonitor();
+            svc.stopQuietGate();
+            svc.releaseRecognizer();
+            svc.followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+            svc.handler.removeCallbacks(svc.restartRunnable);
+            FloatingOrbService.updateHud(assistantName, "Sun raha hoon…", "#22e6ff", true);
+            svc.setVoiceStateInternal(STATE_LISTENING);
+            svc.beginRecognition();
+        });
     }
 
     public static boolean isRunning() {
@@ -201,6 +237,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         svc.handler.post(() -> {
             if (pause) {
                 svc.handler.removeCallbacks(svc.restartRunnable);
+                svc.stopBargeInMonitor();
                 svc.stopQuietGate();
                 svc.releaseRecognizer();
                 svc.abandonFocus();
@@ -374,6 +411,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private volatile int gateFailures;
     private Thread gateThread;
 
+    // Continuous full-duplex barge-in acoustic monitor (active ONLY while speaking == true)
+    private volatile boolean bargeActive;
+    private volatile boolean bargeStop;
+    private volatile AudioRecord bargeRecord;
+    private Thread bargeThread;
+
     // SHAKE mode accelerometer
     private SensorManager sensorManager;
     private boolean sensorRegistered;
@@ -475,6 +518,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     /** Re-arm passive standby after a start request or a mode change. Runs on the main looper. */
     private void applyMode() {
         handler.removeCallbacks(restartRunnable);
+        stopBargeInMonitor();
         stopQuietGate();
         releaseRecognizer();
         unregisterSensor();
@@ -548,20 +592,22 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             setVoiceStateInternal(STATE_SPEAKING);
             handler.removeCallbacks(restartRunnable);
             stopQuietGate();
-            // Strict half-duplex echo guard: destroy recognizer AND release audio focus so
-            // TTS plays cleanly at full volume with zero stuttering or self-echo.
+            // Cut SpeechRecognizer + focus so TTS plays cleanly, while keeping
+            // lightweight AEC barge-in monitoring live so user speech interrupts TTS.
             releaseRecognizer();
             abandonFocus();
+            startBargeInMonitor();
             return;
         }
+        stopBargeInMonitor();
         if (!running || pausedForOneShot) return;
         setVoiceStateInternal(STATE_IDLE);
-        // Strict 450ms native cooldown (+ 100ms JS tail = ~550ms) before passive standby resumes.
+        // Continuously re-arm smoothly after TTS ends (keep warm during active follow-up window).
         if (MODE_SHAKE.equals(listenMode)) {
             if (System.currentTimeMillis() <= followUpUntil) restartLater(TTS_TAIL_BUFFER_MS);
             return;
         }
-        restartLater(TTS_TAIL_BUFFER_MS);
+        restartLater(System.currentTimeMillis() <= followUpUntil ? 180L : TTS_TAIL_BUFFER_MS);
     }
 
     private boolean canRecord() {
@@ -616,7 +662,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             return;
         }
         try {
-            // Release the VAD AudioRecord before the recognizer opens the mic.
+            // Release the barge-in monitor / VAD AudioRecord before the recognizer opens the mic.
+            stopBargeInMonitor();
             stopQuietGate();
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(this);
@@ -848,6 +895,121 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         }
     }
 
+    // ---------------------------------------------------- Full-duplex AEC barge-in monitor
+    private void startBargeInMonitor() {
+        if (bargeActive || stopped || !speaking || pausedForOneShot || !canRecord()) return;
+        if (MODE_SHAKE.equals(listenMode)) return;
+        bargeStop = false;
+        bargeActive = true;
+        final long startedAt = SystemClock.elapsedRealtime();
+        bargeThread = new Thread(() -> {
+            AudioRecord rec = null;
+            AcousticEchoCanceler aec = null;
+            boolean interrupted = false;
+            try {
+                int min = AudioRecord.getMinBufferSize(
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                int bufSize = Math.max(min, 3200);
+                // Prefer VOICE_COMMUNICATION so hardware Acoustic Echo Cancellation dampens TTS.
+                rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    rec.release();
+                    rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                }
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    return;
+                }
+                if (AcousticEchoCanceler.isAvailable()) {
+                    try {
+                        aec = AcousticEchoCanceler.create(rec.getAudioSessionId());
+                        if (aec != null) aec.setEnabled(true);
+                    } catch (Exception ignored) {
+                    }
+                }
+                bargeRecord = rec;
+                rec.startRecording();
+                short[] buf = new short[640]; // 40 ms at 16 kHz
+                short[] ring = new short[16000];
+                int ringPos = 0;
+                int loud = 0;
+                while (!bargeStop && !stopped && speaking && !pausedForOneShot) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n <= 0) break;
+                    for (int k = 0; k < n; k++) {
+                        ring[ringPos] = buf[k];
+                        ringPos = (ringPos + 1) % ring.length;
+                    }
+                    // Ignore initial speaker click / TTS ramp-up so the assistant never self-interrupts.
+                    if (SystemClock.elapsedRealtime() - startedAt < BARGE_IN_GRACE_MS) {
+                        loud = 0;
+                        continue;
+                    }
+                    double sum = 0;
+                    for (int k = 0; k < n; k++) sum += (double) buf[k] * buf[k];
+                    double rms = Math.sqrt(sum / n);
+                    if (rms > BARGE_IN_RMS) {
+                        loud++;
+                        if (loud >= BARGE_IN_FRAMES) {
+                            short[] snap = new short[ring.length];
+                            int first = ring.length - ringPos;
+                            System.arraycopy(ring, ringPos, snap, 0, first);
+                            System.arraycopy(ring, 0, snap, first, ringPos);
+                            if (!SpeakerVerifier.isEnabled(JarvisVoiceService.this)
+                                    || SpeakerVerifier.isBypassActive()
+                                    || !SpeakerVerifier.isEnrolled(JarvisVoiceService.this)
+                                    || SpeakerVerifier.allowCommand(JarvisVoiceService.this, snap)) {
+                                interrupted = true;
+                                break;
+                            }
+                            loud = 0;
+                        }
+                    } else {
+                        loud = 0;
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Barge-in monitor failed", e);
+            } finally {
+                if (aec != null) {
+                    try {
+                        aec.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (rec != null) {
+                    try {
+                        rec.stop();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        rec.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+                bargeRecord = null;
+                bargeActive = false;
+                if (interrupted && !bargeStop && !stopped && speaking) {
+                    triggerBargeIn();
+                }
+            }
+        }, "ultron-barge-in");
+        bargeThread.start();
+    }
+
+    private void stopBargeInMonitor() {
+        bargeStop = true;
+        bargeActive = false;
+        AudioRecord rec = bargeRecord;
+        if (rec != null) {
+            try {
+                rec.stop();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     // ------------------------------------------------------------ SHAKE sensor
     private void registerSensor() {
         if (sensorRegistered) return;
@@ -1015,6 +1177,61 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         return first;
     }
 
+    private boolean tryInstantNavFast(String raw, UltronAccessibilityService acc) {
+        if (raw == null || raw.contains(",") || raw.contains(";")) return false;
+        String cmd = UltronAccessibilityService.normalizeRepeatedPhrase(raw).toLowerCase(Locale.ROOT).trim();
+        if (cmd.isEmpty() || cmd.split("\\s+").length > 6) return false;
+        if (cmd.matches(".*\\b(?:aur|and|then|phir|fir|open|kholo|search|dhoondo|dhoondho|dhundho|send|bhejo|likho|type)\\b.*")) {
+            return false;
+        }
+        final String kind;
+        final String hudMsg;
+        if (cmd.matches("^(?:back|back\\s+jao|go\\s+back|back\\s+karo|peeche|piche|peeche\\s+jao|piche\\s+jao|wapas|wapas\\s+jao|baith\\s+jao|beg\\s+jao|beck\\s+jao|bech\\s+jao|बैक|बैक\\s+जाओ|पीछे|पीछे\\s+जाओ|वापस|वापस\\s+जाओ|बैठ\\s+जाओ)$")) {
+            kind = "back";
+            hudMsg = "Back.";
+        } else if (cmd.matches("^(?:home|go\\s+home|home\\s+jao|home\\s+screen|होम|होम\\s+जाओ)$")) {
+            kind = "home";
+            hudMsg = "Home.";
+        } else if (cmd.matches("^(?:scroll\\s+up|up|upar|upar\\s+scroll|scroll\\s+upar|swipe\\s+down|ऊपर|ऊपर\\s+स्क्रॉल|स्क्रॉल\\s+अप)$")
+                || cmd.matches(".*\\b(?:reel|reels|rell|rells|short|shorts)\\b.*\\b(?:up|upar|prev|previous|pichla|pichli)\\b.*")) {
+            kind = "up";
+            hudMsg = "Upar scroll.";
+        } else if (cmd.matches("^(?:scroll|scroll\\s+down|down|niche|neeche|niche\\s+scroll|neeche\\s+scroll|scroll\\s+niche|scroll\\s+neeche|swipe\\s+up|स्क्रॉल|नीचे|नीचे\\s+स्क्रॉल|स्क्रॉल\\s+डाउन)$")
+                || cmd.matches(".*\\b(?:reel|reels|rell|rells|short|shorts)\\b.*\\b(?:down|niche|neeche|next|agla|agli|scroll)\\b.*")) {
+            kind = "down";
+            hudMsg = "Scroll down.";
+        } else if (cmd.matches("^(?:left|left\\s+scroll|scroll\\s+left|baaye|baayen|swipe\\s+right|लेफ्ट|बाएं)$")) {
+            kind = "left";
+            hudMsg = "Left scroll.";
+        } else if (cmd.matches("^(?:right|right\\s+scroll|scroll\\s+right|daaye|daayen|swipe\\s+left|राइट|दाएं)$")) {
+            kind = "right";
+            hudMsg = "Right scroll.";
+        } else {
+            return false;
+        }
+        acquireCmdWakeLock();
+        INSTANT_NAV_EXEC.execute(() -> {
+            boolean ok;
+            if ("back".equals(kind)) {
+                ok = acc.performFastBack();
+            } else if ("home".equals(kind)) {
+                ok = acc.pressAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);
+            } else {
+                ok = acc.performFastSwipe(kind);
+            }
+            FloatingOrbService.updateHud(assistantName,
+                    ok ? hudMsg : (hudMsg.replace(".", "") + " nahi hua."),
+                    ok ? "#22e6ff" : "#ff5a76", true);
+            followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+            handler.post(() -> {
+                releaseCmdWakeLock();
+                setVoiceStateInternal(STATE_IDLE);
+                if (!stopped && !speaking) restartLater(180L);
+            });
+        });
+        return true;
+    }
+
     private boolean tryOpenAppFromService(String raw) {
         String low = raw == null ? "" : raw.toLowerCase(Locale.ROOT).trim();
         boolean openVerb = low.matches(".*\\b(?:open|kholo|khol\\s*do|launch|chalu\\s*karo|chalao)\\b.*")
@@ -1107,9 +1324,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             return true;
         }
 
-        // 2. Native Java phone-control execution (ZERO WebView dependency!).
-        // Works at full speed over WhatsApp, Instagram, YouTube, Home Screen even when app is backgrounded.
+        // 2. INSTANT native navigation/scroll lane (0ms LLM, 0ms WebView, never blocked by slow searches/compose).
         final UltronAccessibilityService acc = UltronAccessibilityService.get();
+        if (acc != null && tryInstantNavFast(command, acc)) {
+            lastHandledNatively = true;
+            return true;
+        }
         if (acc == null && isLikelyPhoneControlAction(command)) {
             lastHandledNatively = true;
             FloatingOrbService.updateHud(
@@ -1290,6 +1510,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (instance == this) instance = null;
         restoreBeepStreams();
         handler.removeCallbacksAndMessages(null);
+        stopBargeInMonitor();
         stopQuietGate();
         releaseRecognizer();
         abandonFocus();

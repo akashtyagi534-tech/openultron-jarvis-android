@@ -505,7 +505,7 @@ export function matchLocalCommand(raw: string): LocalVoiceAction | null {
       return { kind: 'scroll_down' };
     }
     if (
-      /^(?:back|go\s+back|back\s+jao|back\s+jana|back\s+karo|baith\s+jao|baith|beg\s+jao|beck\s+jao|bech\s+jao|peeche\s+jao|piche\s+jao|peeche\s+chal(?:o)?|piche\s+chal(?:o)?|wapas|wapas\s+jao|wapas\s+chalo|बैक|बैक\s+जाओ|बैठ\s+जाओ|पीछे\s+जाओ|वापस\s+जाओ)$/.test(
+      /^(?:back|go\s+back|back\s+jao|back\s+jana|back\s+karo|baith\s+jao|baith|beg\s+jao|beck\s+jao|bech\s+jao|peeche\s+jao|piche\s+jao|peeche\s+chal(?:o)?|piche\s+chal(?:o)?|wapas|wapas\s+jao|wapas\s+chalo|बैक|बैक\s+जाओ|बैठ\s+जाओ|पीछे|पीछे\s+जाओ|वापस|वापस\s+जाओ)$/.test(
         core,
       )
     ) {

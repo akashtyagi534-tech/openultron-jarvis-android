@@ -193,6 +193,8 @@ describe('localRouter — zero-LLM scroll / navigation / active-app search & typ
     expect(matchLocalCommand('scroll karo')).toEqual({ kind: 'scroll_down' });
     expect(matchLocalCommand('baith jao')).toEqual({ kind: 'back' });
     expect(matchLocalCommand('बैठ जाओ')).toEqual({ kind: 'back' });
+    expect(matchLocalCommand('पीछे')).toEqual({ kind: 'back' });
+    expect(matchLocalCommand('वापस')).toEqual({ kind: 'back' });
   });
 
   it('handles left/right/daaye/baaye swipes, repeated utterances, and spatial likha-hua open phrases', () => {

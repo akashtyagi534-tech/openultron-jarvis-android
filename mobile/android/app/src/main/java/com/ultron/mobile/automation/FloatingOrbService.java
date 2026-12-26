@@ -253,7 +253,7 @@ public class FloatingOrbService extends Service {
                         } else {
                             // Tap-to-interrupt: if assistant is speaking, immediately barge in!
                             if (JarvisVoiceService.isSpeaking()) {
-                                JarvisVoiceService.setSpeaking(false);
+                                JarvisVoiceService.triggerBargeIn();
                             }
                             boolean hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                                     FloatingOrbService.this, android.Manifest.permission.RECORD_AUDIO)
