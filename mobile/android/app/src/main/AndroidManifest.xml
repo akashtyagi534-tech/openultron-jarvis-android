@@ -83,6 +83,16 @@
                 android:value="floating voice assistant orb" />
         </service>
 
+        <!-- Paired-device Remote Command Bridge (explicit owner opt-in, visible persistent notification). -->
+        <service
+            android:name=".automation.RemoteBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="paired device remote command bridge" />
+        </service>
+
         <!-- Android Default Digital Assistant trigger (hold Home / Power / Corner Swipe). -->
         <activity
             android:name=".automation.AssistTriggerActivity"
@@ -144,6 +154,8 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <!-- JARVIS ULTRA Phase 2 (Option B — personal sideload APK, runtime consent +

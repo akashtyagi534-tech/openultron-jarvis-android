@@ -19,6 +19,7 @@ import com.ultron.mobile.automation.CalendarPlugin;
 import com.ultron.mobile.automation.CallsSmsPlugin;
 import com.ultron.mobile.automation.DeviceControlPlugin;
 import com.ultron.mobile.automation.EdgeTtsPlugin;
+import com.ultron.mobile.automation.RemoteBridgePlugin;
 import com.ultron.mobile.automation.RoutinePlugin;
 import com.ultron.mobile.automation.SafFilesPlugin;
 import com.ultron.mobile.automation.SecurityLockPlugin;
@@ -83,6 +84,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UltronPortalPlugin.class);
         registerPlugin(DeviceControlPlugin.class);
         registerPlugin(EdgeTtsPlugin.class);
+        registerPlugin(RemoteBridgePlugin.class);
         registerPlugin(CallsSmsPlugin.class);
         registerPlugin(SafFilesPlugin.class);
         registerPlugin(CalendarPlugin.class);

@@ -11,7 +11,17 @@ import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { buildVideoPrompt, extractVideoFrames, fileToDataUrl } from '../lib/media/attach';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
-import { PhoneHud, useBack, type PhoneLook, type Sheet } from '../components/PhoneHud';
+import { ChatLineContent, PhoneHud, useBack, type Line as HudLine, type PhoneLook, type Sheet } from '../components/PhoneHud';
+import { RemoteBridge } from '../plugins/remoteBridge';
+import {
+  REMOTE_COMMAND_SENT_EVENT,
+  handleIncomingRemoteTask,
+  loadRemoteBridgeConfig,
+  normalizeImageDataUrl,
+  pollRemoteResults,
+  saveRemoteBridgeConfig,
+  syncNativeRemoteBridge,
+} from '../lib/remote/remoteBridge';
 import { AgentsPipelineTab } from '../components/AgentsPipelineTab';
 import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileExtras } from '../components/MobileExtras';
@@ -89,7 +99,7 @@ const REPO = 'github.com/codeWithNitish01/OpenUltron';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = PhoneLook;
-type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
+type Line = HudLine & { meta?: string };
 
 const ACCENTS = {
   ultron: { label: 'Ultron red', c: '#ff2a1f' },
@@ -661,6 +671,80 @@ export function UltronPage() {
     };
     window.addEventListener(VELVET_FALLBACK_EVENT, onVelvetFallback);
     return () => window.removeEventListener(VELVET_FALLBACK_EVENT, onVelvetFallback);
+  }, [say]);
+
+  // Paired-Device Remote Command Bridge: poll completed responses + handle incoming tasks.
+  const seenRemoteIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const cfg0 = loadRemoteBridgeConfig();
+    if (onPhone()) void syncNativeRemoteBridge(cfg0);
+
+    let alive = true;
+    const pollResults = async () => {
+      const cfg = loadRemoteBridgeConfig();
+      if (!cfg.relayUrl || !cfg.deviceId) return;
+      const entries = await pollRemoteResults(cfg, cfg.lastResultAt).catch(() => []);
+      if (!alive || !entries.length) return;
+      let maxAt = cfg.lastResultAt;
+      for (const entry of entries) {
+        if (!entry.commandId || seenRemoteIdsRef.current.has(entry.commandId)) continue;
+        seenRemoteIdsRef.current.add(entry.commandId);
+        const doneAt = entry.result?.completedAt ?? 0;
+        if (doneAt > maxAt) maxAt = doneAt;
+        const imgUrl = normalizeImageDataUrl(entry.result?.imageBase64);
+        const loc = entry.result?.location ?? undefined;
+        say({
+          role: 'ultron',
+          text: entry.result?.statusText || (entry.result?.ok ? 'Remote command completed.' : 'Remote command declined.'),
+          ...(imgUrl ? { imageUrl: imgUrl } : {}),
+          ...(loc ? { location: loc } : {}),
+          remoteFrom: entry.result?.executedBy || entry.targetDeviceId,
+        });
+      }
+      if (maxAt > cfg.lastResultAt) {
+        saveRemoteBridgeConfig({ ...loadRemoteBridgeConfig(), lastResultAt: maxAt });
+      }
+    };
+
+    const onSent = () => {
+      window.setTimeout(() => void pollResults(), 2000);
+      window.setTimeout(() => void pollResults(), 6000);
+    };
+    window.addEventListener(REMOTE_COMMAND_SENT_EVENT, onSent);
+    void pollResults();
+    const timer = window.setInterval(() => void pollResults(), 5000);
+
+    const listenerPromise = onPhone()
+      ? RemoteBridge.addListener('remoteCommandReceived', (ev) => {
+          void handleIncomingRemoteTask(ev, {
+            config: loadRemoteBridgeConfig(),
+            runTask: async (taskText) => {
+              const parsed = parseCommand(taskText, { assistantName: loadJarvisSettings().assistantName });
+              if (parsed.kind === 'remoteCommand') {
+                return { ok: false, statusText: 'Nested remote commands are not allowed.' };
+              }
+              const reply = await runIntent(parsed, {});
+              return {
+                ok: true,
+                statusText: reply.text,
+                needsConfirmation: !!reply.pending,
+              };
+            },
+            captureScreenshot: async () => {
+              const shot = await UltronAutomation.captureScreenBase64?.({ maxWidth: 720, quality: 70 });
+              return shot?.image || null;
+            },
+            submitResult: (res) => RemoteBridge.submitTaskResult(res),
+          });
+        }).catch(() => null)
+      : null;
+
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener(REMOTE_COMMAND_SENT_EVENT, onSent);
+      void listenerPromise?.then((h) => h?.remove()).catch(() => undefined);
+    };
   }, [say]);
   const voiceClipInputRef = useRef<HTMLInputElement | null>(null);
   const handleVoiceClipFile = useCallback(
@@ -2659,10 +2743,12 @@ export function UltronPage() {
           <div ref={logRef} className="jv-log-body" aria-live="polite">
             {!log.some((l) => l.role !== 'system') && <p className="jv-hint">{transcriptStandbyHint(!!settings.autoListen, !!settings.wakeWord)}</p>}
             {log.map((l, i) => (l.role !== 'system' || isIgnoredNote(l.text)) && (
-              <p key={i} className={`jv-line jv-${l.role}`}>
+              <div key={i} className={`jv-line jv-${l.role}`}>
                 <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
-                {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
-              </p>
+                {l.imageUrl || l.location || l.remoteFrom
+                  ? <ChatLineContent line={l} />
+                  : (l.text || <span className="jv-dots" aria-label="thinking">···</span>)}
+              </div>
             ))}
           </div>
           </div>

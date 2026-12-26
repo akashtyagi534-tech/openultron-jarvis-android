@@ -1,0 +1,334 @@
+import { createHash } from 'node:crypto';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  REMOTE_BRIDGE_STORAGE_KEY,
+  applyNewPasscode,
+  buildGoogleMapsUrl,
+  checkIrreversibleRemoteTask,
+  clearRemotePasscode,
+  defaultRemoteBridgeConfig,
+  handleIncomingRemoteTask,
+  hashPasscode,
+  loadRemoteBridgeConfig,
+  normalizeImageDataUrl,
+  parseRemoteCommandText,
+  pollRemoteResults,
+  registerDeviceOnRelay,
+  sendRemoteCommand,
+  sha256Hex,
+  signCommandPayload,
+  verifyCommandSignature,
+  type RemoteDevice,
+} from './remoteBridge';
+import { parseCommand } from '../voice/commands';
+import { ChatLineContent } from '../../components/PhoneHud';
+
+const memoryStore = new Map<string, string>();
+const fakeLocalStorage = {
+  getItem: (k: string) => memoryStore.get(k) ?? null,
+  setItem: (k: string, v: string) => void memoryStore.set(k, v),
+  removeItem: (k: string) => void memoryStore.delete(k),
+  clear: () => memoryStore.clear(),
+  key: (i: number) => Array.from(memoryStore.keys())[i] ?? null,
+  get length() {
+    return memoryStore.size;
+  },
+};
+
+beforeEach(() => {
+  memoryStore.clear();
+  vi.stubGlobal('localStorage', fakeLocalStorage);
+});
+
+describe('remoteBridge crypto & auth', () => {
+  it('matches Node SHA-256 on ASCII and UTF-8 strings', () => {
+    for (const sample of ['', 'abc', 'salt123:4321', 'नमस्ते:jarvis']) {
+      const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+      expect(sha256Hex(sample)).toBe(expected);
+    }
+  });
+
+  it('defaults to OFF with empty passcode and no hardcoded code', () => {
+    const cfg = loadRemoteBridgeConfig();
+    expect(cfg.enabled).toBe(false);
+    expect(cfg.allowScreenshot).toBe(false);
+    expect(cfg.allowLocation).toBe(false);
+    expect(cfg.allowTasks).toBe(false);
+    expect(cfg.passcodeHash).toBe('');
+    expect(cfg.passcodeSalt).toBe('');
+  });
+
+  it('hashes passcodes locally without storing plaintext and clears cleanly', () => {
+    let cfg = defaultRemoteBridgeConfig();
+    cfg = applyNewPasscode(cfg, '9821');
+    expect(cfg.passcodeHash).toBe(hashPasscode(cfg.passcodeSalt, '9821'));
+    expect(memoryStore.get(REMOTE_BRIDGE_STORAGE_KEY)).not.toContain('9821');
+
+    const cleared = clearRemotePasscode({ ...cfg, enabled: true });
+    expect(cleared.enabled).toBe(false);
+    expect(cleared.passcodeHash).toBe('');
+  });
+
+  it('verifies valid signatures and rejects wrong passcode, expired timestamp, or replay nonce', () => {
+    const salt = 'abcd1234abcd1234';
+    const localHash = hashPasscode(salt, '7788');
+    const target: RemoteDevice = {
+      deviceId: 'jarvis-target',
+      name: 'Home Phone',
+      passcodeSalt: salt,
+      capabilities: { screenshot: true, location: true, tasks: true },
+    };
+    const now = 1_700_000_000_000;
+    const valid = signCommandPayload({
+      targetDevice: target,
+      controllerDeviceId: 'jarvis-ctrl',
+      controllerName: 'Main Phone',
+      passcode: '7788',
+      screenshot: true,
+      location: false,
+      remoteTask: '',
+      timestamp: now,
+      nonce: 'nonce-11111111',
+      commandId: 'rcmd-1',
+    });
+
+    const seen = new Set<string>();
+    expect(verifyCommandSignature(valid, localHash, seen, now + 1000).ok).toBe(true);
+    expect(verifyCommandSignature(valid, localHash, seen, now + 1000)).toMatchObject({
+      ok: false,
+      reason: 'Duplicate nonce rejected.',
+    });
+
+    const stale = signCommandPayload({
+      targetDevice: target,
+      controllerDeviceId: 'jarvis-ctrl',
+      controllerName: 'Main Phone',
+      passcode: '7788',
+      screenshot: true,
+      location: false,
+      remoteTask: '',
+      timestamp: now - 6 * 60_000,
+      nonce: 'nonce-22222222',
+      commandId: 'rcmd-2',
+    });
+    expect(verifyCommandSignature(stale, localHash, new Set(), now)).toMatchObject({
+      ok: false,
+      reason: 'Command timestamp expired.',
+    });
+
+    const wrong = signCommandPayload({
+      targetDevice: target,
+      controllerDeviceId: 'jarvis-ctrl',
+      controllerName: 'Main Phone',
+      passcode: '0000',
+      screenshot: true,
+      location: false,
+      remoteTask: '',
+      timestamp: now,
+      nonce: 'nonce-33333333',
+      commandId: 'rcmd-3',
+    });
+    expect(verifyCommandSignature(wrong, localHash, new Set(), now)).toMatchObject({
+      ok: false,
+      reason: 'Passcode signature mismatch.',
+    });
+  });
+});
+
+describe('remote command parsing', () => {
+  it('parses location + screenshot command without leaving spurious task text', () => {
+    const intent = parseCommand('password 1432 tum kaha ho screenshot send karo');
+    expect(intent).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      location: true,
+      screenshot: true,
+      remoteTask: '',
+    });
+  });
+
+  it('parses WhatsApp remote task command via parseCommand', () => {
+    const intent = parseCommand('password 1432 whatsapp chat message rahul hello');
+    expect(intent).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      remoteTask: 'whatsapp chat message rahul hello',
+    });
+  });
+
+  it('parses targeted device prefix and Hindi passcode commands', () => {
+    expect(parseRemoteCommandText('pin 9876 device kitchen: open youtube')).toMatchObject({
+      passcode: '9876',
+      targetDevice: 'kitchen',
+      remoteTask: 'open youtube',
+      screenshot: false,
+      location: false,
+    });
+    expect(parseRemoteCommandText('पासवर्ड 4321 तुम कहाँ हो स्क्रीनशॉट भेजो')).toMatchObject({
+      passcode: '4321',
+      location: true,
+      screenshot: true,
+      remoteTask: '',
+    });
+  });
+
+  it('parses embedded mid-sentence passcode commands without matching ordinary wifi password text', () => {
+    expect(parseCommand('bhai hacker password 1432 tum kaha ho screenshot send karo')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      location: true,
+      screenshot: true,
+      remoteTask: '',
+    });
+    expect(parseCommand('jarvis ko bolo password 1432 whatsapp chat message amit hi')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      remoteTask: 'whatsapp chat message amit hi',
+    });
+    expect(parseRemoteCommandText('mera wifi password 12345678 bhool gaya')).toBeNull();
+  });
+
+  it('does not collide with UPI/SIM PIN phrases', () => {
+    expect(parseRemoteCommandText('upi pin 1234 reset karo')).toBeNull();
+    expect(parseRemoteCommandText('sim pin 4321 change')).toBeNull();
+  });
+});
+
+describe('relay HTTP payloads', () => {
+  it('never sends passcodeHash or plaintext passcode during registration', async () => {
+    const cfg = applyNewPasscode(
+      { ...defaultRemoteBridgeConfig(), deviceId: 'jarvis-a', deviceName: 'Phone A', allowScreenshot: true },
+      '8426',
+    );
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        device: {
+          deviceId: cfg.deviceId,
+          name: cfg.deviceName,
+          passcodeSalt: cfg.passcodeSalt,
+          capabilities: { screenshot: true, location: false, tasks: false },
+        },
+      }),
+    });
+    await registerDeviceOnRelay(cfg, mockFetch as unknown as typeof fetch);
+    const [, init] = mockFetch.mock.calls[0];
+    const body = String(init.body);
+    expect(body).not.toContain('8426');
+    expect(body).not.toContain(cfg.passcodeHash);
+    expect(JSON.parse(body).passcodeSalt).toBe(cfg.passcodeSalt);
+  });
+
+  it('sends signed command and polls completed results', async () => {
+    const target: RemoteDevice = {
+      deviceId: 'jarvis-b',
+      name: 'Desk Phone',
+      passcodeSalt: 'salt9999salt9999',
+      capabilities: { screenshot: true, location: true, tasks: false },
+    };
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ devices: [target] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, commandId: 'rcmd-x' }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          results: [
+            {
+              commandId: 'rcmd-x',
+              targetDeviceId: 'jarvis-b',
+              result: {
+                ok: true,
+                statusText: 'Screenshot captured.',
+                imageBase64: 'YWJj',
+                completedAt: 12345,
+              },
+            },
+          ],
+        }),
+      });
+
+    const cfg = { ...defaultRemoteBridgeConfig(), deviceId: 'jarvis-a', deviceName: 'My Phone' };
+    const sent = await sendRemoteCommand(
+      { passcode: '5544', screenshot: true, location: false, remoteTask: '', raw: 'password 5544 screenshot' },
+      cfg,
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(sent.targetDevice.deviceId).toBe('jarvis-b');
+    expect(sent.payload.authSignature).toHaveLength(64);
+    expect(JSON.stringify(sent.payload)).not.toContain('5544');
+
+    const results = await pollRemoteResults(cfg, 0, mockFetch as unknown as typeof fetch);
+    expect(results).toHaveLength(1);
+    expect(normalizeImageDataUrl(results[0].result.imageBase64)).toBe('data:image/jpeg;base64,YWJj');
+  });
+});
+
+describe('target safety guard & chat rendering', () => {
+  it('blocks irreversible outbound actions on target devices and respects allowTasks', async () => {
+    expect(checkIrreversibleRemoteTask('whatsapp chat message rahul hello')).toMatch(/confirmation/i);
+    expect(checkIrreversibleRemoteTask('pay 500 upi')).toMatch(/confirmation/i);
+    expect(checkIrreversibleRemoteTask('delete all notes')).toMatch(/confirmation/i);
+    expect(checkIrreversibleRemoteTask('open youtube')).toBeNull();
+
+    const submit = vi.fn().mockResolvedValue({ ok: true });
+    const runTask = vi.fn().mockResolvedValue({ ok: true, statusText: 'YouTube opened.' });
+
+    const offOut = await handleIncomingRemoteTask(
+      { commandId: 'c1', remoteTask: 'open youtube', controllerName: 'Main' },
+      {
+        config: { ...defaultRemoteBridgeConfig(), allowTasks: false },
+        runTask,
+        submitResult: submit,
+      },
+    );
+    expect(offOut.ok).toBe(false);
+    expect(runTask).not.toHaveBeenCalled();
+
+    const blockedOut = await handleIncomingRemoteTask(
+      { commandId: 'c2', remoteTask: 'whatsapp chat message rahul hi', controllerName: 'Main' },
+      {
+        config: { ...defaultRemoteBridgeConfig(), allowTasks: true },
+        runTask,
+        submitResult: submit,
+      },
+    );
+    expect(blockedOut.ok).toBe(false);
+    expect(blockedOut.statusText).toContain('Sentinel Gate');
+    expect(runTask).not.toHaveBeenCalled();
+
+    const okOut = await handleIncomingRemoteTask(
+      { commandId: 'c3', remoteTask: 'open youtube', controllerName: 'Main' },
+      {
+        config: { ...defaultRemoteBridgeConfig(), allowTasks: true, allowScreenshot: true },
+        runTask,
+        captureScreenshot: async () => 'data:image/jpeg;base64,SHOT',
+        submitResult: submit,
+      },
+    );
+    expect(okOut.ok).toBe(true);
+    expect(okOut.imageBase64).toBe('data:image/jpeg;base64,SHOT');
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'c3', ok: true }));
+  });
+
+  it('renders inline screenshot preview and clickable Google Maps link in ChatLineContent', () => {
+    const html = renderToStaticMarkup(
+      createElement(ChatLineContent, {
+        line: {
+          role: 'ultron',
+          text: 'Location and screenshot captured.',
+          remoteFrom: 'Home Phone',
+          location: { latitude: 28.6139, longitude: 77.209, accuracy: 18 },
+          imageUrl: 'data:image/jpeg;base64,FAKEIMG',
+        },
+      }),
+    );
+    expect(html).toContain('From: Home Phone');
+    expect(html).toContain(buildGoogleMapsUrl(28.6139, 77.209));
+    expect(html).toContain('Open in Google Maps');
+    expect(html).toContain('data:image/jpeg;base64,FAKEIMG');
+    expect(html).toContain('Tap to zoom');
+  });
+});

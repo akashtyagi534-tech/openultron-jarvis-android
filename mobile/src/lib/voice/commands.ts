@@ -19,6 +19,7 @@ import {
 import { routeTaskAgent } from '../agents/taskRouting';
 import { autocorrectTranscriptText } from './autocorrect';
 import { matchLocalCommand, type ProLiveStep } from './localRouter';
+import { parseRemoteCommandText } from '../remote/remoteBridge';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -99,6 +100,15 @@ export type Intent =
   | { kind: 'playstoreReview'; raw: string; repoSlug?: string; notes?: string }
   | { kind: 'screenGroundTap'; goal: string; query?: string; rowIndex?: number; drag?: boolean }
   | { kind: 'selfUpgradeBridge'; topic: string; repoUrl?: string }
+  | {
+      kind: 'remoteCommand';
+      passcode: string;
+      screenshot: boolean;
+      location: boolean;
+      remoteTask: string;
+      targetDevice?: string;
+      raw: string;
+    }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'nav'; action: 'back' | 'home' }
@@ -226,6 +236,21 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const clean = autocorrectTranscriptText(stripWake(raw, assistantName));
   const low = clean.toLowerCase();
   if (!clean) return { kind: 'chat', text: '' };
+
+  // -1. Passcode-prefixed Paired-Device Remote Command Bridge ("password 1432 ...").
+  // Runs before local/app routers so remote tasks are forwarded instead of executed locally.
+  const remoteParsed = parseRemoteCommandText(clean);
+  if (remoteParsed) {
+    return {
+      kind: 'remoteCommand',
+      passcode: remoteParsed.passcode,
+      screenshot: remoteParsed.screenshot,
+      location: remoteParsed.location,
+      remoteTask: remoteParsed.remoteTask,
+      ...(remoteParsed.targetDevice ? { targetDevice: remoteParsed.targetDevice } : {}),
+      raw: remoteParsed.raw,
+    };
+  }
 
   // 0. Zero-LLM local Android controls: scroll / back / home and active-app
   // search/type. App-targeted searches ("youtube me ... search karo") and

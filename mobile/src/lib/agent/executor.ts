@@ -56,6 +56,7 @@ import { loadRepoRegistry, searchRepoRegistry } from '../repos/githubRegistry';
 import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
 import { executeFastScreenCommand } from './visionGrounding';
+import { loadRemoteBridgeConfig, sendRemoteCommand } from '../remote/remoteBridge';
 import {
   consumePendingAntigravityPrompt,
   scanIdeasAndBuildPrompt,
@@ -972,6 +973,33 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         return { text: 'Tap kar diya Boss.', agent: activeAgent };
       } catch (e) {
         return { text: `Gesture fail hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'remoteCommand': {
+      deps.onStatus?.('Sending remote command to paired device…');
+      try {
+        const cfg = loadRemoteBridgeConfig();
+        const sent = await sendRemoteCommand(
+          {
+            passcode: intent.passcode,
+            screenshot: intent.screenshot,
+            location: intent.location,
+            remoteTask: intent.remoteTask,
+            targetDevice: intent.targetDevice,
+            raw: intent.raw,
+          },
+          cfg,
+        );
+        const parts: string[] = [];
+        if (intent.screenshot) parts.push('screenshot');
+        if (intent.location) parts.push('location');
+        if (intent.remoteTask) parts.push('task');
+        return {
+          text: `Remote request sent to ${sent.targetDevice.name} (${parts.join(', ') || 'command'}). Waiting for response.`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Remote request failed: ${short(errMsg(e), 180)}`, agent: activeAgent };
       }
     }
     case 'screenVisionReel': {

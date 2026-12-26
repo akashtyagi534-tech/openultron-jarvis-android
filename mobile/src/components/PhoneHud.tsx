@@ -6,9 +6,11 @@ import {
   Camera,
   Clapperboard,
   CloudSun,
+  Download,
   Ear,
   EarOff,
   Image,
+  MapPin,
   MessageCircle,
   MessageSquareText,
   Mic,
@@ -23,6 +25,8 @@ import {
   Upload,
   Wrench,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { UltronAutomation, type DeviceStats, type TargetApp } from '../plugins/automation';
 import type { ListenMode } from '../lib/jarvis-settings';
@@ -50,9 +54,60 @@ import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
 import { openVoiceCloneDialog } from './VoiceCloneDialog';
+import { buildGoogleMapsUrl } from '../lib/remote/remoteBridge';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
-type Line = { role: 'user' | 'ultron' | 'system'; text: string };
+export type Line = {
+  role: 'user' | 'ultron' | 'system';
+  text: string;
+  imageUrl?: string;
+  location?: { latitude: number; longitude: number; accuracy?: number; timestamp?: number };
+  remoteFrom?: string;
+};
+
+/** Renders chat line text along with optional remote screenshot preview and Google Maps link. */
+export function ChatLineContent({
+  line,
+  onOpenImage,
+}: {
+  line: Line;
+  onOpenImage?: (url: string) => void;
+}) {
+  return (
+    <>
+      {line.remoteFrom && <span className="ph-remote-tag">From: {line.remoteFrom}</span>}
+      <span>{line.text || '···'}</span>
+      {line.location && (
+        <a
+          className="ph-maps-link"
+          href={buildGoogleMapsUrl(line.location.latitude, line.location.longitude)}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <MapPin size={12} aria-hidden />
+          <span>
+            Open in Google Maps ({line.location.latitude.toFixed(5)}, {line.location.longitude.toFixed(5)}
+            {typeof line.location.accuracy === 'number' && line.location.accuracy > 0
+              ? ` · ±${Math.round(line.location.accuracy)}m`
+              : ''}
+            )
+          </span>
+        </a>
+      )}
+      {line.imageUrl && (
+        <button
+          type="button"
+          className="ph-img-btn"
+          onClick={() => onOpenImage?.(line.imageUrl!)}
+          aria-label="Open full-screen screenshot"
+        >
+          <img src={line.imageUrl} alt="Remote device screenshot" className="ph-chat-img" />
+          <span className="ph-img-hint">Tap to zoom</span>
+        </button>
+      )}
+    </>
+  );
+}
 export type PhoneLook = 'blueprint' | 'orb' | 'humanoid';
 export type Sheet = 'chat' | 'agents' | 'routines' | 'studio' | 'jarvis';
 
@@ -136,7 +191,17 @@ export function PhoneHud(p: {
   const [talked, setTalked] = useState(false);
   const [tools, setTools] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [viewerImg, setViewerImg] = useState<string | null>(null);
+  const [viewerZoom, setViewerZoom] = useState(false);
   useBack(attachOpen, () => setAttachOpen(false));
+  useBack(!!viewerImg, () => {
+    setViewerImg(null);
+    setViewerZoom(false);
+  });
+  const openImageViewer = (url: string) => {
+    setViewerZoom(false);
+    setViewerImg(url);
+  };
   const [now, setNow] = useState(() => new Date());
   const [weather, setWeather] = useState<WeatherInfo | null>(() => readCachedWeather());
   const [stats, setStats] = useState<DeviceStats>({ power: null, charging: false, memoryPct: null });
@@ -410,9 +475,9 @@ export function PhoneHud(p: {
         {recent.length > 0 ? (
           <div className="ph-chat" ref={chatRef}>
             {recent.map((l, i) => (
-              <p key={i} className={`ph-bubble ph-${l.role}`}>
-                {l.text || '···'}
-              </p>
+              <div key={i} className={`ph-bubble ph-${l.role}`}>
+                <ChatLineContent line={l} onOpenImage={openImageViewer} />
+              </div>
             ))}
           </div>
         ) : (
@@ -667,7 +732,11 @@ export function PhoneHud(p: {
             <div className="ph-body" ref={chatRef} role="tabpanel">
               {p.sheet === 'chat' &&
                 (log.length ? (
-                  log.map((l, i) => <p key={i} className={`ph-msg ph-${l.role}`}>{l.text || '···'}</p>)
+                  log.map((l, i) => (
+                    <div key={i} className={`ph-msg ph-${l.role}`}>
+                      <ChatLineContent line={l} onOpenImage={openImageViewer} />
+                    </div>
+                  ))
                 ) : (
                   <p className="ph-empty">Your chats with {p.assistantName} show up here.</p>
                 ))}
@@ -677,6 +746,57 @@ export function PhoneHud(p: {
               {p.sheet === 'jarvis' && p.jarvis}
             </div>
           </section>
+        </div>
+      )}
+      {/* Full-screen Remote Screenshot Viewer */}
+      {viewerImg && (
+        <div
+          className="ph-viewer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Remote screenshot viewer"
+          onClick={() => {
+            setViewerImg(null);
+            setViewerZoom(false);
+          }}
+        >
+          <div className="ph-viewer-bar" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="ph-ico"
+              onClick={() => setViewerZoom((z) => !z)}
+              aria-label={viewerZoom ? 'Zoom out' : 'Zoom in'}
+            >
+              {viewerZoom ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
+            </button>
+            <a
+              className="ph-viewer-save"
+              href={viewerImg}
+              download={`jarvis-remote-${Date.now()}.jpg`}
+            >
+              <Download size={16} aria-hidden />
+              <span>Save</span>
+            </a>
+            <button
+              type="button"
+              className="ph-ico"
+              onClick={() => {
+                setViewerImg(null);
+                setViewerZoom(false);
+              }}
+              aria-label="Close image viewer"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="ph-viewer-scroll" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={viewerImg}
+              alt="Full-screen remote screenshot"
+              className={`ph-viewer-img ${viewerZoom ? 'zoomed' : ''}`}
+              onClick={() => setViewerZoom((z) => !z)}
+            />
+          </div>
         </div>
       )}
     </div>
@@ -809,6 +929,17 @@ const CSS = `
 .ph-msg.ph-ultron{align-self:flex-start}
 .ph-msg.ph-system{align-self:center;font-size:12.5px;color:var(--muted)}
 .ph-empty{margin:auto;max-width:28ch;text-align:center;font-size:14px;color:var(--muted)}
+.ph-remote-tag{display:inline-block;margin-bottom:4px;margin-right:6px;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--acc) 22%,transparent);color:var(--acc);font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.ph-maps-link{display:inline-flex;align-items:center;gap:5px;margin-top:6px;padding:5px 9px;border-radius:8px;background:rgba(61,245,139,.14);border:1px solid rgba(61,245,139,.4);color:#8effbf;font-size:11.5px;text-decoration:none}
+.ph-img-btn{position:relative;display:block;margin-top:6px;padding:0;border:1px solid color-mix(in srgb,var(--acc) 36%,transparent);border-radius:10px;overflow:hidden;background:#02080d;max-width:220px}
+.ph-chat-img{display:block;width:100%;max-height:190px;object-fit:cover}
+.ph-img-hint{position:absolute;right:6px;bottom:6px;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.72);color:#e9fbff;font-size:9.5px;font-weight:600}
+.ph-viewer{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;background:rgba(0,0,0,.92);padding:max(env(safe-area-inset-top),16px) 12px max(env(safe-area-inset-bottom),16px)}
+.ph-viewer-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-bottom:10px}
+.ph-viewer-save{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 14px;border-radius:12px;background:var(--acc);color:#021018;font:700 12px "Geist Variable",sans-serif;text-decoration:none}
+.ph-viewer-scroll{flex:1;min-height:0;overflow:auto;display:grid;place-items:center}
+.ph-viewer-img{max-width:100%;max-height:100%;object-fit:contain;border-radius:10px;transition:transform .2s ease}
+.ph-viewer-img.zoomed{max-width:none;max-height:none;width:185%;cursor:zoom-out}
 .jv-phone .jv-drawer{width:100%;border:0;background:#031018;gap:18px;padding:max(env(safe-area-inset-top),28px) 18px max(env(safe-area-inset-bottom),24px)}
 @media (max-height:660px){.ph-core{max-height:30dvh;min-height:120px}.ph-core-dilruba{--dlr-sz:min(82vw,296px,27dvh)}.ph-quick-dock{display:none}}
 @media (prefers-reduced-motion:reduce){.ph *,.ph *::before,.ph *::after{animation:none!important}}

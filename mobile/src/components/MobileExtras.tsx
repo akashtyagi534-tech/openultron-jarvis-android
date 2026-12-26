@@ -35,6 +35,7 @@ import { CAPABILITIES, AVAILABILITY_LABEL, GROUP_TITLE } from '../lib/capabiliti
 import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 import { PortalDeviceControlCard } from './PortalDeviceControlCard';
+import { RemoteBridgeCard } from './RemoteBridgeCard';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
 import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
@@ -181,6 +182,7 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
       <OnboardingChecklist />
       <SecurityAndSyncSettings />
       <PortalDeviceControlCard />
+      <RemoteBridgeCard />
       <LanguageField />
       <UpdatePanel />
       <CapabilityPanel />
