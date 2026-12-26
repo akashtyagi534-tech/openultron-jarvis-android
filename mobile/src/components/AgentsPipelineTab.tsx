@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, MessageSquare, Play, RotateCcw, ShieldCheck, Square, Users, Volume2, Workflow } from 'lucide-react';
+import { BookOpen, Check, Globe2, MessageSquare, Play, RotateCcw, ShieldCheck, Square, Users, Volume2, Workflow } from 'lucide-react';
 import {
   ACTIVE_AGENT_EVENT,
   AGENTS_CHANGED_EVENT,
@@ -41,9 +41,10 @@ import { UltronAutomation } from '../plugins/automation';
 import { WarRoomMeetView } from './WarRoomMeetView';
 import { AgentBoardView } from './AgentBoardView';
 import { KnowledgeTrainerView } from './KnowledgeTrainerView';
+import { VirtualWorldView } from './VirtualWorldView';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
-type AgentsSubTab = 'agents' | 'meet' | 'board' | 'knowledge';
+type AgentsSubTab = 'agents' | 'meet' | 'board' | 'world' | 'knowledge';
 
 /**
  * Agents & Pipeline screen:
@@ -100,7 +101,7 @@ export function AgentsPipelineTab({
   useEffect(() => {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
-      if (detail?.subTab === 'meet' || detail?.subTab === 'board') {
+      if (detail?.subTab === 'meet' || detail?.subTab === 'board' || detail?.subTab === 'world') {
         setSubTab(detail.subTab);
       } else if (detail?.subTab === 'pipeline') {
         setSubTab('agents');
@@ -236,6 +237,14 @@ export function AgentsPipelineTab({
         </button>
         <button
           type="button"
+          className={`sa-btn sm ${subTab === 'world' ? 'primary' : ''}`}
+          style={{ flex: 1, paddingInline: 6 }}
+          onClick={() => setSubTab('world')}
+        >
+          <Globe2 size={12} aria-hidden /> World
+        </button>
+        <button
+          type="button"
           className={`sa-btn sm ${subTab === 'knowledge' ? 'primary' : ''}`}
           style={{ flex: 1, paddingInline: 6 }}
           onClick={() => setSubTab('knowledge')}
@@ -255,6 +264,8 @@ export function AgentsPipelineTab({
       )}
 
       {subTab === 'board' && <AgentBoardView />}
+
+      {subTab === 'world' && <VirtualWorldView />}
 
       {subTab === 'knowledge' && <KnowledgeTrainerView />}
 

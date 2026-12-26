@@ -38,7 +38,7 @@ export function onOrbVoice(fn: () => void): () => void {
 }
 
 export type WarRoomLaunchDetail = {
-  subTab?: 'meet' | 'board' | 'pipeline';
+  subTab?: 'meet' | 'board' | 'pipeline' | 'world';
   autoStart?: 'standup' | 'cocreate';
   topic?: string;
   agents?: string[];
