@@ -325,4 +325,24 @@ describe('Living Autonomous Multi-Agent Virtual World (AI Town)', () => {
     expect(engine2.getState().agentMemories.some((m) => m.kind === 'skill')).toBe(false);
     engine2.dispose();
   });
+
+  it('auto-pauses the loop after 3 consecutive provider timeouts', async () => {
+    const llm = vi.fn(async () => {
+      throw new Error('Virtual room LLM timeout (15s).');
+    });
+    const engine = new VirtualWorldEngine({ llm, persist: false });
+    engine.startLoop();
+
+    const r1 = await engine.stepOnce(1);
+    expect(r1.autoPaused).toBe(false);
+    const r2 = await engine.stepOnce(1);
+    expect(r2.autoPaused).toBe(false);
+    const r3 = await engine.stepOnce(1);
+    expect(r3.autoPaused).toBe(true);
+    expect(engine.getState().paused).toBe(true);
+    expect(engine.getState().settings.enabled).toBe(false);
+    expect(engine.getState().pauseReason).toContain('3 consecutive provider timeouts');
+    expect(engine.getState().auditLog.some((a) => a.action === 'timeout_auto_pause')).toBe(true);
+    engine.dispose();
+  });
 });

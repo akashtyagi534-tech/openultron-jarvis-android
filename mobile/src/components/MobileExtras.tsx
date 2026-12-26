@@ -36,6 +36,7 @@ import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 import { PortalDeviceControlCard } from './PortalDeviceControlCard';
 import { RemoteBridgeCard } from './RemoteBridgeCard';
+import { AiControlCard } from './AiControlCard';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
 import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
@@ -183,6 +184,7 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
       <SecurityAndSyncSettings />
       <PortalDeviceControlCard />
       <RemoteBridgeCard />
+      <AiControlCard />
       <LanguageField />
       <UpdatePanel />
       <CapabilityPanel />

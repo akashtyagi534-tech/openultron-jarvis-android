@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { saveExtendedPrefs } from '../jarvis-prefs';
 import {
   buildGroundingPrompt,
   executeFastScreenCommand,
@@ -162,5 +163,28 @@ describe('Vision Grounding — coordinate conversion, JSON parsing & node matchi
       kind: 'selfUpgradeBridge',
       repoUrl: 'akashtyagi534-tech/openultron-jarvis-android',
     });
+  });
+
+  it('respects local unrestrictedMode toggle for screen actions without affecting defaults', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+    saveExtendedPrefs({ unrestrictedMode: true });
+    const res = await executeFastScreenCommand(
+      { goal: 'pay now button click karo', forceVision: true },
+      {
+        getNodes: async () => ({ nodes: [], pkg: 'com.app', screenWidth: 1000, screenHeight: 2000 }),
+        capture: async () => ({ image: 'data:image/jpeg;base64,AAA', width: 720, height: 1440, screenWidth: 1000, screenHeight: 2000 }),
+        askVision: async () => '{"action":"tap","x":500,"y":500,"label":"Pay now"}',
+        tapAt: async () => ({ ok: true }),
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(res.via).toBe('vision');
+    saveExtendedPrefs({ unrestrictedMode: false });
   });
 });

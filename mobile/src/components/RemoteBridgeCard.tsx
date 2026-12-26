@@ -198,6 +198,12 @@ export function RemoteBridgeCard() {
           </label>
         </div>
 
+        {cfg.enabled && !cfg.passcodeHash && passInput.trim().length < 4 && (
+          <p className="mx-error" role="alert">
+            Enter a 4+ character passcode and tap Save &amp; Register to start listening.
+          </p>
+        )}
+
         {nativeStatus && (
           <p className="mx-hint">
             Service: {nativeStatus.running ? 'Running' : 'Stopped'} · Location:{' '}
@@ -236,7 +242,7 @@ export function RemoteBridgeCard() {
             </button>
           </div>
           {devices.length === 0 ? (
-            <p className="mx-hint">No paired devices listed yet. Save &amp; Register after deploying the relay.</p>
+            <p className="mx-hint">No paired devices registered yet. Set a passcode and tap Save &amp; Register on each phone.</p>
           ) : (
             <ul className="mx-caps">
               {devices.map((d) => {

@@ -5,6 +5,45 @@
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { withImage, type PhoneLink } from './phone';
+import { loadExtendedPrefs } from './jarvis-prefs';
+
+export const GEMINI_SAFETY_SETTINGS_BLOCK_NONE = [
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
+] as const;
+
+export const PROVIDER_503_COOLDOWN_MS = 45_000;
+const brain503Cooldowns = new Map<string, number>();
+
+export function clearBrainCooldowns(): void {
+  brain503Cooldowns.clear();
+}
+
+function cooldownKey(name: string, key: string): string {
+  return `${name}:${key.trim().slice(-8) || 'default'}`;
+}
+
+function isBrain503Cooling(name: string, key: string, now = Date.now()): boolean {
+  const ck = cooldownKey(name, key);
+  const until = brain503Cooldowns.get(ck);
+  if (!until) return false;
+  if (now >= until) {
+    brain503Cooldowns.delete(ck);
+    return false;
+  }
+  return true;
+}
+
+function prependCustomSystemMessages(messages: Msg[]): Msg[] {
+  const custom = loadExtendedPrefs().customSystemPrompt.trim();
+  if (!custom) return messages;
+  const firstSys = messages[0]?.role === 'system' ? messages[0].content : '';
+  if (firstSys.startsWith(custom)) return messages;
+  return [{ role: 'system', content: custom }, ...messages];
+}
 
 type Msg = { role: string; content: string };
 type Other = { base: string; key: string; model: string };
@@ -131,9 +170,11 @@ export const cloudNames = (link: PhoneLink, pc: AiKeys = pcKeys()): string[] => 
 
 /** Everything that may answer, in the order to try it. Your own key wins over the PC's. Never a paid AI you didn't switch on. */
 export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: string | null, gemma: boolean, extra: object = {}): Route[] {
+  const prefs = loadExtendedPrefs();
+  const finalMessages = prependCustomSystemMessages(messages);
   const cloud: Route[] = [];
   const add = (name: string, o: Other, more: object = {}) => {
-    const body: Record<string, unknown> = { ...extra, ...more, model: o.model, messages: withImage(messages, image) };
+    const body: Record<string, unknown> = { ...extra, ...more, model: o.model, messages: withImage(finalMessages, image) };
     if (/^https:\/\/api\.(anthropic|openai)\.com\//.test(o.base)) {
       // Their new models refuse a temperature, and count silent thinking as length.
       delete body.temperature;
@@ -146,10 +187,27 @@ export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: stri
     if (link.cloudKey) add('Your AI', { base: link.cloudBase, key: link.cloudKey, model: link.cloudModel });
     else if (pc.other) add('Your PC’s AI', pc.other);
   }
-  const free = FREE.filter((p) => !link.off.includes(p));
-  for (const p of link.paid && link.paid !== 'other' ? [link.paid, ...free] : free) {
+  const baseFree = FREE.filter((p) => !link.off.includes(p));
+  const free =
+    prefs.preferOpenRouter && baseFree.includes('openrouter')
+      ? (['openrouter', ...baseFree.filter((p) => p !== 'openrouter')] as Provider[])
+      : baseFree;
+  const order = link.paid && link.paid !== 'other'
+    ? (prefs.preferOpenRouter && free.includes('openrouter')
+        ? (['openrouter', link.paid, ...free.filter((p) => p !== 'openrouter')] as Provider[])
+        : ([link.paid, ...free] as Provider[]))
+    : free;
+  const customOrModel = prefs.openRouterModel.trim();
+  for (const p of order) {
     const key = link[p] || pc[p];
-    if (key) for (const model of image ? CLOUDS[p].sees : CLOUDS[p].text) add(CLOUDS[p].name, { base: CLOUDS[p].base, key, model }, CLOUDS[p].more);
+    if (!key) continue;
+    const models =
+      p === 'openrouter' && customOrModel
+        ? [customOrModel, ...(image ? CLOUDS[p].sees : CLOUDS[p].text).filter((m) => m !== customOrModel)]
+        : image
+          ? CLOUDS[p].sees
+          : CLOUDS[p].text;
+    for (const model of models) add(CLOUDS[p].name, { base: CLOUDS[p].base, key, model }, CLOUDS[p].more);
   }
   if (!gemma) return cloud;
   return link.gemmaFirst ? [{ name: 'Gemma' }, ...cloud] : [...cloud, { name: 'Gemma' }];
@@ -284,7 +342,7 @@ export function gemmaArgs(messages: Msg[], image: string | null) {
   };
 }
 
-const PATIENCE = 20_000; // a cloud that says nothing for this long hands over to the next
+export const PATIENCE = 7_000; // fast failover when a cloud provider stalls
 
 // ------------------------------------------- Live Brain (Gemini + Search)
 /**
@@ -370,14 +428,17 @@ export const LIVE_BRAIN_SYSTEM =
 
 /** Build the native Gemini `generateContent` body from chat messages. */
 export function geminiGroundingBody(messages: Msg[], image: string | null): Record<string, unknown> {
+  const custom = loadExtendedPrefs().customSystemPrompt.trim();
   const systemMsgs = messages
     .filter((m) => m.role === 'system')
     .map((m) => m.content)
     .join('\n\n')
     .trim();
-  const system = /Google Search/i.test(systemMsgs)
+  const baseSys = /Google Search/i.test(systemMsgs)
     ? systemMsgs
     : [systemMsgs, LIVE_BRAIN_SYSTEM].filter(Boolean).join('\n\n');
+  const system =
+    custom && !baseSys.startsWith(custom) ? [custom, baseSys].filter(Boolean).join('\n\n') : baseSys;
   const talk = messages.filter((m) => m.role !== 'system');
   const lastIdx = talk.length - 1;
   const contents = talk.map((m, i) => {
@@ -393,6 +454,7 @@ export function geminiGroundingBody(messages: Msg[], image: string | null): Reco
     // Google Search Grounding: live info, news, weather, prices and tenders.
     tools: [{ google_search: {} }],
     systemInstruction: { parts: [{ text: system }] },
+    safetySettings: [...GEMINI_SAFETY_SETTINGS_BLOCK_NONE],
     generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
   };
 }
@@ -426,6 +488,9 @@ async function* answerGroundedGoogle(
   image: string | null,
   signal: AbortSignal,
 ): AsyncGenerator<string> {
+  if (isBrain503Cooling('Google', route.key)) {
+    throw new Error('503: cooling down after high demand');
+  }
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
   const both = AbortSignal.any([signal, quiet.signal]);
@@ -486,6 +551,9 @@ async function* answerGroundedGoogle(
         const detail = shortErrDetail(errText);
         lastStatus = detail ? `${r.status}: ${detail}` : String(r.status);
         recordBrainFailure('Google', model, url, r.status, detail || undefined);
+        if (r.status === 503) {
+          brain503Cooldowns.set(cooldownKey('Google', route.key), Date.now() + PROVIDER_503_COOLDOWN_MS);
+        }
         // Retry once WITHOUT google_search grounding if free-tier grounding returns 400 or 429 (not invalid key).
         if (useTools && (r.status === 400 || r.status === 429) && !/api[_\s-]?key/i.test(errText)) {
           continue;
@@ -517,6 +585,9 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
   if (!('url' in route)) return yield* native('gemma', gemmaArgs(messages, image), signal);
   // Google = Live Brain: native Gemini 2.5 Flash with Google Search grounding.
   if (route.name === 'Google') return yield* answerGroundedGoogle(route, messages, image, signal);
+  if (isBrain503Cooling(route.name, route.key)) {
+    throw new Error('503: cooling down after high demand');
+  }
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
   const both = AbortSignal.any([signal, quiet.signal]);
@@ -543,8 +614,12 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
       }
     }
   } catch (e) {
+    const errStr = (e as Error)?.message ?? String(e);
+    if (/^503\b|\b503\b/.test(errStr)) {
+      brain503Cooldowns.set(cooldownKey(route.name, route.key), Date.now() + PROVIDER_503_COOLDOWN_MS);
+    }
     if (NO_CORS.test(route.url)) {
-      recordBrainFailure(route.name, model, route.url, (e as Error)?.message ?? String(e));
+      recordBrainFailure(route.name, model, route.url, errStr);
     }
     throw e;
   } finally {

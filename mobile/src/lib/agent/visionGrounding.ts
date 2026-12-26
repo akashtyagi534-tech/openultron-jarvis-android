@@ -14,6 +14,7 @@
  *  - Always returns crisp 2–5 word replies.
  */
 import { askAboutImage } from '../orchestrator';
+import { loadExtendedPrefs } from '../jarvis-prefs';
 import {
   UltronAutomation,
   type ClickNodeResult,
@@ -287,7 +288,7 @@ export async function executeFastScreenCommand(
   const goal = (input.goal || input.query || '').trim();
   const visualFirst = needsVisualGrounding(goal, input.forceVision);
 
-  if (isIrreversibleScreenAction(goal)) {
+  if (!loadExtendedPrefs().unrestrictedMode && isIrreversibleScreenAction(goal)) {
     return {
       ok: false,
       via: 'blocked',

@@ -77,6 +77,8 @@ export type Intent =
   | { kind: 'askApp'; app: 'gemini' | 'chatgpt'; prompt: string }
   | { kind: 'youtube'; query: string }
   | { kind: 'screen'; ask: string }
+  | { kind: 'localScreenshot' }
+  | { kind: 'greeting'; text: string }
   | { kind: 'upgrade'; topic: string }
   | { kind: 'search'; query: string }
   | { kind: 'switchAgent'; agent: AgentId }
@@ -1368,7 +1370,14 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const rem = clean.match(/remember\s*[:\-]?\s*(.+)$/i);
   if (rem && rem[1].trim()) return { kind: 'remember', body: rem[1].trim() };
 
-  // 6. Screen.
+  // 6. Screen / local screenshot capture.
+  if (
+    /(?:screenshot|screen\s*shot|स्क्रीन\s*शॉट|स्क्रीनशॉट)/i.test(low) &&
+    /(?:send|bhejo|bhej\s*do|bhej|lo|le\s*lo|kheech|kheench|khicho|take|capture|dikhao|भेजो|लो|खींच)/i.test(low) &&
+    !/(?:dekho|padho|kya|batao|kaun|hai)/i.test(low)
+  ) {
+    return { kind: 'localScreenshot' };
+  }
   if (/(screen|स्क्रीन|screenshot)/.test(low) && /(dekho|padho|kya|batao|kaun|hai)/.test(low)) {
     const ask = clean
       .replace(/\b(screen|screenshot|dekho|padho|batao|kaun|kya|hai|par|pe|me)\b/gi, ' ')
@@ -1411,6 +1420,15 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   // 9. Web search.
   const search = clean.match(/(?:search|google|dhundo|khojo|dhoondo)\s*(?:karo|kar do|karke)?\s*[:\-]?\s*(.+)$/i);
   if (search && search[1].trim()) return { kind: 'search', query: search[1].trim() };
+
+  // 9.5. Instant zero-LLM greeting replies ("hello", "hi", "namaste", etc.).
+  if (
+    /^(?:hi+|hello+|helo+|hlo+|helli+|hey+|yo+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening)|नमस्ते|हैलो|हेलो|हाय)[\s!.?,]*$/i.test(
+      clean,
+    )
+  ) {
+    return { kind: 'greeting', text: clean };
+  }
 
   // 10. Everything else is a normal question.
   return { kind: 'chat', text: clean };

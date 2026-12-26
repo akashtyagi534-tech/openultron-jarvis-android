@@ -295,12 +295,12 @@ export function DailyContentPipelineCard() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
               <Film size={13} aria-hidden />
               <b>Latest Draft: {latest.title}</b>
-              <span className="sa-badge on" style={{ fontSize: 9 }}>{latest.status.toUpperCase()}</span>
+              <span className="sa-badge on" style={{ fontSize: 9 }}>{(latest.status ?? 'draft').toUpperCase()}</span>
             </div>
             <div style={{ opacity: 0.85, whiteSpace: 'pre-wrap' }}>
-              <b>Prompt:</b> {latest.videoPrompt.slice(0, 180)}
+              <b>Prompt:</b> {(typeof latest.videoPrompt === 'string' ? latest.videoPrompt : '').slice(0, 180)}
               {'\n'}
-              <b>Caption:</b> {latest.caption.slice(0, 160)} {latest.hashtags}
+              <b>Caption:</b> {(typeof latest.caption === 'string' ? latest.caption : '').slice(0, 160)} {latest.hashtags ?? ''}
             </div>
             <div style={{ opacity: 0.68, marginTop: 3 }}>
               <Sparkles size={11} aria-hidden style={{ verticalAlign: -1 }} />{' '}

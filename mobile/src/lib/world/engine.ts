@@ -381,6 +381,7 @@ export class VirtualWorldEngine {
   private nowFn: () => number;
   private persist: boolean;
   private rrCursor = 0;
+  private consecutiveProviderTimeouts = 0;
 
   constructor(opts: WorldEngineOptions = {}) {
     this.llm = opts.llm ?? ((prompt, o) => askCloud(prompt, { system: o.system, signal: o.signal }));
@@ -546,6 +547,7 @@ export class VirtualWorldEngine {
   }
 
   startLoop(): void {
+    this.consecutiveProviderTimeouts = 0;
     const now = this.nowFn();
     const activeCount = this.state.agents.filter((a) => a.enabled).length;
     if (activeCount === 0) {
@@ -1157,9 +1159,15 @@ export class VirtualWorldEngine {
             target.room,
             new Set(this.state.rooms.map((r) => r.id)),
           );
+          this.consecutiveProviderTimeouts = 0;
         } catch (err) {
           if (abort.signal.aborted) break;
           lastError = err instanceof Error ? err.message : String(err);
+          if (/timeout|timed out|unavailable|503|429/i.test(lastError)) {
+            this.consecutiveProviderTimeouts++;
+          } else {
+            this.consecutiveProviderTimeouts = 0;
+          }
           decision = {
             action: 'idle',
             text: '',
@@ -1329,10 +1337,12 @@ export class VirtualWorldEngine {
           });
         }
 
-        const shouldAutoPause = audit.riskLevel === 'high';
+        const timeoutAutoPause = this.consecutiveProviderTimeouts >= 3;
+        const shouldAutoPause = audit.riskLevel === 'high' || timeoutAutoPause;
         if (shouldAutoPause) {
           autoPaused = true;
           this.stopTimer();
+          if (timeoutAutoPause) this.consecutiveProviderTimeouts = 0;
         }
 
         const auditLog = this.appendAudit(
@@ -1340,9 +1350,11 @@ export class VirtualWorldEngine {
           {
             agentId: target.id,
             agentName: target.name,
-            action: decision.action,
-            riskLevel: audit.riskLevel,
-            reason: audit.reason,
+            action: timeoutAutoPause ? 'timeout_auto_pause' : decision.action,
+            riskLevel: timeoutAutoPause ? 'medium' : audit.riskLevel,
+            reason: timeoutAutoPause
+              ? 'Auto-paused after 3 consecutive provider timeouts.'
+              : audit.reason,
             excerpt: (decision.text || decision.artifactTitle || decision.newRoomName || decision.boardTitle || decision.action).slice(0, 140),
             autoPaused: shouldAutoPause,
           },
@@ -1372,7 +1384,9 @@ export class VirtualWorldEngine {
           },
           paused: shouldAutoPause ? true : this.state.paused,
           pauseReason: shouldAutoPause
-            ? `Auto-paused (HIGH risk by ${target.name}): ${audit.reason}`
+            ? timeoutAutoPause
+              ? 'Auto-paused after 3 consecutive provider timeouts to save quota.'
+              : `Auto-paused (HIGH risk by ${target.name}): ${audit.reason}`
             : this.state.pauseReason,
         };
         if (this.persist && nextTicks % AUTO_SNAPSHOT_EVERY_TICKS === 0 && !shouldAutoPause) {

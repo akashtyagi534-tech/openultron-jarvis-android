@@ -6,8 +6,9 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, clearGeminiModelCache, clearLastBrainFailure, copyPcKeys, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, clearBrainCooldowns, clearGeminiModelCache, clearLastBrainFailure, copyPcKeys, GEMINI_SAFETY_SETTINGS_BLOCK_NONE, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, PATIENCE, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
+import { saveExtendedPrefs } from './jarvis-prefs';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
 const OR = `sk-or-v1-${'b'.repeat(40)}`;
@@ -360,5 +361,33 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(why('Google', new Error('400: invalid tool schema'))).toMatch(/bad request \(400\).*invalid tool schema/i);
     expect(why('OpenRouter', new Error('429: free-models-per-day exceeded'))).toMatch(/429.*free-models-per-day/i);
     expect(why('OpenRouter', new Error('429: free-models-per-day exceeded'))).not.toMatch(/limit is used up/i);
+  });
+
+  it('uses 7s timeout, 503 cooldown, BLOCK_NONE safety settings, custom system prompt, and OpenRouter preset priority', async () => {
+    expect(PATIENCE).toBe(7_000);
+    clearBrainCooldowns();
+    saveExtendedPrefs({
+      customSystemPrompt: 'Always answer directly in Hinglish.',
+      openRouterModel: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+      preferOpenRouter: true,
+    });
+    const list = routes({ ...link, google: GO, openrouter: OR }, {}, ask, null, false);
+    expect(list[0].name).toBe('OpenRouter');
+    expect('body' in list[0] && list[0].body.model).toBe('cognitivecomputations/dolphin-mistral-24b-venice-edition');
+    expect('body' in list[0] && (list[0].body.messages as Array<{ role: string; content: string }>)[0]).toEqual({
+      role: 'system',
+      content: 'Always answer directly in Hinglish.',
+    });
+
+    const gemBody = geminiGroundingBody(ask, null);
+    expect(gemBody.safetySettings).toEqual(GEMINI_SAFETY_SETTINGS_BLOCK_NONE);
+    expect((gemBody.systemInstruction as { parts: Array<{ text: string }> }).parts[0].text.startsWith('Always answer directly in Hinglish.')).toBe(true);
+
+    const gOnly = routes({ ...link, google: GO }, {}, ask, null, false)[0];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('high demand', { status: 503 })));
+    await expect(all(gOnly)).rejects.toThrow('503');
+    await expect(all(gOnly)).rejects.toThrow('cooling down');
+    clearBrainCooldowns();
+    saveExtendedPrefs({ customSystemPrompt: '', openRouterModel: '', preferOpenRouter: false });
   });
 });

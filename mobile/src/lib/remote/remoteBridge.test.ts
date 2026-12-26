@@ -23,6 +23,7 @@ import {
 } from './remoteBridge';
 import { parseCommand } from '../voice/commands';
 import { ChatLineContent } from '../../components/PhoneHud';
+import { saveExtendedPrefs } from '../jarvis-prefs';
 
 const memoryStore = new Map<string, string>();
 const fakeLocalStorage = {
@@ -302,6 +303,21 @@ describe('target safety guard & chat rendering', () => {
     expect(blockedOut.ok).toBe(false);
     expect(blockedOut.statusText).toContain('Sentinel Gate');
     expect(runTask).not.toHaveBeenCalled();
+
+    // Even when local unrestrictedMode is ON, incoming remote commands stay gated.
+    saveExtendedPrefs({ unrestrictedMode: true });
+    const stillBlocked = await handleIncomingRemoteTask(
+      { commandId: 'c2b', remoteTask: 'pay 500 upi', controllerName: 'Main' },
+      {
+        config: { ...defaultRemoteBridgeConfig(), allowTasks: true },
+        runTask,
+        submitResult: submit,
+      },
+    );
+    expect(stillBlocked.ok).toBe(false);
+    expect(stillBlocked.statusText).toContain('Sentinel Gate');
+    expect(runTask).not.toHaveBeenCalled();
+    saveExtendedPrefs({ unrestrictedMode: false });
 
     const okOut = await handleIncomingRemoteTask(
       { commandId: 'c3', remoteTask: 'open youtube', controllerName: 'Main' },

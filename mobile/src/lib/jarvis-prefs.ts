@@ -38,6 +38,14 @@ export type ExtendedJarvisPrefs = {
   driveAutoSync: boolean;
   /** Keep screen awake via FLAG_KEEP_SCREEN_ON + JS Wake Lock while Jarvis is in foreground. */
   keepScreenOn: boolean;
+  /** Skip local Sentinel confirmation gates on user-initiated actions (never bypasses remoteBridge target guard). */
+  unrestrictedMode: boolean;
+  /** Optional OpenRouter model ID override (e.g. cognitivecomputations/dolphin-mistral-24b-venice-edition). */
+  openRouterModel: string;
+  /** When true, try OpenRouter first before Gemini across cloud requests. */
+  preferOpenRouter: boolean;
+  /** Optional custom system prompt prepended to every cloud AI request. */
+  customSystemPrompt: string;
 };
 
 const KEY = 'jarvis.extended.prefs';
@@ -67,6 +75,10 @@ export const DEFAULT_EXTENDED_PREFS: ExtendedJarvisPrefs = {
   autonomousTimeLimitSec: 90,
   driveAutoSync: false,
   keepScreenOn: true,
+  unrestrictedMode: false,
+  openRouterModel: '',
+  preferOpenRouter: false,
+  customSystemPrompt: '',
 };
 
 function sanitizeTitle(raw: unknown): string {
@@ -114,6 +126,10 @@ export function loadExtendedPrefs(): ExtendedJarvisPrefs {
         : 90,
       driveAutoSync: raw.driveAutoSync === true,
       keepScreenOn: raw.keepScreenOn !== false,
+      unrestrictedMode: raw.unrestrictedMode === true,
+      openRouterModel: typeof raw.openRouterModel === 'string' ? raw.openRouterModel.trim().slice(0, 120) : '',
+      preferOpenRouter: raw.preferOpenRouter === true,
+      customSystemPrompt: typeof raw.customSystemPrompt === 'string' ? raw.customSystemPrompt.trim().slice(0, 4000) : '',
     };
   } catch {
     return { ...DEFAULT_EXTENDED_PREFS };
@@ -141,6 +157,10 @@ export function saveExtendedPrefs(patch: Partial<ExtendedJarvisPrefs>): Extended
   next.autonomousMaxSteps = Math.max(1, Math.min(12, Math.floor(next.autonomousMaxSteps)));
   next.autonomousTimeLimitSec = Math.max(20, Math.min(300, Math.floor(next.autonomousTimeLimitSec)));
   next.keepScreenOn = next.keepScreenOn !== false;
+  next.unrestrictedMode = next.unrestrictedMode === true;
+  next.openRouterModel = typeof next.openRouterModel === 'string' ? next.openRouterModel.trim().slice(0, 120) : '';
+  next.preferOpenRouter = next.preferOpenRouter === true;
+  next.customSystemPrompt = typeof next.customSystemPrompt === 'string' ? next.customSystemPrompt.trim().slice(0, 4000) : '';
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EXTENDED_PREFS_EVENT));

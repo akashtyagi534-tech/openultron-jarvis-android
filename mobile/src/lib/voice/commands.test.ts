@@ -396,6 +396,9 @@ describe('upgraded phone intents', () => {
     expect(parseCommand('is video ka matlab kya hai')).toMatchObject({ kind: 'screenVisionReel', multiFrame: true });
     expect(parseCommand('neeche scroll karo')).toEqual({ kind: 'scroll', direction: 'down' });
     expect(parseCommand('scroll up')).toEqual({ kind: 'scroll', direction: 'up' });
+    expect(parseCommand('Hello')).toEqual({ kind: 'greeting', text: 'Hello' });
+    expect(parseCommand('namaste')).toEqual({ kind: 'greeting', text: 'namaste' });
+    expect(parseCommand('Screenshot send karo')).toEqual({ kind: 'localScreenshot' });
   });
 
   it('routes natural Hinglish agent switches, generic mode cycling, permanent save/recall, content pipeline & project delegation', () => {

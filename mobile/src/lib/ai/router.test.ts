@@ -12,6 +12,8 @@ import {
   clearProviderDiagnostics,
   cloudFirstOrder,
   compareModels,
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  GEMINI_SAFETY_SETTINGS_BLOCK_NONE,
   getProviderDiagnostics,
   isKeyOnCooldown,
   loadPool,
@@ -28,6 +30,7 @@ import {
   syncSingleProviderKeyToPool,
   type PoolKey,
 } from './router';
+import { saveExtendedPrefs } from '../jarvis-prefs';
 
 class MemoryStorage {
   private store = new Map<string, string>();
@@ -486,5 +489,52 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(probeHeaders?.['x-goog-api-key']).toBe('AIza-bad123');
     expect(health.ok).toBe(false);
     expect(health.error).toContain('API key not valid');
+  });
+
+  it('applies 7s default timeout, 503 cooldown, custom system prompt, Gemini BLOCK_NONE, and OpenRouter preset priority', async () => {
+    expect(DEFAULT_PROVIDER_TIMEOUT_MS).toBe(7_000);
+    saveExtendedPrefs({
+      customSystemPrompt: 'Direct mode active.',
+      openRouterModel: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+      preferOpenRouter: true,
+    });
+
+    const pool = normalizePool([
+      { provider: 'gemini', key: 'AIza-test-111111' },
+      { provider: 'openrouter', key: 'sk-or-test-222222' },
+    ]);
+    await savePool(pool);
+    expect(cloudFirstOrder(pool)[0].provider).toBe('openrouter');
+    expect(selectModelForProvider(pool[1], { prompt: 'hello' }).model).toBe(
+      'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+    );
+
+    const orBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body?: string }) => {
+        if (init?.body) orBodies.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Venice OK' } }] }) };
+      }),
+    );
+    const live = await askLiveBrain('Tell me a joke');
+    expect(live.text).toBe('Venice OK');
+    expect(orBodies[0].model).toBe('cognitivecomputations/dolphin-mistral-24b-venice-edition');
+    expect((orBodies[0].messages as Array<{ role: string; content: string }>)[0].content).toContain('Direct mode active.');
+
+    const gemBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body?: string }) => {
+        if (init?.body) gemBodies.push(JSON.parse(init.body));
+        return { ok: false, status: 503, json: async () => ({ error: { message: 'overloaded' } }) };
+      }),
+    );
+    await expect(callGeminiGrounded(pool[0], 'Ping')).rejects.toThrow(/overloaded/);
+    expect(gemBodies[0].safetySettings).toEqual(GEMINI_SAFETY_SETTINGS_BLOCK_NONE);
+    expect((gemBodies[0].systemInstruction as { parts: Array<{ text: string }> }).parts[0].text.startsWith('Direct mode active.')).toBe(true);
+    expect(isKeyOnCooldown(pool[0].id)).toBe(true); // 503 triggers short cooldown
+
+    saveExtendedPrefs({ customSystemPrompt: '', openRouterModel: '', preferOpenRouter: false });
   });
 });

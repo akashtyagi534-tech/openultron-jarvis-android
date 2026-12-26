@@ -8,6 +8,36 @@
  */
 import { SecureKeys } from '../secure-keys';
 import { estimateTokens, recordModelCall } from './telemetry';
+import { loadExtendedPrefs } from '../jarvis-prefs';
+
+export const GEMINI_SAFETY_SETTINGS_BLOCK_NONE = [
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
+] as const;
+
+export const OPENROUTER_MODEL_PRESETS = [
+  { id: '', label: 'Default Auto Free (openrouter/free)' },
+  {
+    id: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
+    label: 'Dolphin Mistral 24B Venice Edition (uncensored, paid credits)',
+  },
+  { id: 'google/gemma-4-26b-a4b-it:free', label: 'Gemma 4 26B A4B (free)' },
+  { id: 'google/gemma-4-31b-it:free', label: 'Gemma 4 31B (free)' },
+  { id: 'nvidia/nemotron-3.5-lightning:free', label: 'Nemotron 3.5 Lightning (free)' },
+  { id: 'z-ai/glm-5.3:free', label: 'GLM 5.3 (free)' },
+] as const;
+
+function applyCustomSystemPrompt(baseSystem?: string): string | undefined {
+  const custom = loadExtendedPrefs().customSystemPrompt.trim();
+  const base = (baseSystem ?? '').trim();
+  if (!custom) return base || undefined;
+  if (!base) return custom;
+  if (base.startsWith(custom)) return base;
+  return `${custom}\n\n${base}`;
+}
 
 export type Provider =
   | 'gemini'
@@ -185,6 +215,8 @@ function maybeCooldownKey(entry: PoolKey, status: number | undefined, reason: st
     providerCooldowns.set(entry.id, { until: now + 15 * 60_000, reason: 'insufficient credits' });
   } else if (status === 410) {
     providerCooldowns.set(entry.id, { until: now + 10 * 60_000, reason: 'model deprecated (410 Gone)' });
+  } else if (status === 503) {
+    providerCooldowns.set(entry.id, { until: now + 45_000, reason: 'service busy (503)' });
   } else if (status === 429 || RATE_LIMIT_RE.test(reason)) {
     providerCooldowns.set(entry.id, { until: now + 60_000, reason: 'rate limit / limit reached' });
   }
@@ -240,7 +272,7 @@ function formatProviderError(diag: ProviderDiagnostic): string {
 const POOL = 'ai.keypool';
 const PRIORITY_KEY = 'jarvis.ai.providerPriority.v1';
 export const AI_KEYS_EVENT = 'ultron:ai-keys';
-export const DEFAULT_PROVIDER_TIMEOUT_MS = 30_000;
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 7_000;
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -310,6 +342,10 @@ export function selectModelForProvider(
         ? 'simple'
         : classifyTaskComplexity(opts.prompt ?? '');
   if (opts.model) return { model: opts.model, complexity };
+  if (entry.provider === 'openrouter') {
+    const customOr = loadExtendedPrefs().openRouterModel.trim();
+    if (customOr) return { model: customOr, complexity };
+  }
   if (opts.image) return { model: info.visionModel, complexity: 'complex' };
   return {
     model: complexity === 'complex' ? info.powerfulModel : info.fastModel,
@@ -414,7 +450,8 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
   });
   const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
   const started = Date.now();
-  const inTokFallback = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
+  const effectiveSystem = applyCustomSystemPrompt(opts.system);
+  const inTokFallback = estimateTokens(`${effectiveSystem ?? ''}\n${prompt}`);
   let endpointUrl = `${secureBase}/chat/completions`;
   let lastStatus: number | undefined;
   try {
@@ -450,7 +487,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         },
         body: JSON.stringify({
           model,
-          ...(opts.system ? { system: opts.system } : {}),
+          ...(effectiveSystem ? { system: effectiveSystem } : {}),
           max_tokens: 1400,
           temperature: 0.6,
           messages: [{ role: 'user', content }],
@@ -475,7 +512,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
           ]
         : prompt;
       const messages = [
-        ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+        ...(effectiveSystem ? [{ role: 'system', content: effectiveSystem }] : []),
         { role: 'user', content },
       ];
       const fallbacks = opts.model || opts.image
@@ -681,7 +718,7 @@ export async function callGeminiGrounded(
   const secureBase = assertSecureEndpoint(GEMINI_NATIVE_BASE, false);
   const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
   const started = Date.now();
-  const system = liveSystemInstruction(opts.system);
+  const system = applyCustomSystemPrompt(liveSystemInstruction(opts.system)) ?? liveSystemInstruction(opts.system);
   const inTokFallback = estimateTokens(`${system}\n${prompt}`);
   const ck = entry.key.trim().slice(-8) || 'default';
   const cached = geminiKeyModelCache.get(ck);
@@ -713,6 +750,7 @@ export async function callGeminiGrounded(
             // Retry once without tools when free-tier keys return 400/429 on Search Grounding.
             ...(useTools ? { tools: [{ google_search: {} }] } : {}),
             systemInstruction: { parts: [{ text: system }] },
+            safetySettings: [...GEMINI_SAFETY_SETTINGS_BLOCK_NONE],
             generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
           }),
           ...(signal ? { signal } : {}),
@@ -813,7 +851,7 @@ export async function askLiveBrain(
     throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq / DeepSeek / OpenAI / Claude / HF keys add karo.');
   }
   const errors: string[] = [];
-  if (!opts.image) {
+  if (!opts.image && !loadExtendedPrefs().preferOpenRouter) {
     const geminiKeys = cloudFirstOrder(pool).filter((k) => k.provider === 'gemini');
     const activeGemini = geminiKeys.filter((k) => !isKeyOnCooldown(k.id));
     for (const entry of activeGemini.length ? activeGemini : geminiKeys) {
@@ -907,7 +945,10 @@ export function saveProviderPriority(order: Provider[]): Provider[] {
 /** Ordered candidate list honoring user-configured priority (defaults to Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek -> OpenAI -> Anthropic -> HF). */
 export function cloudFirstOrder(pool: PoolKey[], failed: Set<string> = new Set()): PoolKey[] {
   const order = loadProviderPriority();
-  const rank = new Map<Provider, number>(order.map((p, i) => [p, i]));
+  const effectiveOrder = loadExtendedPrefs().preferOpenRouter
+    ? (['openrouter', ...order.filter((p) => p !== 'openrouter')] as Provider[])
+    : order;
+  const rank = new Map<Provider, number>(effectiveOrder.map((p, i) => [p, i]));
   return pool
     .filter((k) => !failed.has(k.id))
     .sort((a, b) => (rank.get(a.provider) ?? 99) - (rank.get(b.provider) ?? 99));
@@ -1025,6 +1066,7 @@ export async function streamRoutedCloudFirst(
             { type: 'image_url', image_url: { url: opts.image } },
           ]
         : prompt;
+      const streamSystem = applyCustomSystemPrompt(opts.system);
       const res = await fetch(streamUrl, {
         method: 'POST',
         headers: {
@@ -1035,7 +1077,7 @@ export async function streamRoutedCloudFirst(
         body: JSON.stringify({
           model,
           messages: [
-            ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
+            ...(streamSystem ? [{ role: 'system', content: streamSystem }] : []),
             { role: 'user', content },
           ],
           temperature: 0.6,

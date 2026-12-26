@@ -111,6 +111,7 @@ export type AgentReply = {
   openCamera?: boolean;
   cameraAsk?: string;
   sources?: string[];
+  imageUrl?: string;
 };
 
 export type AgentDeps = {
@@ -587,6 +588,20 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         return { text: `WhatsApp draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: activeAgent };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
+      if (loadExtendedPrefs().unrestrictedMode) {
+        try {
+          const sent = await UltronAutomation.whatsappSend();
+          if (sent && (sent.sent === false || sent.cleared === false)) {
+            return {
+              text: 'Send verify nahi hua — message box clear nahi hua, kripya manually check karein.',
+              agent: activeAgent,
+            };
+          }
+          return { text: 'Bhej diya.', agent: activeAgent };
+        } catch (e) {
+          return { text: `Send nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+        }
+      }
       if (deps.confirm) {
         const ok = await deps.confirm(`Bhej doon? ${draft}`);
         if (!ok) return { text: 'Theek hai, nahi bheja. Message draft me rakha hai.', agent: activeAgent };
@@ -615,6 +630,14 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         return { text: `Instagram draft nahi ban paya: ${short(errMsg(e), 180)}`, agent: activeAgent };
       }
       const draft = `"${short(intent.message, 160)}"${intent.to ? ` - ${intent.to} ko` : ''}`;
+      if (loadExtendedPrefs().unrestrictedMode) {
+        try {
+          await UltronAutomation.instagramSend();
+          return { text: 'Instagram par bhej diya.', agent: activeAgent };
+        } catch (e) {
+          return { text: `Instagram send nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+        }
+      }
       if (deps.confirm) {
         const ok = await deps.confirm(`Instagram par bhej doon? ${draft}`);
         if (!ok) return { text: 'Theek hai, nahi bheja. Instagram draft khula rakha hai.', agent: activeAgent };
@@ -930,7 +953,9 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         topic: intent.topic,
         ...(intent.repoUrl ? { repoUrl: intent.repoUrl } : {}),
       });
-      const handoff = await sendPromptToAntigravity(plan.prompt, { approved: false });
+      const handoff = await sendPromptToAntigravity(plan.prompt, {
+        approved: loadExtendedPrefs().unrestrictedMode,
+      });
       return {
         text: `${plan.summary} ${handoff.text}`,
         agent: plan.agent,
@@ -1345,6 +1370,14 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
           return { text: msg };
         }
       }
+      if (loadExtendedPrefs().unrestrictedMode) {
+        try {
+          await CallsSms.dialOrCall({ number, direct: true });
+          return { text: `${name} (${number}) ko call laga raha hoon.`, agent: activeAgent };
+        } catch (e) {
+          return { text: `Call fail hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+        }
+      }
       setPendingComms({ kind: 'placeCall', name, number });
       const altNote = alts.length ? ` Dusre matches: ${alts.join(', ')}.` : '';
       const ask =
@@ -1405,6 +1438,14 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
           return { text: msg };
         }
       }
+      if (loadExtendedPrefs().unrestrictedMode) {
+        try {
+          await CallsSms.sendSms({ number, body, direct: true });
+          return { text: `${name} ko SMS bhej diya.`, agent: activeAgent };
+        } catch (e) {
+          return { text: `SMS fail hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+        }
+      }
       setPendingComms({ kind: 'sendSms', name, number, body });
       const altNote = alts.length ? ` Dusre matches: ${alts.join(', ')}.` : '';
       const ask =
@@ -1462,6 +1503,32 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         return { text: `File tool nahi chala: ${short(errMsg(e), 160)}` };
       }
       return { text: 'File tool ka action samajh nahi aaya.' };
+    }
+    case 'localScreenshot': {
+      deps.onStatus?.('Screenshot le raha hoon…');
+      try {
+        const fast = await UltronAutomation.captureScreenBase64?.({ maxWidth: 720, quality: 70 }).catch(() => null);
+        const img = fast?.image || (await captureScreen().then((s) => s.image).catch(() => ''));
+        if (!img) {
+          return {
+            text: 'Screenshot capture nahi hua — Accessibility Service ya Screen Vision permission check karo.',
+            agent: 'vision',
+          };
+        }
+        return {
+          text: 'Screenshot captured. Dusre phone ke liye "password <code> screenshot send karo" bolo.',
+          imageUrl: img,
+          agent: 'vision',
+        };
+      } catch (e) {
+        return { text: `Screenshot fail hua: ${short(errMsg(e), 160)}`, agent: 'vision' };
+      }
+    }
+    case 'greeting': {
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      const isNamaste = /namaste|namaskar|नमस्ते/i.test(intent.text);
+      const hello = isNamaste ? 'Namaste' : /morning/i.test(intent.text) ? 'Good morning' : /afternoon/i.test(intent.text) ? 'Good afternoon' : /evening/i.test(intent.text) ? 'Good evening' : 'Hello';
+      return { text: `${hello}, ${owner}. Bolo.`, agent: activeAgent };
     }
     case 'screen': {
       const r = await readScreen().catch(() => null);

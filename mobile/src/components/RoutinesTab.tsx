@@ -316,11 +316,11 @@ export function RoutinesTab() {
                         onChange={(e) => void toggleRoutine(r.id, e.target.checked).then(load).catch((ex) => setErr(msg(ex)))}
                       />
                     </div>
-                    {r.steps.length > 0 && (
+                    {(r.steps ?? []).length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {r.steps.map((s, idx) => (
+                        {(r.steps ?? []).map((s, idx) => (
                           <span key={idx} className="sa-badge on" style={{ fontSize: 10 }}>
-                            {s.agent.toUpperCase()} → {s.action.slice(0, 26)}
+                            {(s?.agent ?? 'agent').toUpperCase()} → {(typeof s?.action === 'string' ? s.action : '').slice(0, 26)}
                           </span>
                         ))}
                       </div>

@@ -1222,10 +1222,15 @@ export function UltronPage() {
       }
 
       const allowBackend = userAskedBackendApi(text);
-      const localReply = async (raw: string, keepPending: PendingAction | null = null, agentId?: AgentId | ThemeId) => {
+      const localReply = async (
+        raw: string,
+        keepPending: PendingAction | null = null,
+        agentId?: AgentId | ThemeId,
+        imageUrl?: string,
+      ) => {
         const aname = jpRef.current.assistantName;
         const shown = cleanForSpeech(raw, s.creator, aname, allowBackend);
-        say({ role: 'ultron', text: shown });
+        say({ role: 'ultron', text: shown, ...(imageUrl ? { imageUrl } : {}) });
         spokenRef.current = shown;
         replyRef.current = shown;
         go('speaking');
@@ -1381,7 +1386,7 @@ export function UltronPage() {
             color: curAgent.id === 'jarvis' ? getTheme(loadJarvisSettings().theme).accent : curAgent.accent,
             visible: true,
           }).catch(() => undefined);
-          await localReply(reply.text, reply.pending ?? null, reply.agent ?? curAgent.id);
+          await localReply(reply.text, reply.pending ?? null, reply.agent ?? curAgent.id, reply.imageUrl);
         } catch (e) {
           await localReply(`Ye nahi ho paya: ${(e as Error)?.message || String(e)}`);
         }
