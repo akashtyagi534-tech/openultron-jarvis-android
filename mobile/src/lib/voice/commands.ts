@@ -100,6 +100,7 @@ export type Intent =
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'nav'; action: 'back' | 'home' }
+  | { kind: 'tapTarget'; text: string }
   | { kind: 'searchType'; text: string; mode: 'search' | 'type' }
   | { kind: 'liveQueue'; steps: ProLiveStep[]; app?: 'whatsapp'; contact?: string }
   | { kind: 'pressSend' }
@@ -234,6 +235,9 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     }
     if (localCommand.kind === 'search_type') {
       return { kind: 'searchType', text: localCommand.text, mode: localCommand.mode };
+    }
+    if (localCommand.kind === 'tap_target') {
+      return { kind: 'tapTarget', text: localCommand.text };
     }
     if (localCommand.kind === 'step_queue') {
       return {

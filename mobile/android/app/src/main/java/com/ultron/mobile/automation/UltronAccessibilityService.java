@@ -2980,8 +2980,15 @@ public class UltronAccessibilityService extends AccessibilityService {
             out.put("handled", false);
             if (rawText == null || service == null) return out;
             String cmd = rawText.toLowerCase(Locale.ROOT).trim();
+            // Never hijack multi-step commands, app-open combos, search/type, or reel-creation prompts.
+            boolean hasComplexClause = cmd.contains(",") || cmd.contains(";")
+                    || cmd.matches(".*\\b(?:aur|and|then|phir|fir|karke|open|kholo|khol|launch|banao|bana|post|upload|script|caption|hook|search|find|likho|type)\\b.*")
+                    || cmd.split("\\s+").length > 6;
+            if (hasComplexClause) return out;
 
-            if (cmd.contains("back") || cmd.contains("बैक") || cmd.contains("पीछे")) {
+            if (cmd.contains("back") || cmd.contains("baith jao") || cmd.contains("beg jao")
+                    || cmd.contains("beck jao") || cmd.contains("bech jao")
+                    || cmd.contains("बैक") || cmd.contains("बैठ जाओ") || cmd.contains("पीछे")) {
                 boolean ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_back", "BACK", "Android refused BACK action.", "exec_error", "action");
@@ -3007,20 +3014,29 @@ public class UltronAccessibilityService extends AccessibilityService {
                 }
                 return out;
             }
-            if (cmd.contains("reel") || cmd.contains("रील")) {
-                boolean ok = performSwipe(service, 0.78f, 0.22f);
+            boolean isReel = cmd.matches(".*\\b(?:reel|reels|rell|rells|real|reals|ril|rils|short|shorts)\\b.*")
+                    || cmd.contains("रील") || cmd.contains("शॉर्ट");
+            boolean wantsUp = cmd.matches(".*\\b(?:up|upar|prev|previous|pichla|pichli)\\b.*")
+                    || cmd.contains("ऊपर") || cmd.contains("पिछल");
+            boolean wantsScroll = cmd.matches(".*\\b(?:scroll|skrol|scrol|niche|neeche|swipe)\\b.*")
+                    || cmd.contains("स्क्रॉल") || cmd.contains("नीचे");
+            if (isReel) {
+                boolean ok = wantsUp
+                        ? performSwipe(service, 0.22f, 0.78f)
+                        : performSwipe(service, 0.78f, 0.22f);
+                String act = wantsUp ? "REEL_SWIPE_UP" : "REEL_SWIPE_DOWN";
                 if (ok) clearNativeIncident();
-                else recordNativeIncident("offline_reel", "reel_swipe", "Reel swipe gesture failed.", "exec_error", "coordinate");
+                else recordNativeIncident("offline_reel", act, "Reel swipe gesture failed.", "exec_error", "coordinate");
                 out.put("handled", true);
                 out.put("ok", ok);
-                out.put("action", "REEL_SWIPE");
+                out.put("action", act);
                 if (!ok) {
-                    out.put("reason", "Reel scroll nahi hua.");
+                    out.put("reason", wantsUp ? "Reel upar scroll nahi hua." : "Reel scroll nahi hua.");
                     out.put("incident", getLastIncident());
                 }
                 return out;
             }
-            if (cmd.contains("upar") || cmd.contains("ऊपर")) {
+            if (wantsUp && !cmd.contains("search")) {
                 boolean ok = performSwipe(service, 0.28f, 0.78f);
                 if (ok) clearNativeIncident();
                 else recordNativeIncident("offline_scroll_up", "scroll_up", "Swipe up gesture failed.", "exec_error", "coordinate");
@@ -3029,6 +3045,19 @@ public class UltronAccessibilityService extends AccessibilityService {
                 out.put("action", "SCROLL_UP");
                 if (!ok) {
                     out.put("reason", "Screen upar scroll nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            if (wantsScroll && !cmd.contains("search")) {
+                boolean ok = scroll("forward");
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_scroll_down", "scroll_down", "Scroll down gesture failed.", "exec_error", "coordinate");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "SCROLL_DOWN");
+                if (!ok) {
+                    out.put("reason", "Screen scroll nahi hua.");
                     out.put("incident", getLastIncident());
                 }
                 return out;

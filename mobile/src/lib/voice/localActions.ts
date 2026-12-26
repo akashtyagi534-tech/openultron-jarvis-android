@@ -63,6 +63,8 @@ function successText(action: LocalRunnableAction): string {
       return 'Home.';
     case 'search_type':
       return action.mode === 'search' ? `${action.text} search kar diya` : 'Done';
+    case 'tap_target':
+      return `${action.text} par click kar diya.`;
     case 'step_queue':
       return 'Done';
   }
@@ -90,6 +92,21 @@ export async function executeLocalAction(action: LocalRunnableAction): Promise<L
       case 'search_type':
         await UltronAutomation.searchOrType({ text: action.text });
         break;
+      case 'tap_target': {
+        if (typeof UltronAutomation.tapWithFallback === 'function') {
+          const res = await UltronAutomation.tapWithFallback({ text: action.text });
+          if (!res || !res.ok) {
+            return {
+              ok: false,
+              text: res?.reason || `${action.text} screen par nahi mila — kripya check karein.`,
+              ...(res?.incident ? { incident: res.incident } : {}),
+            };
+          }
+          break;
+        }
+        await UltronAutomation.tap({ text: action.text });
+        break;
+      }
       case 'step_queue': {
         if (typeof UltronAutomation.runProQueue !== 'function') {
           return { ok: false, text: 'Live step queue native bridge available nahi hai.' };

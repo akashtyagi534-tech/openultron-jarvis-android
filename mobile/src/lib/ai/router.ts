@@ -42,10 +42,11 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   gemini: {
     name: 'Gemini',
     base: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-2.5-flash',
-    fastModel: 'gemini-2.5-flash',
-    powerfulModel: 'gemini-2.5-flash',
-    visionModel: 'gemini-2.5-flash',
+    // Active lineup (late 2026); dynamic v1beta/models discovery kicks in on HTTP 404.
+    model: 'gemini-3.8-flash',
+    fastModel: 'gemini-3.5-flash-lite',
+    powerfulModel: 'gemini-3.8-flash',
+    visionModel: 'gemini-3.5-flash',
     hasFreeTier: true,
     inputCostPer1M: 0,
     outputCostPer1M: 0,
@@ -494,13 +495,77 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
 
 // ------------------------------------------------------ Live Brain (Gemini + Search)
 /**
- * Live Brain Router: Gemini 2.5 Flash with **Google Search Grounding**
- * (`tools: [{ google_search: {} }]`). Used whenever a query falls through the
- * offline phone-control router so live questions (news, weather, prices,
- * tenders) are answered from real web results, not stale model memory.
+ * Live Brain Router: active Gemini Flash model with **Google Search Grounding**
+ * (`tools: [{ google_search: {} }]`). Dynamically discovers active models via
+ * `v1beta/models` on HTTP 404 so deprecated model IDs never break live queries.
  */
-export const LIVE_BRAIN_MODEL = 'gemini-2.5-flash';
+export const LIVE_BRAIN_MODEL = 'gemini-3.8-flash';
+export const LIVE_BRAIN_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
+] as const;
 const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const geminiKeyModelCache = new Map<string, { model: string; models: string[]; at: number }>();
+const GEMINI_MODEL_CACHE_TTL_MS = 10 * 60_000;
+
+export function clearGeminiRouterModelCache(): void {
+  geminiKeyModelCache.clear();
+}
+
+function pickActiveGeminiModels(names: string[]): string[] {
+  const rankOrder = [
+    'gemini-3.8-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-2.5-flash',
+  ];
+  const unique = [...new Set(
+    names
+      .map((n) => n.replace(/^models\//, '').trim())
+      .filter((n) => n.startsWith('gemini-'))
+      .filter((n) => !/(?:embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|deep-research)/i.test(n)),
+  )];
+  const rank = (m: string) => {
+    const idx = rankOrder.indexOf(m);
+    if (idx >= 0) return idx;
+    if (/flash-lite/i.test(m)) return 25;
+    if (/flash/i.test(m)) return 20;
+    return 50;
+  };
+  return unique.sort((a, b) => rank(a) - rank(b));
+}
+
+async function discoverRouterGeminiModels(apiKey: string, signal?: AbortSignal): Promise<string[]> {
+  const ck = apiKey.trim().slice(-8) || 'default';
+  const cached = geminiKeyModelCache.get(ck);
+  if (cached && Date.now() - cached.at < GEMINI_MODEL_CACHE_TTL_MS && cached.models.length) {
+    return cached.models;
+  }
+  const url = `${GEMINI_NATIVE_BASE}/models?key=${encodeURIComponent(apiKey)}`;
+  try {
+    const res = await fetch(url, { method: 'GET', ...(signal ? { signal } : {}) });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const names = (data.models ?? [])
+      .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => m.name ?? '')
+      .filter(Boolean);
+    const ordered = pickActiveGeminiModels(names);
+    if (ordered.length) {
+      geminiKeyModelCache.set(ck, { model: ordered[0], models: ordered, at: Date.now() });
+    }
+    return ordered;
+  } catch {
+    return [];
+  }
+}
 export const LIVE_BRAIN_SYSTEM =
   'Tum Dilruba ho — smart, fast Hinglish assistant. Live sawalon ka jawab Google Search tool se dhoondh kar short aur clear do. Agar phone control ka task aaye toh confirm karke turant execute karo.';
 const LIVE_GROUNDING_HINT =
@@ -534,69 +599,106 @@ type GeminiNativeResponse = {
   error?: { message?: string };
 };
 
-/** Native Gemini `generateContent` call with Google Search grounding enabled. */
+/** Native Gemini `generateContent` call with Google Search grounding enabled + dynamic 404 model discovery. */
 export async function callGeminiGrounded(
   entry: PoolKey,
   prompt: string,
   opts: { system?: string; timeoutMs?: number; model?: string } = {},
 ): Promise<GeminiGroundedResult> {
-  const model = opts.model || LIVE_BRAIN_MODEL;
   const secureBase = assertSecureEndpoint(GEMINI_NATIVE_BASE, false);
-  const url = `${secureBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(entry.key)}`;
   const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
   const started = Date.now();
   const system = liveSystemInstruction(opts.system);
   const inTokFallback = estimateTokens(`${system}\n${prompt}`);
+  const ck = entry.key.trim().slice(-8) || 'default';
+  const cached = geminiKeyModelCache.get(ck);
+  const firstModel = opts.model
+    || (cached && Date.now() - cached.at < GEMINI_MODEL_CACHE_TTL_MS ? cached.model : LIVE_BRAIN_MODEL);
+  const queue: string[] = [...new Set<string>([firstModel, ...LIVE_BRAIN_FALLBACK_MODELS])];
+  const tried = new Set<string>();
+  let discovered = false;
   let lastStatus: number | undefined;
+  let lastUrl = `${secureBase}/models/${encodeURIComponent(firstModel)}:generateContent?key=${encodeURIComponent(entry.key)}`;
+  let lastModel = firstModel;
+  let lastErr: unknown = new Error('No Gemini model available');
+
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        // Google Search Grounding: live info, news, weather, prices and tenders.
-        tools: [{ google_search: {} }],
-        systemInstruction: { parts: [{ text: system }] },
-        generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
-      }),
-      ...(signal ? { signal } : {}),
-    });
-    lastStatus = res.status;
-    const data = (await res.json().catch(() => ({}))) as GeminiNativeResponse;
-    if (!res.ok || data.error) throw new Error(data.error?.message || `HTTP ${res.status}`);
-    const cand = data.candidates?.[0];
-    const text =
-      (cand?.content?.parts ?? [])
-        // Thought summaries (2.5 models) are never the answer.
-        .filter((p) => !p.thought)
-        .map((p) => p.text ?? '')
-        .join('')
-        .trim() || '';
-    if (!text) throw new Error('Live Brain se khali jawab aaya.');
-    const sources = (cand?.groundingMetadata?.groundingChunks ?? [])
-      .map((c) => c.web?.uri ?? '')
-      .filter(Boolean);
-    const latencyMs = Math.max(0, Date.now() - started);
-    const inputTokens = data.usageMetadata?.promptTokenCount ?? inTokFallback;
-    const outputTokens = data.usageMetadata?.candidatesTokenCount ?? estimateTokens(text);
-    recordModelCall({
-      provider: 'gemini',
-      model,
-      complexity: 'simple',
-      latencyMs,
-      inputTokens,
-      outputTokens,
-      estCostUsd: 0,
-      ok: true,
-    });
-    return { text, model, latencyMs, inputTokens, outputTokens, sources };
+    while (queue.length) {
+      const model = queue.shift()!;
+      if (tried.has(model)) continue;
+      tried.add(model);
+      lastModel = model;
+      const url = `${secureBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(entry.key)}`;
+      lastUrl = url;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          // Google Search Grounding: live info, news, weather, prices and tenders.
+          tools: [{ google_search: {} }],
+          systemInstruction: { parts: [{ text: system }] },
+          generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
+        }),
+        ...(signal ? { signal } : {}),
+      });
+      lastStatus = res.status;
+      const data = (await res.json().catch(() => ({}))) as GeminiNativeResponse;
+      if (res.ok && !data.error) {
+        geminiKeyModelCache.set(ck, {
+          model,
+          models: cached?.models?.length ? cached.models : [model, ...queue],
+          at: Date.now(),
+        });
+        const cand = data.candidates?.[0];
+        const text =
+          (cand?.content?.parts ?? [])
+            // Thought summaries (2.5/3.x models) are never the answer.
+            .filter((p) => !p.thought)
+            .map((p) => p.text ?? '')
+            .join('')
+            .trim() || '';
+        if (!text) throw new Error('Live Brain se khali jawab aaya.');
+        const sources = (cand?.groundingMetadata?.groundingChunks ?? [])
+          .map((c) => c.web?.uri ?? '')
+          .filter(Boolean);
+        const latencyMs = Math.max(0, Date.now() - started);
+        const inputTokens = data.usageMetadata?.promptTokenCount ?? inTokFallback;
+        const outputTokens = data.usageMetadata?.candidatesTokenCount ?? estimateTokens(text);
+        recordModelCall({
+          provider: 'gemini',
+          model,
+          complexity: 'simple',
+          latencyMs,
+          inputTokens,
+          outputTokens,
+          estCostUsd: 0,
+          ok: true,
+        });
+        return { text, model, latencyMs, inputTokens, outputTokens, sources };
+      }
+      const errText = data.error?.message || `HTTP ${res.status}`;
+      lastErr = new Error(errText);
+      // On 404 (retired/unavailable model for this key), discover active models once and retry.
+      if (res.status === 404 && !discovered) {
+        discovered = true;
+        const live = await discoverRouterGeminiModels(entry.key, signal);
+        for (const m of live) {
+          if (!tried.has(m) && !queue.includes(m)) queue.unshift(m);
+        }
+        continue;
+      }
+      if (res.status === 404 || res.status === 410) continue;
+      throw lastErr;
+    }
+    throw lastErr;
   } catch (e) {
     const reason = msg(e);
-    const diag = recordDiagnostic(entry, model, url, lastStatus, reason);
+    const diag = recordDiagnostic(entry, lastModel, lastUrl, lastStatus, reason);
     maybeCooldownKey(entry, lastStatus, reason);
     recordModelCall({
       provider: 'gemini',
-      model,
+      model: lastModel,
       complexity: 'simple',
       latencyMs: Math.max(0, Date.now() - started),
       inputTokens: inTokFallback,

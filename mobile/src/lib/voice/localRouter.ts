@@ -36,6 +36,7 @@ export type LocalVoiceAction =
   | { kind: 'stop' }
   | { kind: LocalNavKind }
   | { kind: LocalScrollKind }
+  | { kind: 'tap_target'; text: string }
   | { kind: 'search_type'; text: string; mode: 'search' | 'type' }
   | LocalQueueAction;
 
@@ -367,6 +368,27 @@ export function parseLiveStepQueue(raw: string): LocalQueueAction | null {
   };
 }
 
+const REEL_NOUN_RE = '(?:reel|reels|rell|rells|real|reals|ril|rils|short|shorts|video|videos|रील|रील्स|शॉर्ट|शॉर्ट्स|वीडियो)';
+
+function extractTapTarget(cleaned: string): LocalVoiceAction | null {
+  // Single-step click/tap commands: "chatgpt me click karo", "ChatGPT par click karo",
+  // "click karo ChatGPT", "tap Allow", "OK pe dabao".
+  const m =
+    cleaned.match(/^(?:ye\s+|yeh\s+|is\s+)?(.+?)\s+(?:me|mein|pe|par|per|on|ko|में|पर|पे|को)\s+(?:click|tap|dabao|daba\s*do|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kro|kar|do|करो|कर\s*दो))?$/i) ??
+    cleaned.match(/^(?:click|tap|dabao|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kro|kar|do|करो|कर\s*दो))?\s+(?:on\s+|pe\s+|par\s+|me\s+|mein\s+|पर\s+|पे\s+)?(.+)$/i) ??
+    cleaned.match(/^(?:ye\s+|yeh\s+|is\s+)?(.+?)\s+(?:click|tap|क्लिक|टैप)(?:\s+(?:karo|kar\s*do|kro|kar|do|करो|कर\s*दो))?$/i);
+  if (!m) return null;
+  const target = stripStepEdges(m[1]).replace(/^(?:ye|yeh|is|this|the|button|icon)\s+/i, '').trim();
+  if (!target) return null;
+  // Exclude commands that belong to dedicated handlers (send/back/home/scroll/search).
+  if (/^(?:send|send\s+button|back|back\s+button|home|home\s+button|scroll|search|bhejo|likho|karo|kar|do|button|icon|link|up|down|upar|niche|neeche)$/i.test(target)) {
+    return null;
+  }
+  if (/^(?:aap|tum|ye|yeh|kuch|koi|kya|kaise)$/i.test(target)) return null;
+  if (target.split(/\s+/).length > 6) return null;
+  return { kind: 'tap_target', text: target };
+}
+
 /**
  * Match a voice/typed utterance as a local Android action. Returns null for
  * anything that should continue to normal intent parsing / Gemini / web search.
@@ -388,34 +410,31 @@ export function matchLocalCommand(raw: string): LocalVoiceAction | null {
   const queue = parseLiveStepQueue(cleaned);
   if (queue) return queue;
 
-  // Short navigation/scroll phrases: strict whole-utterance match only, so a
-  // multi-action sentence like "Instagram open karke neeche scroll karo" is
-  // never hijacked away from the normal task planner.
-  const core = stripSimpleFillers(lc);
+  // Short navigation/scroll phrases: allow optional "ye/yeh/is" + reel typos ("rells").
+  const stripped = lc.replace(/^(?:ye|yeh|is|this)\s+/, '').trim();
+  const core = stripSimpleFillers(stripped);
   if (core && core.split(' ').length <= 6) {
+    // UP first so "ye rells up karo" / "reels upar karo" never swipes down!
     if (
-      /^(?:scroll\s+down|scroll|down|niche|neeche|niche\s+scroll|neeche\s+scroll|scroll\s+niche|scroll\s+neeche|reel\s+scroll|real\s+scroll|next\s+(?:reel|short|video)|agla\s+(?:reel|short|video)|agli\s+(?:reel|short)|aage\s+(?:badhao|badhaao|badho|badh(?:ao|o)|jao|chalo|kar\s*do)|swipe\s+up|नीचे\s+स्क्रॉल|स्क्रॉल\s+डाउन)$/.test(
-        core,
-      )
-    ) {
-      return { kind: 'scroll_down' };
-    }
-    if (
-      /^(?:scroll\s+up|up|upar|upar\s+scroll|scroll\s+upar|previous\s+(?:reel|short|video)|prev\s+(?:reel|short|video)|pichla\s+(?:reel|short|video)|pichli\s+(?:reel|short|video)|piche|peeche|swipe\s+down|ऊपर\s+स्क्रॉल|स्क्रॉल\s+अप)$/.test(
-        core,
-      )
+      new RegExp(`^(?:scroll\\s+up|up|upar|upar\\s+scroll|scroll\\s+upar|piche|peeche|swipe\\s+down|${REEL_NOUN_RE}\\s+(?:up|upar|scroll\\s+up|upar\\s+scroll|prev|previous|pichl[ai]|ऊपर)|(?:up|upar|previous|prev|pichl[ai]|पिछल[ाी]|ऊपर)\\s+${REEL_NOUN_RE}|ऊपर\\s+स्क्रॉल|स्क्रॉल\\s+अप)$`, 'i').test(core) ||
+      new RegExp(`^${REEL_NOUN_RE}\\s+(?:up|upar|ऊपर)$`, 'i').test(core)
     ) {
       return { kind: 'scroll_up' };
     }
     if (
-      /^(?:back|go\s+back|back\s+jao|back\s+jana|back\s+karo|peeche\s+jao|piche\s+jao|peeche\s+chal(?:o)?|piche\s+chal(?:o)?|wapas|wapas\s+jao|wapas\s+chalo|बैक\s+जाओ|पीछे\s+जाओ|वापस\s+जाओ)$/.test(
+      new RegExp(`^(?:scroll\\s+down|scroll|down|niche|neeche|niche\\s+scroll|neeche\\s+scroll|scroll\\s+niche|scroll\\s+neeche|swipe\\s+up|${REEL_NOUN_RE}\\s+(?:down|niche|neeche|scroll|scroll\\s+down|niche\\s+scroll|next|agla|agli|aage|नीचे|आगे|स्क्रॉल)|(?:next|agla|agli|down|niche|neeche|नीचे|अगला|अगली)\\s+${REEL_NOUN_RE}|aage\\s+(?:badhao|badhaao|badho|badh(?:ao|o)|jao|chalo|kar\\s*do)|नीचे\\s+स्क्रॉल|स्क्रॉल\\s+डाउन|स्क्रॉल)$`, 'i').test(core)
+    ) {
+      return { kind: 'scroll_down' };
+    }
+    if (
+      /^(?:back|go\s+back|back\s+jao|back\s+jana|back\s+karo|baith\s+jao|baith|beg\s+jao|beck\s+jao|bech\s+jao|peeche\s+jao|piche\s+jao|peeche\s+chal(?:o)?|piche\s+chal(?:o)?|wapas|wapas\s+jao|wapas\s+chalo|बैक|बैक\s+जाओ|बैठ\s+जाओ|पीछे\s+जाओ|वापस\s+जाओ)$/.test(
         core,
       )
     ) {
       return { kind: 'back' };
     }
     if (
-      /^(?:home|go\s+home|home\s+screen|home\s+jao|home\s+par\s+jao|home\s+karo|ghar|ghar\s+jao|होम\s+जाओ|घर\s+जाओ)$/.test(
+      /^(?:home|go\s+home|home\s+screen|home\s+jao|home\s+par\s+jao|home\s+karo|ghar|ghar\s+jao|होम|होम\s+जाओ|घर\s+जाओ)$/.test(
         core,
       )
     ) {
@@ -423,5 +442,8 @@ export function matchLocalCommand(raw: string): LocalVoiceAction | null {
     }
   }
 
-  return extractSearchType(cleaned);
+  const search = extractSearchType(cleaned);
+  if (search) return search;
+
+  return extractTapTarget(cleaned);
 }

@@ -35,7 +35,7 @@ const LEADING_WAKE_RE = /^(?:(?:hey|hi|hello|ok|okay|arre|suno)\s+)?(?:jarvis|ul
  */
 export function matchInstantVoiceCommand(raw: string): InstantCommand | null {
   const hit = matchLocalCommand(raw);
-  if (!hit || hit.kind === 'search_type' || hit.kind === 'step_queue') return null;
+  if (!hit || hit.kind === 'search_type' || hit.kind === 'step_queue' || hit.kind === 'tap_target') return null;
   return hit.kind;
 }
 

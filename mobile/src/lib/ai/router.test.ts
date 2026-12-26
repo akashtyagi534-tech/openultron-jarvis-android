@@ -7,6 +7,7 @@ import {
   assertSecureEndpoint,
   checkProviderHealth,
   classifyTaskComplexity,
+  clearGeminiRouterModelCache,
   clearProviderDiagnostics,
   cloudFirstOrder,
   compareModels,
@@ -46,6 +47,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', new MemoryStorage());
   resetRotation();
   clearProviderDiagnostics();
+  clearGeminiRouterModelCache();
 });
 
 afterEach(() => {
@@ -181,7 +183,7 @@ describe('askRouted', () => {
     );
     const out = await askRouted('what is this?', { image: 'data:image/jpeg;base64,xxxx' });
     expect(out.text).toBe('a cat');
-    expect(body?.model).toBe('gemini-2.5-flash');
+    expect(body?.model).toBe('gemini-3.5-flash');
     const content = body?.messages[0].content as Array<{ type: string }>;
     expect(content.some((c) => c.type === 'image_url')).toBe(true);
   });
@@ -312,12 +314,12 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     const res = await askLiveBrain('Aaj Delhi ka mausam kaisa hai?', { system: 'Short jawab do.' });
     expect(res.grounded).toBe(true);
     expect(res.text).toContain('Delhi me aaj mausam');
-    expect(res.via).toContain('gemini-2.5-flash');
+    expect(res.via).toContain('gemini-3.8-flash');
     expect(res.via).toContain('Google Search');
     expect(res.sources).toEqual(['https://weather.example/delhi']);
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toContain('/v1beta/models/gemini-2.5-flash:generateContent');
+    expect(calls[0].url).toContain('/v1beta/models/gemini-3.8-flash:generateContent');
     expect(calls[0].url).toContain('key=gem-key-111111');
     expect(calls[0].body.tools).toEqual([{ google_search: {} }]);
     expect(calls[0].body.contents).toEqual([
@@ -363,9 +365,9 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
   });
 
   it('uses active models, logs redacted 404/400/410 diagnostics, and skips exhausted OpenAI credits cleanly', async () => {
-    expect(PROVIDERS.gemini.model).toBe('gemini-2.5-flash');
-    expect(PROVIDERS.gemini.fastModel).toBe('gemini-2.5-flash');
-    expect(PROVIDERS.gemini.powerfulModel).toBe('gemini-2.5-flash');
+    expect(PROVIDERS.gemini.model).toBe('gemini-3.8-flash');
+    expect(PROVIDERS.gemini.fastModel).toBe('gemini-3.5-flash-lite');
+    expect(PROVIDERS.gemini.powerfulModel).toBe('gemini-3.8-flash');
     expect(PROVIDERS.openrouter.model).toBe('openrouter/free');
     expect(PROVIDERS.nvidia.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
     expect(PROVIDERS.nvidia.model).not.toContain('llama-3.1-70b');
@@ -406,7 +408,7 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
 
     const diags = getProviderDiagnostics();
     expect(diags.map((d) => d.status)).toEqual([429, 410, 400, 404]);
-    expect(diags.find((d) => d.provider === 'gemini')?.model).toBe('gemini-2.5-flash');
+    expect(diags.find((d) => d.provider === 'gemini')?.model).toBe('gemini-3.5-flash-lite');
     expect(diags.find((d) => d.provider === 'openrouter')?.url).toBe('https://openrouter.ai/api/v1/chat/completions');
     expect(diags.find((d) => d.provider === 'nvidia')?.status).toBe(410);
     expect(diags.find((d) => d.provider === 'openai')?.reason).toMatch(/insufficient_quota/i);

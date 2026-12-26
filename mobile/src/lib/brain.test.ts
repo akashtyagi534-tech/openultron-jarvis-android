@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, clearLastBrainFailure, copyPcKeys, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, clearGeminiModelCache, clearLastBrainFailure, copyPcKeys, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
@@ -33,6 +33,8 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
   native.calls = [];
   native.reply = () => undefined;
+  clearGeminiModelCache();
+  clearLastBrainFailure();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -195,7 +197,7 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     const [google] = routes({ ...link, google: GO }, {}, ask, null, false);
     expect(await all(google)).toBe('Delhi me aaj mausam saaf hai.');
     expect(calls).toHaveLength(1);
-    expect(LIVE_BRAIN_MODEL).toBe('gemini-2.5-flash');
+    expect(LIVE_BRAIN_MODEL).toBe('gemini-3.8-flash');
     expect(calls[0].url).toContain(`/v1beta/models/${LIVE_BRAIN_MODEL}:streamGenerateContent`);
     expect(calls[0].url).toContain(`key=${encodeURIComponent(GO)}`);
     expect(calls[0].body.tools).toEqual([{ google_search: {} }]);
@@ -225,7 +227,7 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     const nvRoute = routes({ ...link, nvidia: NV }, {}, ask, null, false)[0];
     const oaRoute = routes({ ...link, openai: OA, paid: 'openai' }, {}, ask, null, false)[0];
 
-    expect('body' in gRoute && gRoute.body.model).toBe('gemini-2.5-flash');
+    expect('body' in gRoute && gRoute.body.model).toBe('gemini-3.8-flash');
     expect('body' in orRoute && orRoute.body.model).toBe('openrouter/free');
     expect('body' in orRoute && orRoute.body.reasoning_effort).toBeUndefined();
     expect('body' in nvRoute && nvRoute.body.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
@@ -239,11 +241,60 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     await expect(all(gRoute)).rejects.toThrow('404');
     expect(getLastBrainFailure()).toMatchObject({
       name: 'Google',
-      model: 'gemini-2.5-flash',
       status: 404,
     });
     expect(getLastBrainFailure()?.url).toContain('key=***');
     expect(getLastBrainFailure()?.url).not.toContain(GO);
+
+    // Dynamic v1beta/models discovery on 404 recovers cleanly!
+    clearGeminiModelCache();
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        seenUrls.push(url);
+        if (url.includes('/v1beta/models?key=')) {
+          return new Response(
+            JSON.stringify({
+              models: [
+                { name: 'models/gemini-4-hydrogen', supportedGenerationMethods: ['generateContent'] },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/models/gemini-4-hydrogen:streamGenerateContent')) {
+          return new Response(
+            `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Shayari ready!' }] } }] })}\n\n`,
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        return new Response('model not found', { status: 404 });
+      }),
+    );
+    expect(await all(gRoute)).toBe('Shayari ready!');
+    expect(seenUrls.some((u) => u.includes('/v1beta/models?key='))).toBe(true);
+    expect(seenUrls.some((u) => u.includes('gemini-4-hydrogen:streamGenerateContent'))).toBe(true);
+
+    // 400 on google_search tool (not invalid key) retries once without tools!
+    clearGeminiModelCache();
+    const toolCalls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body?: string }) => {
+        const parsed = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        toolCalls.push(parsed);
+        if (parsed.tools) return new Response('search tool unsupported', { status: 400 });
+        return new Response(
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'No-tools reply.' }] } }] })}\n\n`,
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }),
+    );
+    expect(await all(gRoute)).toBe('No-tools reply.');
+    expect(toolCalls).toHaveLength(2);
+    expect(toolCalls[0].tools).toBeDefined();
+    expect(toolCalls[1].tools).toBeUndefined();
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response('limit reached', { status: 400 })));
     await expect(all(orRoute)).rejects.toThrow('400');

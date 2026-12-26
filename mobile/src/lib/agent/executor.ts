@@ -905,6 +905,10 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       const res = await executeLocalAction({ kind: intent.action });
       return { text: res.text, agent: activeAgent };
     }
+    case 'tapTarget': {
+      const res = await executeLocalAction({ kind: 'tap_target', text: intent.text });
+      return { text: res.text, agent: activeAgent };
+    }
     case 'searchType': {
       const res = await executeLocalAction({ kind: 'search_type', text: intent.text, mode: intent.mode });
       return { text: res.text, agent: activeAgent };

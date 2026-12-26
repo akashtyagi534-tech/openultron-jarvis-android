@@ -180,4 +180,18 @@ describe('localRouter — zero-LLM scroll / navigation / active-app search & typ
     );
     expect(NO_INPUT_FIELD_MESSAGE).toBe('Screen par search bar ya input box nahi mila.');
   });
+
+  it('handles user phrases: chatgpt click, reels up/down typos, scroll, and Hindi STT baith jao', () => {
+    expect(matchLocalCommand('chatgpt me click karo')).toEqual({ kind: 'tap_target', text: 'chatgpt' });
+    expect(matchLocalCommand('ChatGPT par click karo')).toEqual({ kind: 'tap_target', text: 'ChatGPT' });
+    expect(matchLocalCommand('click Allow')).toEqual({ kind: 'tap_target', text: 'Allow' });
+    expect(matchLocalCommand('tap on Settings')).toEqual({ kind: 'tap_target', text: 'Settings' });
+    expect(matchLocalCommand('send button dabao')).toBeNull();
+    expect(matchLocalCommand('ye rells up karo')).toEqual({ kind: 'scroll_up' });
+    expect(matchLocalCommand('reels upar karo')).toEqual({ kind: 'scroll_up' });
+    expect(matchLocalCommand('reels down karo')).toEqual({ kind: 'scroll_down' });
+    expect(matchLocalCommand('scroll karo')).toEqual({ kind: 'scroll_down' });
+    expect(matchLocalCommand('baith jao')).toEqual({ kind: 'back' });
+    expect(matchLocalCommand('बैठ जाओ')).toEqual({ kind: 'back' });
+  });
 });
