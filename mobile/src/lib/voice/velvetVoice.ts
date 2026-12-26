@@ -43,9 +43,19 @@ export const VELVET_WARMUP_MAX_WAIT_MS = 10_000;
 export const VELVET_WARMUP_RETRY_DELAYS_MS = [1500, 2500] as const;
 /** Circuit breaker cooldown after 502/503/504/timeout so fallback voice speaks in 0ms. */
 export const VELVET_CIRCUIT_COOLDOWN_MS = 60_000;
+/** Cooldown per missing profile (HTTP 404 after Render free ephemeral restart). */
+export const VELVET_MISSING_VOICE_COOLDOWN_MS = 60_000;
 export const VELVET_FALLBACK_EVENT = 'ultron:velvet-fallback';
 export const VELVET_OFFLINE_MSG = 'Voice server offline — using fast fallback voice';
 export const VELVET_DEFAULT_TEST_TEXT = 'Namaste! Ab main aapki nayi awaaz mein baat kar raha hoon.';
+
+export type VelvetFallbackDetail = {
+  message: string;
+  agentId?: AgentId;
+  voiceId?: string;
+  status?: number;
+  reason?: string;
+};
 /** Short preview phrase used during `/tts/clone` so Render free (512 MiB RAM) never OOMs. */
 export const VELVET_CLONE_PREVIEW_TEXT = 'Namaste.';
 /** Client-side trim/transcode target for `/tts/clone` (above 3s min, safe for Render free RAM). */
@@ -80,10 +90,52 @@ export type VelvetPendingClip = {
 
 const HEALTH_TIMEOUT_MS = 5000;
 const CLONE_TIMEOUT_MS = 45000;
-const SPEAK_TIMEOUT_MS = 3500;
+/** Render free CPU synthesis often takes 4–7s; allow it to finish while keeping 502/404 fast-fail. */
+const SPEAK_TIMEOUT_MS = 8000;
 
 let circuitOpenUntil = 0;
-let lastFallbackEventAt = 0;
+let lastCircuitReason = VELVET_OFFLINE_MSG;
+const missingVoiceUntil = new Map<string, { until: number; message: string }>();
+const lastFallbackEventByKey = new Map<string, number>();
+
+export function dispatchVelvetFallback(detail: VelvetFallbackDetail, throttleMs = 15_000): void {
+  const now = Date.now();
+  const key = `${detail.reason || detail.status || 'fallback'}:${detail.voiceId || 'global'}`;
+  const prev = lastFallbackEventByKey.get(key) ?? 0;
+  if (throttleMs > 0 && now - prev < throttleMs) return;
+  lastFallbackEventByKey.set(key, now);
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent<VelvetFallbackDetail>(VELVET_FALLBACK_EVENT, { detail }));
+    }
+  } catch {
+    /* ignore non-DOM environments */
+  }
+}
+
+export function isVelvetVoiceMissingError(e: unknown): boolean {
+  if (e instanceof VelvetRequestError && e.status === 404) return true;
+  const msg = errMsg(e).toLowerCase();
+  return /\b404\b|voice profile .*not found|profile not found/.test(msg);
+}
+
+export function getVelvetMissingVoiceMessage(voiceId: string, now = Date.now()): string | null {
+  const entry = missingVoiceUntil.get(voiceId);
+  if (!entry) return null;
+  if (now >= entry.until) {
+    missingVoiceUntil.delete(voiceId);
+    return null;
+  }
+  return entry.message;
+}
+
+export function isVelvetVoiceMissingCached(voiceId: string, now = Date.now()): boolean {
+  return getVelvetMissingVoiceMessage(voiceId, now) !== null;
+}
+
+export function getVelvetCircuitReason(): string {
+  return lastCircuitReason || VELVET_OFFLINE_MSG;
+}
 
 /** Returns true while the short-circuit breaker is open after a recent 502/timeout/offline failure. */
 export function isVelvetCircuitOpen(now = Date.now()): boolean {
@@ -91,23 +143,25 @@ export function isVelvetCircuitOpen(now = Date.now()): boolean {
 }
 
 /** Trips the circuit breaker so TTS falls back instantly to Edge/Android TTS without stalling. */
-export function tripVelvetCircuit(reason = VELVET_OFFLINE_MSG, cooldownMs = VELVET_CIRCUIT_COOLDOWN_MS): void {
+export function tripVelvetCircuit(
+  reason = VELVET_OFFLINE_MSG,
+  cooldownMs = VELVET_CIRCUIT_COOLDOWN_MS,
+  extra: Omit<VelvetFallbackDetail, 'message'> = {},
+): void {
   const now = Date.now();
   circuitOpenUntil = now + Math.max(1000, cooldownMs);
-  if (now - lastFallbackEventAt >= Math.min(15_000, cooldownMs)) {
-    lastFallbackEventAt = now;
-    try {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(VELVET_FALLBACK_EVENT, { detail: { message: reason } }));
-      }
-    } catch {
-      /* ignore non-DOM environments */
-    }
-  }
+  lastCircuitReason = reason || VELVET_OFFLINE_MSG;
+  dispatchVelvetFallback(
+    { message: lastCircuitReason, ...extra },
+    Math.min(15_000, cooldownMs),
+  );
 }
 
 export function resetVelvetCircuit(): void {
   circuitOpenUntil = 0;
+  lastCircuitReason = VELVET_OFFLINE_MSG;
+  missingVoiceUntil.clear();
+  lastFallbackEventByKey.clear();
 }
 
 function storageGet(key: string): string | null {
@@ -271,8 +325,13 @@ export function setVelvetActiveForAgent(agentId: AgentId | string, profileId: st
   const state = loadVelvetActiveState();
   const norm = normalizeAgentId(agentId);
   const agents = { ...state.agents };
-  if (profileId) agents[norm] = profileId;
-  else delete agents[norm];
+  if (profileId) {
+    agents[norm] = profileId;
+    missingVoiceUntil.delete(profileId);
+    lastFallbackEventByKey.delete(`missing_profile:${profileId}`);
+  } else {
+    delete agents[norm];
+  }
   saveVelvetActiveState({ ...state, enabled: true, agents });
 }
 
@@ -973,8 +1032,12 @@ export async function velvetSpeak(
 ): Promise<VelvetSpeakResult> {
   const clean = text.trim();
   if (!clean) throw new Error('Empty text');
+  const missingMsg = getVelvetMissingVoiceMessage(voiceId);
+  if (missingMsg) {
+    throw new VelvetRequestError({ message: missingMsg, retryable: false, status: 404 });
+  }
   if (isVelvetCircuitOpen()) {
-    throw new Error(VELVET_OFFLINE_MSG);
+    throw new Error(getVelvetCircuitReason());
   }
   const base = baseUrl.replace(/\/+$/, '');
   try {
@@ -988,15 +1051,36 @@ export async function velvetSpeak(
       SPEAK_TIMEOUT_MS,
     );
     const json = await parseAudioJson(resp);
-    if (json.voice_id !== voiceId && !json.audio_base64) throw new Error('VelvetVoice returned no audio');
-    resetVelvetCircuit();
+    if (!json.audio_base64) throw new Error('VelvetVoice returned no audio');
+    if (json.voice_id && json.voice_id !== voiceId) {
+      console.warn('[TTS] VelvetVoice voice_id mismatch', { requested: voiceId, returned: json.voice_id });
+    }
+    circuitOpenUntil = 0;
+    lastCircuitReason = VELVET_OFFLINE_MSG;
+    missingVoiceUntil.delete(voiceId);
     return {
       audioBlob: base64ToBlob(String(json.audio_base64), json.mime_type || 'audio/wav'),
       voiceId: String(json.voice_id || voiceId),
       voiceName: String(json.voice_name || 'Voice'),
     };
   } catch (e) {
-    tripVelvetCircuit(VELVET_OFFLINE_MSG);
+    if (isVelvetVoiceMissingError(e)) {
+      const msg = `Fallback TTS active — cloned voice "${voiceId}" missing on server (HTTP 404; re-clone needed)`;
+      missingVoiceUntil.set(voiceId, { until: Date.now() + VELVET_MISSING_VOICE_COOLDOWN_MS, message: msg });
+      dispatchVelvetFallback({ message: msg, voiceId, status: 404, reason: 'missing_profile' });
+      throw new VelvetRequestError({ message: msg, retryable: false, status: 404 });
+    }
+    const info = errorInfoFromException(e);
+    const detail = info.status ? `HTTP ${info.status}` : info.message;
+    const reason =
+      info.status === 502 || info.status === 503 || info.status === 504
+        ? `${VELVET_OFFLINE_MSG} (${detail})`
+        : `Fallback TTS active — VelvetVoice playback failed (${detail})`;
+    tripVelvetCircuit(reason, VELVET_CIRCUIT_COOLDOWN_MS, {
+      voiceId,
+      status: info.status || undefined,
+      reason: info.message,
+    });
     throw e;
   }
 }
@@ -1032,7 +1116,8 @@ export async function playVelvetAudio(blob: Blob, agent: AgentId | string = getA
   let el: HTMLAudioElement;
   try {
     el = new Audio(url);
-  } catch {
+  } catch (e) {
+    console.warn('[TTS] VelvetVoice Audio init failed', { agent: norm, reason: errMsg(e) });
     try {
       URL.revokeObjectURL(url);
     } catch {
@@ -1043,9 +1128,12 @@ export async function playVelvetAudio(blob: Blob, agent: AgentId | string = getA
   return await new Promise<boolean>((resolve) => {
     let done = false;
     let stopCadence: (() => void) | null = null;
-    const finish = (ok: boolean) => {
+    const finish = (ok: boolean, reason?: string) => {
       if (done) return;
       done = true;
+      if (!ok && reason) {
+        console.warn('[TTS] VelvetVoice audio playback failed', { agent: norm, reason });
+      }
       try {
         stopCadence?.();
       } catch {
@@ -1069,7 +1157,7 @@ export async function playVelvetAudio(blob: Blob, agent: AgentId | string = getA
     };
     activeAudio = { el, url, stop: () => finish(false) };
     el.onended = () => finish(true);
-    el.onerror = () => finish(false);
+    el.onerror = () => finish(false, 'audio element error');
     try {
       stopCadence = attachElementAnalyser(el, norm, text);
     } catch {
@@ -1078,10 +1166,10 @@ export async function playVelvetAudio(blob: Blob, agent: AgentId | string = getA
     try {
       const p = el.play();
       if (p && typeof p.then === 'function') {
-        void p.then(() => undefined).catch(() => finish(false));
+        void p.then(() => undefined).catch((e) => finish(false, `play() rejected: ${errMsg(e)}`));
       }
-    } catch {
-      finish(false);
+    } catch (e) {
+      finish(false, `play() threw: ${errMsg(e)}`);
     }
   });
 }
@@ -1150,7 +1238,7 @@ export async function runVoiceCloneCommand(
     }
     return {
       ok: true,
-      text: `Ho gaya! "${res.profile.name}" voice clone ho gayi aur ${agentName} par set ho gayi — ab ${agentName} isi awaaz mein bolega.`,
+      text: `Ho gaya! "${res.profile.name}" voice clone hokar ${agentName} par set ho gayi (id: ${res.profile.id}).`,
       profile: res.profile,
       audioBlob: res.audioBlob,
       agentId: targetAgent,
@@ -1158,7 +1246,7 @@ export async function runVoiceCloneCommand(
   }
   return {
     ok: true,
-    text: `Ho gaya! "${res.profile.name}" voice implement ho gayi — ab main aur sab agents isi awaaz mein baat karenge.`,
+    text: `Ho gaya! "${res.profile.name}" voice clone hokar sab agents par set ho gayi (id: ${res.profile.id}).`,
     profile: res.profile,
     audioBlob: res.audioBlob,
   };

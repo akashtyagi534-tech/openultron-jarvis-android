@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  attachElementAnalyser,
   getSpeechLevel,
   getSpeechLevelAgent,
   isSpeechLevelActive,
@@ -57,5 +58,26 @@ describe('speech audio level bus (Dilruba avatar reactivity)', () => {
 
   it('uses rose-pink #ff5c9c accent for Dilruba', () => {
     expect(getAgent('dilruba').accent).toBe('#ff5c9c');
+  });
+
+  it('skips createMediaElementSource while AudioContext is suspended so cloned WAV audio is never silenced', () => {
+    const createSourceSpy = vi.fn();
+    const resumeSpy = vi.fn(async () => undefined);
+    class FakeSuspendedAudioContext {
+      state = 'suspended';
+      resume = resumeSpy;
+      createMediaElementSource = createSourceSpy;
+    }
+    vi.stubGlobal('window', { AudioContext: FakeSuspendedAudioContext });
+    try {
+      const stop = attachElementAnalyser({} as HTMLAudioElement, 'dilruba', 'Namaste');
+      expect(resumeSpy).toHaveBeenCalled();
+      expect(createSourceSpy).not.toHaveBeenCalled();
+      expect(isSpeechLevelActive()).toBe(true);
+      stop();
+      expect(isSpeechLevelActive()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

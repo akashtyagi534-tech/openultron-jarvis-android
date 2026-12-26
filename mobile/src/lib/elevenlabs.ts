@@ -19,11 +19,15 @@ import { stripSpeechTags } from './tts/speechHumanizer';
 import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
 import {
   VELVET_OFFLINE_MSG,
+  type VelvetSpeakResult,
+  dispatchVelvetFallback,
+  getVelvetCircuitReason,
+  getVelvetMissingVoiceMessage,
   getVelvetVoiceForAgent,
   isVelvetCircuitOpen,
+  isVelvetVoiceMissingError,
   playVelvetAudio,
   stopVelvetPlayback,
-  tripVelvetCircuit,
   velvetSpeak,
 } from './voice/velvetVoice';
 import type { ThemeId } from './themes';
@@ -445,34 +449,78 @@ export function chunkForSmoothSpeech(text: string, maxChars = 250): string[] {
   return chunks;
 }
 
-export type SpeakResult = { engine: 'velvet' | 'edge' | 'native' | 'web'; fallbackReason?: string };
+export type SpeakResult = {
+  engine: 'velvet' | 'edge' | 'native' | 'web';
+  voiceId?: string;
+  fallbackReason?: string;
+};
+
+export type SpeakAsAgentOptions = {
+  /** True when chaining the next sentence inside one active reply (skips stop/mic churn). */
+  skipPreStop?: boolean;
+  /** Keep the native speaking lock held until the caller releases it after the last queued sentence. */
+  keepMicMuted?: boolean;
+  /** Optional already-started VelvetVoice synthesis promise for zero-gap sentence playback. */
+  prefetchedVelvet?: Promise<VelvetSpeakResult | null> | null;
+};
+
+export const TTS_STATUS_EVENT = 'ultron:tts-status';
+
+export type TtsStatusRecord = {
+  agentId: AgentId;
+  engine: SpeakResult['engine'];
+  voiceId?: string;
+  requestedVelvetVoiceId?: string;
+  fallbackReason?: string;
+  at: number;
+};
+
+let lastTtsUsed: TtsStatusRecord | null = null;
+
+export function getLastTtsUsed(): TtsStatusRecord | null {
+  return lastTtsUsed;
+}
+
+function recordTtsUsed(info: Omit<TtsStatusRecord, 'at'>): void {
+  const entry: TtsStatusRecord = { ...info, at: Date.now() };
+  lastTtsUsed = entry;
+  console.info('[TTS]', entry);
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent<TtsStatusRecord>(TTS_STATUS_EVENT, { detail: entry }));
+    }
+  } catch {
+    /* ignore non-DOM environments */
+  }
+}
 
 /**
- * Speak as any of the 9 agents using free keyless Microsoft Edge Neural TTS on-device.
- * Enforces strict half-duplex locking:
- *  - mutes mic BEFORE TTS starts
- *  - tries `EdgeTts.speak()` first (3s connect/handshake timeout, zero API key)
- *  - silently falls back to Android built-in `TextToSpeech` (matching pitch/rate/gender/locale)
- *    with zero HTTP 401 popups when offline or unreachable
- *  - keeps a clean ~550ms cooldown (JS + native tail buffer) before re-arming mic.
+ * Speak as any of the 9 agents using VelvetVoice (when assigned & healthy),
+ * free keyless Microsoft Edge Neural TTS on-device, or Android native TTS.
+ * Enforces strict half-duplex locking, logs the actual engine + voice_id used
+ * on every utterance, prefetches multi-chunk VelvetVoice audio, and surfaces
+ * honest fallback notices whenever a cloned/designed voice cannot play.
  */
 export async function speakAsAgent(
   text: string,
   agentId: AgentId | ThemeId = 'jarvis',
   lang = 'hi-IN',
+  opts: SpeakAsAgentOptions = {},
 ): Promise<SpeakResult> {
   const raw = text.trim();
   if (!raw) return { engine: 'native' };
   const norm = normalizeAgentId(agentId);
   const mine = ++playbackSeq;
-  stopAgentSpeech();
-  playbackSeq = mine;
+  if (!opts.skipPreStop) {
+    stopAgentSpeech();
+    playbackSeq = mine;
+  }
 
   const muteMic = async (speaking: boolean) => {
     if (onPhone()) await UltronAutomation.setJarvisSpeaking({ speaking }).catch(() => undefined);
   };
 
-  void muteMic(true);
+  if (!opts.skipPreStop) void muteMic(true);
   try {
     const voice = loadVoiceConfigs()[norm];
     const nativeSafe = stripLeadingForcedOpener(stripSpeechTags(raw));
@@ -487,27 +535,90 @@ export async function speakAsAgent(
           : (voice.lang || 'en-IN');
 
     // Priority engine: user-implemented VelvetVoice cloned/designed profile.
-    // Circuit breaker skips VelvetVoice in 0ms after a recent 502/timeout so
-    // replies immediately play on Edge Neural TTS -> Android native TTS (~1s).
+    // Circuit breaker / missing-profile cache skips dead voices in 0ms while
+    // emitting an honest fallbackReason instead of silently pretending it spoke.
     const velvetVoiceId = getVelvetVoiceForAgent(norm);
-    if (velvetVoiceId && !isVelvetCircuitOpen()) {
-      const velvetChunks = chunkForSmoothSpeech(nativeSafe, 320);
-      let usedVelvet = false;
-      try {
-        for (const chunk of velvetChunks) {
-          if (mine !== playbackSeq) return { engine: 'velvet' };
-          const out = await velvetSpeak(chunk, velvetVoiceId);
-          if (mine !== playbackSeq) return { engine: 'velvet' };
-          const ok = await playVelvetAudio(out.audioBlob, norm, chunk);
-          if (mine !== playbackSeq) return { engine: 'velvet' };
-          if (!ok) throw new Error('VelvetVoice playback failed');
-          usedVelvet = true;
+    let velvetFallbackReason: string | undefined;
+    if (velvetVoiceId) {
+      const missingCached = getVelvetMissingVoiceMessage(velvetVoiceId);
+      if (missingCached) {
+        velvetFallbackReason = missingCached;
+        console.warn('[TTS] VelvetVoice skipped (missing profile)', { agent: norm, voiceId: velvetVoiceId, reason: missingCached });
+        dispatchVelvetFallback({ message: missingCached, agentId: norm, voiceId: velvetVoiceId, status: 404, reason: 'missing_profile' });
+      } else if (isVelvetCircuitOpen()) {
+        const circuitReason = getVelvetCircuitReason();
+        velvetFallbackReason = circuitReason.startsWith('Fallback TTS')
+          ? circuitReason
+          : `Fallback TTS active — ${circuitReason}`;
+        console.warn('[TTS] VelvetVoice skipped (circuit open)', { agent: norm, voiceId: velvetVoiceId, reason: velvetFallbackReason });
+        dispatchVelvetFallback({ message: velvetFallbackReason, agentId: norm, voiceId: velvetVoiceId, reason: 'circuit_open' });
+      } else {
+        const velvetChunks = opts.prefetchedVelvet ? [nativeSafe] : chunkForSmoothSpeech(nativeSafe, 320);
+        let usedVelvet = false;
+        let nextPrefetch: Promise<VelvetSpeakResult> | null = null;
+        try {
+          for (let i = 0; i < velvetChunks.length; i++) {
+            const chunk = velvetChunks[i];
+            if (mine !== playbackSeq) return { engine: 'velvet', voiceId: velvetVoiceId };
+            let out: VelvetSpeakResult | null;
+            if (i === 0 && opts.prefetchedVelvet) {
+              out = await opts.prefetchedVelvet;
+            } else if (nextPrefetch) {
+              out = await nextPrefetch;
+              nextPrefetch = null;
+            } else {
+              out = await velvetSpeak(chunk, velvetVoiceId);
+            }
+            if (mine !== playbackSeq) return { engine: 'velvet', voiceId: velvetVoiceId };
+            if (!out) {
+              const cachedMissing = getVelvetMissingVoiceMessage(velvetVoiceId);
+              if (cachedMissing) throw new Error(cachedMissing);
+              if (isVelvetCircuitOpen()) throw new Error(getVelvetCircuitReason());
+              throw new Error('VelvetVoice synthesis returned no audio');
+            }
+            // Prefetch chunk i+1 while chunk i plays so multi-sentence replies have minimal gap.
+            if (i + 1 < velvetChunks.length) {
+              const p = velvetSpeak(velvetChunks[i + 1], velvetVoiceId);
+              // Attach a no-op rejection handler until awaited so Node/WebView never emits unhandledRejection.
+              void p.catch(() => undefined);
+              nextPrefetch = p;
+            }
+            const ok = await playVelvetAudio(out.audioBlob, norm, chunk);
+            if (mine !== playbackSeq) return { engine: 'velvet', voiceId: out.voiceId };
+            if (!ok) throw new Error('VelvetVoice audio playback failed');
+            usedVelvet = true;
+          }
+          if (usedVelvet) {
+            recordTtsUsed({ agentId: norm, engine: 'velvet', voiceId: velvetVoiceId, requestedVelvetVoiceId: velvetVoiceId });
+            return { engine: 'velvet', voiceId: velvetVoiceId };
+          }
+        } catch (e) {
+          stopVelvetPlayback();
+          const detail = e instanceof Error ? e.message : String(e || 'unknown error');
+          if (isVelvetVoiceMissingError(e)) {
+            velvetFallbackReason = detail.startsWith('Fallback TTS')
+              ? detail
+              : `Fallback TTS active — cloned voice "${velvetVoiceId}" missing on server (HTTP 404; re-clone needed)`;
+          } else {
+            velvetFallbackReason = detail.startsWith('Fallback TTS')
+              ? detail
+              : `Fallback TTS active — VelvetVoice playback failed (${detail || VELVET_OFFLINE_MSG})`;
+          }
+          console.warn('[TTS] VelvetVoice failed — falling back', { agent: norm, voiceId: velvetVoiceId, reason: velvetFallbackReason });
+          // Only dispatch here when velvetSpeak itself hasn't already dispatched (e.g. local Audio.play() failure).
+          const alreadyReported = isVelvetVoiceMissingError(e)
+            ? !!getVelvetMissingVoiceMessage(velvetVoiceId)
+            : isVelvetCircuitOpen();
+          if (!alreadyReported) {
+            dispatchVelvetFallback({
+              message: velvetFallbackReason,
+              agentId: norm,
+              voiceId: velvetVoiceId,
+              reason: isVelvetVoiceMissingError(e) ? 'missing_profile' : 'playback_failed',
+            });
+          }
+          // Immediate non-blocking fallback to Edge / native TTS below.
         }
-        if (usedVelvet) return { engine: 'velvet' };
-      } catch {
-        stopVelvetPlayback();
-        tripVelvetCircuit(VELVET_OFFLINE_MSG);
-        // Immediate non-blocking fallback to Edge / native TTS below.
       }
     }
 
@@ -517,7 +628,7 @@ export async function speakAsAgent(
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
         for (const chunk of chunks) {
-          if (mine !== playbackSeq) return { engine: 'edge' };
+          if (mine !== playbackSeq) return { engine: 'edge', voiceId: voice.voiceId };
           const res = await EdgeTts.speak({
             text: chunk,
             voice: voice.voiceId,
@@ -525,22 +636,47 @@ export async function speakAsAgent(
             pitchPct: voice.pitchPct ?? 0,
             lang: voice.lang || fallbackLocale,
           });
-          if (mine !== playbackSeq || res?.cancelled) return { engine: 'edge' };
+          if (mine !== playbackSeq || res?.cancelled) return { engine: 'edge', voiceId: voice.voiceId };
           if (!res?.ok) throw new Error('Edge-TTS playback incomplete');
           usedEdge = true;
         }
-        return { engine: 'edge' };
+        recordTtsUsed({
+          agentId: norm,
+          engine: 'edge',
+          voiceId: voice.voiceId,
+          ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
+          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+        });
+        return {
+          engine: 'edge',
+          voiceId: voice.voiceId,
+          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+        };
       } catch {
         // Silent offline fallback to Android built-in TTS (no 401/error popups).
       } finally {
         stopCadence();
       }
-      if (mine !== playbackSeq) return { engine: 'edge' };
-      if (usedEdge) return { engine: 'edge' };
+      if (mine !== playbackSeq) return { engine: 'edge', voiceId: voice.voiceId };
+      if (usedEdge) {
+        recordTtsUsed({
+          agentId: norm,
+          engine: 'edge',
+          voiceId: voice.voiceId,
+          ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
+          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+        });
+        return {
+          engine: 'edge',
+          voiceId: voice.voiceId,
+          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+        };
+      }
     }
 
     // Offline fallback on Android: built-in TextToSpeech with matched locale/gender/pitch/rate.
     if (onPhone()) {
+      const nativeId = `android-tts:${fallbackLocale}:${voice.gender ?? 'M'}`;
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
         for (const chunk of chunks) {
@@ -554,7 +690,18 @@ export async function speakAsAgent(
       } finally {
         stopCadence();
       }
-      return { engine: 'native' };
+      recordTtsUsed({
+        agentId: norm,
+        engine: 'native',
+        voiceId: nativeId,
+        ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
+        ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+      });
+      return {
+        engine: 'native',
+        voiceId: nativeId,
+        ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+      };
     }
 
     // Web preview fallback (desktop browser / unit tests).
@@ -573,9 +720,20 @@ export async function speakAsAgent(
         stopCadence();
       }
     }
-    return { engine: 'web' };
+    recordTtsUsed({
+      agentId: norm,
+      engine: 'web',
+      voiceId: `web:${fallbackLocale}`,
+      ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
+      ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+    });
+    return {
+      engine: 'web',
+      voiceId: `web:${fallbackLocale}`,
+      ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+    };
   } finally {
-    if (mine === playbackSeq) {
+    if (mine === playbackSeq && !opts.keepMicMuted) {
       // No JS-side sleep before releasing: JarvisVoiceService's 450ms
       // TTS_TAIL_BUFFER_MS already provides the half-duplex cooldown, so the
       // next streamed sentence or standby resume starts without added delay.

@@ -145,6 +145,13 @@ export function attachElementAnalyser(
 ): () => void {
   const ctx = getAudioContext();
   if (!ctx) return startSimulatedCadence(agent, text);
+  // In Android WebView, routing <audio> through createMediaElementSource while
+  // AudioContext is suspended (e.g. after background/voice trigger) silences
+  // real WAV playback. Play directly and drive cadence until ctx is running.
+  if (ctx.state !== 'running') {
+    void ctx.resume().catch(() => undefined);
+    return startSimulatedCadence(agent, text);
+  }
 
   if (stopActiveDriver) {
     const prev = stopActiveDriver;
@@ -155,7 +162,6 @@ export function attachElementAnalyser(
   let source: MediaElementAudioSourceNode | null = null;
   let analyser: AnalyserNode | null = null;
   try {
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
     source = ctx.createMediaElementSource(el);
     analyser = ctx.createAnalyser();
     analyser.fftSize = 256;

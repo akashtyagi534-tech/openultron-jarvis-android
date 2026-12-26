@@ -363,4 +363,22 @@ describe('VelvetVoice voice command auto-implement', () => {
     expect(wav.type).toBe('audio/wav');
     expect(wav.size).toBe(44 + sr * 4 * 2); // 128,044 bytes exact
   });
+
+  it('caches HTTP 404 missing voice profiles without tripping the global server-offline circuit', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      headers: { get: () => null },
+      text: async () => JSON.stringify({ detail: 'Voice profile gone-1 not found' }),
+    })) as unknown as typeof fetch;
+    globalThis.fetch = fetchMock;
+
+    await expect(velvetSpeak('Hello', 'gone-1')).rejects.toThrow(/404|missing/i);
+    expect(isVelvetCircuitOpen()).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Second call for the same missing profile fails instantly without hitting Render again.
+    await expect(velvetSpeak('Hello again', 'gone-1')).rejects.toThrow(/404|missing/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

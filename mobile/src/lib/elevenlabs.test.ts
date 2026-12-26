@@ -36,14 +36,22 @@ import {
   DEFAULT_AGENT_VOICES,
   EDGE_VOICE_OPTIONS,
   ELEVENLABS_ERROR_EVENT,
+  TTS_STATUS_EVENT,
   chunkForSmoothSpeech,
   formatPitchPct,
+  getLastTtsUsed,
   loadVoiceConfigs,
   resetAllAgentVoices,
   saveAgentVoice,
   speakAsAgent,
   stopAgentSpeech,
 } from './elevenlabs';
+import {
+  VELVET_FALLBACK_EVENT,
+  isVelvetCircuitOpen,
+  resetVelvetCircuit,
+  resetVelvetVoices,
+} from './voice/velvetVoice';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -159,5 +167,143 @@ describe('Edge Neural TTS 9-agent keyless engine', () => {
     stopAgentSpeech();
     expect(mockEdgeStop).toHaveBeenCalled();
     expect(mockStopNative).toHaveBeenCalled();
+  });
+
+  it('uses Dilruba cloned VelvetVoice profile ID, logs real engine, and reports fallback honestly on 404/failure', async () => {
+    resetVelvetCircuit();
+    resetVelvetVoices();
+    const dispatched: Array<{ type: string; detail?: unknown }> = [];
+    vi.stubGlobal('window', {
+      dispatchEvent: (ev: { type: string; detail?: unknown }) => {
+        dispatched.push({ type: ev.type, detail: ev.detail });
+        return true;
+      },
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+
+    localStorage.setItem(
+      'ultron.velvet.profiles',
+      JSON.stringify([{ id: 'pari-voice-1', name: 'voicepreviewpari', type: 'cloned', createdAt: Date.now() }]),
+    );
+    localStorage.setItem(
+      'ultron.velvet.active',
+      JSON.stringify({ enabled: true, global: null, agents: { dilruba: 'pari-voice-1' } }),
+    );
+
+    const reqBodies: Array<{ text: string; voice_id: string }> = [];
+    const origFetch = globalThis.fetch;
+    try {
+      // 1. Missing voice profile on server (HTTP 404 after Render restart): must emit visible fallback and NOT trip global circuit.
+      globalThis.fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        reqBodies.push(JSON.parse(String(init?.body)) as { text: string; voice_id: string });
+        return {
+          ok: false,
+          status: 404,
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ detail: 'Voice profile pari-voice-1 not found' }),
+        } as unknown as Response;
+      }) as unknown as typeof fetch;
+
+      const res = await speakAsAgent('Hello, haan main ready hoon.', 'dilruba', 'hi-IN');
+      expect(reqBodies[0]).toMatchObject({ voice_id: 'pari-voice-1', text: 'Hello, haan main ready hoon.' });
+      expect(isVelvetCircuitOpen()).toBe(false);
+      expect(res.engine).toBe('edge');
+      expect(res.voiceId).toBe('hi-IN-SwaraNeural');
+      expect(res.fallbackReason).toMatch(/404|missing/i);
+      expect(dispatched.some((e) => e.type === VELVET_FALLBACK_EVENT)).toBe(true);
+      expect(dispatched.some((e) => e.type === TTS_STATUS_EVENT)).toBe(true);
+      expect(getLastTtsUsed()).toMatchObject({
+        agentId: 'dilruba',
+        engine: 'edge',
+        voiceId: 'hi-IN-SwaraNeural',
+        requestedVelvetVoiceId: 'pari-voice-1',
+      });
+      expect(warnSpy).toHaveBeenCalled();
+      expect(infoSpy).toHaveBeenCalledWith('[TTS]', expect.objectContaining({ agentId: 'dilruba', engine: 'edge' }));
+
+      // 2. Subsequent call skips dead 404 profile immediately (0 extra fetches) and keeps honest fallbackReason.
+      const res2 = await speakAsAgent('Second sentence', 'dilruba', 'hi-IN');
+      expect(reqBodies).toHaveLength(1);
+      expect(res2.engine).toBe('edge');
+      expect(res2.fallbackReason).toMatch(/404|missing/i);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetVelvetCircuit();
+      resetVelvetVoices();
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+  });
+
+  it('prefetches multi-chunk VelvetVoice synthesis while chunk 1 plays and avoids pre-stop churn when chained', async () => {
+    resetVelvetCircuit();
+    resetVelvetVoices();
+    const order: string[] = [];
+    const origFetch = globalThis.fetch;
+    const origAudio = (globalThis as unknown as { Audio?: unknown }).Audio;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+
+    localStorage.setItem(
+      'ultron.velvet.profiles',
+      JSON.stringify([{ id: 'dil-clone-9', name: 'Pari', type: 'cloned', createdAt: Date.now() }]),
+    );
+    localStorage.setItem(
+      'ultron.velvet.active',
+      JSON.stringify({ enabled: true, global: null, agents: { dilruba: 'dil-clone-9' } }),
+    );
+
+    class FakeAudio {
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      pause() {}
+      play() {
+        order.push('play-start');
+        globalThis.setTimeout(() => {
+          order.push('play-end');
+          this.onended?.();
+        }, 15);
+        return Promise.resolve();
+      }
+    }
+
+    try {
+      URL.createObjectURL = () => 'blob:fake';
+      URL.revokeObjectURL = () => undefined;
+      (globalThis as unknown as { Audio: unknown }).Audio = FakeAudio;
+      globalThis.fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { text: string };
+        order.push(`fetch:${body.text.slice(0, 12)}`);
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              voice_id: 'dil-clone-9',
+              voice_name: 'Pari',
+              audio_base64: btoa('RIFFfakewav'),
+              mime_type: 'audio/wav',
+            }),
+        } as unknown as Response;
+      }) as unknown as typeof fetch;
+
+      const longText = `${'Yeh pehla lamba sentence hai. '.repeat(12)}Yeh doosra sentence hai.`;
+      const res = await speakAsAgent(longText, 'dilruba', 'hi-IN', { skipPreStop: true });
+      expect(res.engine).toBe('velvet');
+      expect(res.voiceId).toBe('dil-clone-9');
+      expect(mockEdgeStop).not.toHaveBeenCalled();
+      // Chunk 2 fetch must begin before Chunk 1 finishes playing.
+      const fetchCalls = order.filter((x) => x.startsWith('fetch:'));
+      expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
+      expect(order.indexOf(fetchCalls[1])).toBeLessThan(order.indexOf('play-end'));
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as unknown as { Audio?: unknown }).Audio = origAudio;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      resetVelvetCircuit();
+      resetVelvetVoices();
+    }
   });
 });

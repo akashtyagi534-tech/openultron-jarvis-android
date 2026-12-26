@@ -28,11 +28,18 @@ import { cleanSpokenReply, voiceLoop } from '../lib/voice/loop';
 import { bindKeepScreenOnLifecycle, syncKeepScreenOn } from '../lib/voice/screenPower';
 import { parseCommand, yesNo } from '../lib/voice/commands';
 import {
+  VELVET_FALLBACK_EVENT,
   formatClipDuration,
+  getVelvetVoiceForAgent,
   isAllowedReferenceUpload,
+  isVelvetCircuitOpen,
+  isVelvetVoiceMissingCached,
   measureAudioDuration,
   setPendingVoiceClip,
   validateClipDuration,
+  velvetSpeak,
+  type VelvetFallbackDetail,
+  type VelvetSpeakResult,
 } from '../lib/voice/velvetVoice';
 import { autocorrectTranscriptText } from '../lib/voice/autocorrect';
 import { VadBargeInController } from '../lib/voice/vad';
@@ -641,6 +648,15 @@ export function UltronPage() {
   }, []);
 
   const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
+  useEffect(() => {
+    const onVelvetFallback = (ev: Event) => {
+      const detail = (ev as CustomEvent<VelvetFallbackDetail>).detail;
+      const msg = detail?.message?.trim() || 'Fallback TTS active — VelvetVoice playback failed.';
+      say({ role: 'system', text: msg });
+    };
+    window.addEventListener(VELVET_FALLBACK_EVENT, onVelvetFallback);
+    return () => window.removeEventListener(VELVET_FALLBACK_EVENT, onVelvetFallback);
+  }, [say]);
   const voiceClipInputRef = useRef<HTMLInputElement | null>(null);
   const handleVoiceClipFile = useCallback(
     async (file: File | null | undefined) => {
@@ -1328,27 +1344,44 @@ export function UltronPage() {
       ];
       const messages = [{ role: 'system', content: sysContent }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
-      // Sentences are voiced as soon as they complete, in order, so speech
-      // starts long before the whole reply has been generated.
+      // Sentences are voiced cleanly with prefetching and merged short phrases
+      // so replies start fast with minimal gap between sentences.
       let playing: Promise<void> = Promise.resolve();
+      let queuedCount = 0;
+      let playedAnyPhone = false;
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
       const engine = isSynced() ? s.engine : 'browser';
+      const activeVelvetId = onPhone() ? getVelvetVoiceForAgent(activeId) : null;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator, aname, allowBackend);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
+        const isFirst = queuedCount === 0;
+        queuedCount += 1;
         const audio =
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
             : engine === 'ultron'
               ? ultronSpeech(clean, abort.signal).catch(() => null)
               : null;
+        // Prefetch VelvetVoice audio while the previous sentence plays to eliminate dead air.
+        const velvetPrefetch: Promise<VelvetSpeakResult | null> | null =
+          activeVelvetId && clean.length <= 320 && !isVelvetCircuitOpen() && !isVelvetVoiceMissingCached(activeVelvetId)
+            ? velvetSpeak(clean, activeVelvetId).catch(() => null)
+            : null;
         playing = playing.then(async () => {
+          queuedCount = Math.max(0, queuedCount - 1);
           if (runId !== runIdRef.current) return;
           const blob = await audio;
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
           if (onPhone()) {
-            await speakAsAgent(clean, activeId, /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : s.lang).catch(() => undefined);
+            const skipPreStop = !isFirst && playedAnyPhone;
+            playedAnyPhone = true;
+            await speakAsAgent(clean, activeId, /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : s.lang, {
+              skipPreStop,
+              keepMicMuted: queuedCount > 0,
+              ...(velvetPrefetch ? { prefetchedVelvet: velvetPrefetch } : {}),
+            }).catch(() => undefined);
           } else if (engine !== 'browser' && blob) {
             await playKokoro(blob, runId);
           } else {
@@ -1426,10 +1459,23 @@ export function UltronPage() {
         spokenRef.current = shown;
         replyRef.current = shown;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
-        // Flush completed sentences immediately (even without waiting for trailing space).
+        // Merge short phrases (e.g. "Hello, haan.") with the next phrase so TTS
+        // sends one continuous utterance instead of pausing between tiny chunks.
+        const MIN_STREAM_CHUNK_CHARS = 48;
         let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(?:\s+|$)/))) {
+        while (pending.trim().length >= MIN_STREAM_CHUNK_CHARS && (m = pending.match(/^([\s\S]*?[.!?…।])(?:\s+|$)/))) {
           if (m[1].trim().length >= 2) {
+            if (m[1].trim().length < 24) {
+              const nextMatch = pending.slice(m[0].length).match(/^([\s\S]*?[.!?…।])(?:\s+|$)/);
+              if (nextMatch) {
+                const merged = pending.slice(0, m[0].length + nextMatch[0].length);
+                speak(merged);
+                firstSpoken = true;
+                pending = pending.slice(merged.length);
+                continue;
+              }
+              break;
+            }
             speak(m[1]);
             firstSpoken = true;
             pending = pending.slice(m[0].length);
@@ -1437,9 +1483,9 @@ export function UltronPage() {
             break;
           }
         }
-        // Fast first-audio: flush the first natural clause once >=24 chars arrive.
-        if (!firstSpoken && pending.trim().length >= 24) {
-          const cm = pending.match(/^([\s\S]{14,}?[,;:—\n])\s+/);
+        // Long opener without sentence punctuation: split cleanly on a clause boundary.
+        if (!firstSpoken && pending.trim().length >= 72) {
+          const cm = pending.match(/^([\s\S]{40,}?[,;:—\n])\s+/);
           if (cm) {
             speak(cm[1]);
             firstSpoken = true;
@@ -1549,20 +1595,15 @@ export function UltronPage() {
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `Ignored “${text}” (my own voice).` }]);
       }
       if (!looksLikeRawJson(full)) {
-        // Speak only the trailing remainder (already-voiced sentences were sliced
-        // out of `pending` during streaming — never re-speak the whole reply).
+        // Speak trailing remainder as one call (speakAsAgent handles chunking + prefetch internally).
         const tail = pending.trim();
-        if (tail) {
-          if (onPhone()) {
-            for (const chunk of chunkForSmoothSpeech(cleanForSpeech(tail, s.creator, aname, allowBackend), 250)) {
-              if (chunk.trim()) speak(chunk);
-            }
-          } else {
-            speak(pending);
-          }
-        }
+        if (tail) speak(tail);
       }
       await playing;
+      if (onPhone() && playedAnyPhone && runId === runIdRef.current) {
+        playedAnyPhone = false;
+        await UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
+      }
 
       // If an AI chat reply emitted a structured tool action JSON, execute it silently
       // and replace any empty placeholder bubble with the clean human confirmation.
