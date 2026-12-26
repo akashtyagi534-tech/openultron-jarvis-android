@@ -911,14 +911,70 @@ public class UltronAutomationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", true));
+        com.ultron.mobile.MainActivity.setKeepScreenOnPreference(getContext(), on);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("on", on);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getKeepScreenOn(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("on", com.ultron.mobile.MainActivity.isKeepScreenOnEnabled(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void wakeScreen(PluginCall call) {
+        JarvisVoiceService.wakeScreenAndBringForward(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void lockScreen(PluginCall call) {
+        JarvisVoiceService.releaseScreenWakeLock();
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
+        if (svc == null) return;
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+            call.reject("Android 9+ required to lock screen.");
+            return;
+        }
+        resolveOk(call, svc.pressAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN), "Android refused lock screen action.");
+    }
+
+    @PluginMethod
+    public void sleepVoice(PluginCall call) {
+        JarvisVoiceService.sleepIfRunning();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void press(PluginCall call) {
         UltronAccessibilityService svc = needAccessibilityLocal(call);
         if (svc == null) return;
         int action;
-        switch (call.getString("action", "back")) {
-            case "home": action = AccessibilityService.GLOBAL_ACTION_HOME; break;
-            case "recents": action = AccessibilityService.GLOBAL_ACTION_RECENTS; break;
-            default: action = AccessibilityService.GLOBAL_ACTION_BACK;
+        String kind = call.getString("action", "back");
+        if ("home".equals(kind)) {
+            action = AccessibilityService.GLOBAL_ACTION_HOME;
+        } else if ("recents".equals(kind)) {
+            action = AccessibilityService.GLOBAL_ACTION_RECENTS;
+        } else if ("power".equals(kind)) {
+            action = AccessibilityService.GLOBAL_ACTION_POWER_DIALOG;
+        } else if ("lock".equals(kind)) {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+                call.reject("Android 9+ required to lock screen.");
+                return;
+            }
+            action = AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN;
+        } else {
+            action = AccessibilityService.GLOBAL_ACTION_BACK;
         }
         resolveOk(call, svc.pressAction(action), "Android refused that action.");
     }

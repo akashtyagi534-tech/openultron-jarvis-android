@@ -36,6 +36,8 @@ export type ExtendedJarvisPrefs = {
   autonomousMaxSteps: number;
   autonomousTimeLimitSec: number;
   driveAutoSync: boolean;
+  /** Keep screen awake via FLAG_KEEP_SCREEN_ON + JS Wake Lock while Jarvis is in foreground. */
+  keepScreenOn: boolean;
 };
 
 const KEY = 'jarvis.extended.prefs';
@@ -64,6 +66,7 @@ export const DEFAULT_EXTENDED_PREFS: ExtendedJarvisPrefs = {
   autonomousMaxSteps: 6,
   autonomousTimeLimitSec: 90,
   driveAutoSync: false,
+  keepScreenOn: true,
 };
 
 function sanitizeTitle(raw: unknown): string {
@@ -110,6 +113,7 @@ export function loadExtendedPrefs(): ExtendedJarvisPrefs {
         ? Math.max(20, Math.min(300, Math.floor(Number(raw.autonomousTimeLimitSec))))
         : 90,
       driveAutoSync: raw.driveAutoSync === true,
+      keepScreenOn: raw.keepScreenOn !== false,
     };
   } catch {
     return { ...DEFAULT_EXTENDED_PREFS };
@@ -136,6 +140,7 @@ export function saveExtendedPrefs(patch: Partial<ExtendedJarvisPrefs>): Extended
   next.voiceLockThreshold = Math.max(45, Math.min(95, Math.floor(next.voiceLockThreshold)));
   next.autonomousMaxSteps = Math.max(1, Math.min(12, Math.floor(next.autonomousMaxSteps)));
   next.autonomousTimeLimitSec = Math.max(20, Math.min(300, Math.floor(next.autonomousTimeLimitSec)));
+  next.keepScreenOn = next.keepScreenOn !== false;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EXTENDED_PREFS_EVENT));

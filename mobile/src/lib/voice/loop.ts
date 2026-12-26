@@ -23,6 +23,7 @@ import {
 } from '../agent/stardiveControls';
 import { matchLocalCommand } from './localRouter';
 import { executeLocalAction } from './localActions';
+import { releaseJsWakeLock } from './screenPower';
 import { loadJarvisSettings, type ListenMode } from '../jarvis-settings';
 import { loadExtendedPrefs } from '../jarvis-prefs';
 import { stripVendorSelfIntro } from '../identity';
@@ -354,6 +355,13 @@ export class VoiceLoop {
     const rawText = raw.trim();
     if (!rawText) return;
     const nowMs = Date.now();
+    // Native quiet sleep signal ("Jarvis off ho jao" / "So jao Jarvis" / "Stop listening").
+    if (rawText === '__SLEEP__') {
+      void releaseJsWakeLock();
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ultron:voice-sleep'));
+      void this.stop();
+      return;
+    }
     // Bare wake word from native JarvisVoiceService: instant ack + one-command follow-up window.
     if (rawText === '__WAKE__') {
       if (nowMs - this.lastWakeAt < 1200) return;

@@ -55,6 +55,8 @@ export type MobileExtrasProps = {
   onToggleBrainMode?: () => void;
   autonomousEnabled?: boolean;
   onToggleAutonomous?: () => void;
+  keepScreenOn?: boolean;
+  onToggleKeepScreenOn?: () => void;
   onOpenMeet?: () => void;
   onOpenNotes?: () => void;
 };
@@ -133,6 +135,11 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
                 Auto mode: {p.autonomousEnabled ? 'ON' : 'OFF'}
               </button>
             )}
+            {p.onToggleKeepScreenOn && (
+              <button type="button" className="mx-secondary" onClick={p.onToggleKeepScreenOn}>
+                Keep Screen On: {p.keepScreenOn !== false ? 'ON' : 'OFF'}
+              </button>
+            )}
             {p.onOpenMeet && (
               <button type="button" className="mx-secondary" onClick={p.onOpenMeet}>
                 Agent Meet / War Room
@@ -170,6 +177,7 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
           </button>
         </div>
       </section>
+      <AlwaysReadyPermissionsCard />
       <OnboardingChecklist />
       <SecurityAndSyncSettings />
       <PortalDeviceControlCard />
@@ -177,6 +185,108 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
       <UpdatePanel />
       <CapabilityPanel />
     </div>
+  );
+}
+
+// ----------------------------------------------------- always-ready permissions
+function AlwaysReadyPermissionsCard() {
+  const [status, setStatus] = useState<{
+    accessibility: boolean;
+    overlay: boolean;
+    batteryUnrestricted: boolean;
+  }>({ accessibility: false, overlay: false, batteryUnrestricted: false });
+
+  const refresh = () => {
+    void Promise.all([
+      UltronAutomation.status().catch(() => ({ accessibility: false })),
+      UltronAutomation.orbStatus().catch(() => ({ permission: false })),
+      UltronAutomation.batteryOptStatus().catch(() => ({ ignoring: false })),
+    ]).then(([st, orb, bat]) => {
+      setStatus({
+        accessibility: !!st.accessibility,
+        overlay: !!orb.permission,
+        batteryUnrestricted: !!bat.ignoring,
+      });
+    });
+  };
+
+  useEffect(() => {
+    refresh();
+    window.addEventListener('ultron:app-resume', refresh);
+    return () => window.removeEventListener('ultron:app-resume', refresh);
+  }, []);
+
+  const allOk = status.accessibility && status.overlay && status.batteryUnrestricted;
+
+  return (
+    <section className="mx-sec" aria-label="Always-Ready Permissions">
+      <header className="mx-head">
+        <h3>Always-Ready Permissions</h3>
+        <span className={`mx-badge ${allOk ? 'mx-ok' : 'mx-warn'}`}>{allOk ? 'Ready' : 'Setup Needed'}</span>
+      </header>
+      <p className="mx-hint">
+        Screen lock, Power Menu, floating orb, aur background voice ke liye neeche teeno permissions enable rakho.
+      </p>
+      <ul className="mx-caps">
+        <li>
+          <div className="mx-cap-head">
+            <b>Accessibility Service</b>
+            <span className={`mx-badge ${status.accessibility ? 'mx-ok' : 'mx-warn'}`}>
+              {status.accessibility ? 'ON' : 'OFF'}
+            </span>
+          </div>
+          <p>Needed for Screen Off/Lock, Power Menu (Shut down/Restart), Back &amp; Scroll.</p>
+          {!status.accessibility && (
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ marginTop: 8, minHeight: 38 }}
+              onClick={() => void UltronAutomation.openSettings({ what: 'accessibility' }).catch(() => undefined)}
+            >
+              Open Accessibility Settings
+            </button>
+          )}
+        </li>
+        <li>
+          <div className="mx-cap-head">
+            <b>Overlay (Draw Over Apps)</b>
+            <span className={`mx-badge ${status.overlay ? 'mx-ok' : 'mx-warn'}`}>
+              {status.overlay ? 'ON' : 'OFF'}
+            </span>
+          </div>
+          <p>Needed so the floating orb &amp; HUD work over WhatsApp, Instagram &amp; Home.</p>
+          {!status.overlay && (
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ marginTop: 8, minHeight: 38 }}
+              onClick={() => void UltronAutomation.openSettings({ what: 'overlay' }).catch(() => undefined)}
+            >
+              Allow Overlay
+            </button>
+          )}
+        </li>
+        <li>
+          <div className="mx-cap-head">
+            <b>Battery Optimization (Unrestricted)</b>
+            <span className={`mx-badge ${status.batteryUnrestricted ? 'mx-ok' : 'mx-warn'}`}>
+              {status.batteryUnrestricted ? 'Unrestricted' : 'Restricted'}
+            </span>
+          </div>
+          <p>Prevents Android from killing the always-ready voice listener in background.</p>
+          {!status.batteryUnrestricted && (
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ marginTop: 8, minHeight: 38 }}
+              onClick={() => void UltronAutomation.openSettings({ what: 'battery' }).catch(() => undefined)}
+            >
+              Ignore Battery Optimization
+            </button>
+          )}
+        </li>
+      </ul>
+    </section>
   );
 }
 

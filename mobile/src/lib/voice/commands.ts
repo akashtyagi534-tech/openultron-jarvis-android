@@ -116,6 +116,9 @@ export type Intent =
   | { kind: 'readCalls' }
   | { kind: 'dnd'; on: boolean }
   | { kind: 'timer'; seconds: number; label?: string }
+  | { kind: 'wakeScreen' }
+  | { kind: 'lockScreen' }
+  | { kind: 'sleepVoice' }
   | { kind: 'powerDialog' }
   | {
       kind: 'openSystemSettings';
@@ -574,6 +577,32 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'geminiUpgrade', topic };
   }
 
+  // 0a0-sleep. Screen / Sleep / Power commands (checked early so "Jarvis off ho jao" / "So jao Jarvis" never hit agentHandoff or LLM).
+  const lowRaw = raw.toLowerCase().replace(/[.!?।,]+$/g, '').trim();
+  if (
+    /\b(?:so\s*jao|so\s*ja|sleep\s+mode|stop\s+listen(?:ing)?|pause\s+listen(?:ing)?|sunna\s+band|chup\s+ho\s+jao|off\s+ho\s+jao|of\s+ho\s+jao|band\s+ho\s+jao)\b/i.test(lowRaw) ||
+    /^(?:sleep|quiet\s+sleep)$/i.test(low) ||
+    /सो\s*जाओ|सुनना\s*बंद|ऑफ\s*हो\s*जाओ|बंद\s*हो\s*जाओ/.test(lowRaw)
+  ) {
+    return { kind: 'sleepVoice' };
+  }
+  if (
+    /^(?:s[ck]?reen|sereen|display)\s+(?:on|jala(?:\s*do|o)?|jla(?:\s*do)?|chalu(?:\s*karo)?|light\s+on)$/i.test(low) ||
+    /^(?:wake\s+up|wake\s+screen|turn\s+on\s+(?:the\s+)?screen|light\s+up\s+screen|jaago|jago)$/i.test(low) ||
+    /स्क्रीन\s*ऑन|स्क्रीन\s*जला|स्क्रीन\s*चालू|^जागो$/.test(lowRaw)
+  ) {
+    return { kind: 'wakeScreen' };
+  }
+  if (
+    /^(?:s[ck]?reen|sereen|display)\s+(?:off|of|band(?:\s*karo|\s*kar\s*do)?|lock(?:\s*karo|\s*kar\s*do)?|lok)$/i.test(low) ||
+    /^(?:phone|device)\s+(?:lock(?:\s*karo|\s*kar\s*do)?|lok)$/i.test(low) ||
+    /^(?:lock|lok)\s+(?:the\s+)?(?:s[ck]?reen|sereen|phone|display|device)$/i.test(low) ||
+    /^turn\s+off\s+(?:the\s+)?(?:s[ck]?reen|display)$/i.test(low) ||
+    /स्क्रीन\s*ऑफ|स्क्रीन\s*बंद|लॉक\s*स्क्रीन|फोन\s*लॉक/.test(lowRaw)
+  ) {
+    return { kind: 'lockScreen' };
+  }
+
   // 0a0c. Explicit & natural Autonomous Goal runner ("goal: ...", "autonomous: ...", "mission: ...", "9 agents: ...").
   const goalMatch = clean.match(
     /^(?:autonomous(?:\s+goal)?|goal|mission|team\s+goal|auto\s+mode(?:\s+mein)?)\s*[:\-]\s*(.+)$/i,
@@ -802,7 +831,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     if (/\b(off|band|disable|hatao|hata\s*do)\b/i.test(low)) return { kind: 'dnd', on: false };
     if (/\b(on|chalu|lagao|enable|start|karo|kar\s*do)\b/i.test(low)) return { kind: 'dnd', on: true };
   }
-  if (/\b(power\s+menu|power\s+dialog|restart\s+menu|shutdown\s+menu|switch\s+off\s+menu)\b/i.test(low)) {
+  if (
+    /\b(power\s+menu|powar\s+menu|power\s+dialog|restart\s+menu|shutdown\s+menu|switch\s+off\s+menu)\b/i.test(low) ||
+    /^(?:sh[ua]t\s*down|power\s+off|power\s+of|switch\s+off|svitch\s+off|reboot|restart)(?:\s+(?:phone|device|karo|kar\s*do|kholo))?$/i.test(low) ||
+    /^(?:phone|mobile|device)\s+(?:band|off|of|shutdown|shut\s+down|switch\s+off)(?:\s+(?:karo|kar\s*do))?$/i.test(low) ||
+    /शट\s*डाउन|शटडाउन|फोन\s*बंद|स्विच\s*ऑफ|पावर\s*मेनू|रीस्टार्ट/.test(low)
+  ) {
     return { kind: 'powerDialog' };
   }
   if (/\btimer\b/i.test(low)) {

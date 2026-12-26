@@ -535,4 +535,37 @@ describe('upgraded phone intents', () => {
       expect(two.tasks.find((t) => t.agent === 'dilruba')?.task).toContain('shayari');
     }
   });
+
+  it('parses Hindi/Hinglish/English fuzzy screen, sleep & power commands without colliding with torch/apps', () => {
+    // Wake / Screen On
+    expect(parseCommand('screen on')).toEqual({ kind: 'wakeScreen' });
+    expect(parseCommand('screen jala do')).toEqual({ kind: 'wakeScreen' });
+    expect(parseCommand('skreen jla do')).toEqual({ kind: 'wakeScreen' });
+    expect(parseCommand('wake up')).toEqual({ kind: 'wakeScreen' });
+    expect(parseCommand('स्क्रीन जला दो')).toEqual({ kind: 'wakeScreen' });
+
+    // Lock / Screen Off
+    expect(parseCommand('screen off')).toEqual({ kind: 'lockScreen' });
+    expect(parseCommand('lock screen')).toEqual({ kind: 'lockScreen' });
+    expect(parseCommand('lok screen')).toEqual({ kind: 'lockScreen' });
+    expect(parseCommand('screen band karo')).toEqual({ kind: 'lockScreen' });
+    expect(parseCommand('स्क्रीन बंद करो')).toEqual({ kind: 'lockScreen' });
+
+    // Sleep / Stop Listening
+    expect(parseCommand('Jarvis off ho jao')).toEqual({ kind: 'sleepVoice' });
+    expect(parseCommand('jarvis of ho jao')).toEqual({ kind: 'sleepVoice' });
+    expect(parseCommand('So jao Jarvis')).toEqual({ kind: 'sleepVoice' });
+    expect(parseCommand('stop listening')).toEqual({ kind: 'sleepVoice' });
+    expect(parseCommand('सो जाओ जार्विस')).toEqual({ kind: 'sleepVoice' });
+
+    // Shutdown / Power Menu (honest GLOBAL_ACTION_POWER_DIALOG)
+    expect(parseCommand('shutdown')).toEqual({ kind: 'powerDialog' });
+    expect(parseCommand('shat down')).toEqual({ kind: 'powerDialog' });
+    expect(parseCommand('phone band karo')).toEqual({ kind: 'powerDialog' });
+    expect(parseCommand('शट डाउन')).toEqual({ kind: 'powerDialog' });
+    expect(parseCommand('पावर मेनू')).toEqual({ kind: 'powerDialog' });
+
+    // Must not collide with torch
+    expect(parseCommand('torch band karo')).toEqual({ kind: 'torch', on: false });
+  });
 });

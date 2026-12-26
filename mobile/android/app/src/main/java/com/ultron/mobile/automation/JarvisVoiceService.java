@@ -322,6 +322,8 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private int restartAttempts;
     private long followUpUntil;
     private PowerManager.WakeLock cmdWakeLock;
+    private static PowerManager.WakeLock screenWakeLock;
+    private volatile boolean sleepingMode = false;
     private TextToSpeech nativeTts;
     private volatile boolean nativeTtsReady = false;
 
@@ -474,6 +476,86 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         }
     }
 
+    /** Bounded screen wake-up (auto-releases after 4s so battery never leaks). */
+    @SuppressWarnings("deprecation")
+    public static void wakeScreenAndBringForward(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        try {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (screenWakeLock == null) {
+                    screenWakeLock = pm.newWakeLock(
+                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                            "jarvis:screen-wake");
+                    screenWakeLock.setReferenceCounted(false);
+                }
+                screenWakeLock.acquire(4_000L);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to acquire screen WakeLock", e);
+        }
+        try {
+            Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                app.startActivity(launch);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to bring MainActivity forward on wake", e);
+        }
+    }
+
+    public static void releaseScreenWakeLock() {
+        try {
+            if (screenWakeLock != null && screenWakeLock.isHeld()) screenWakeLock.release();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to release screen WakeLock", e);
+        }
+    }
+
+    public static void sleepIfRunning() {
+        JarvisVoiceService inst = instance;
+        if (inst != null) inst.enterSleepMode();
+    }
+
+    /** Quiet sleep mode: pauses listener, cancels watchdog restart, releases all WakeLocks. */
+    private void enterSleepMode() {
+        handler.post(() -> {
+            if (sleepingMode && stopped) return;
+            sleepingMode = true;
+            stopped = true;
+            running = false;
+            KeepAliveWatchdog.setDesiredServices(false, FloatingOrbService.isRunning());
+            handler.removeCallbacks(restartRunnable);
+            stopBargeInMonitor();
+            stopQuietGate();
+            releaseRecognizer();
+            abandonFocus();
+            unregisterSensor();
+            releaseCmdWakeLock();
+            releaseScreenWakeLock();
+            FloatingOrbService.updateHud(assistantName, "Sleeping — tap orb to wake.", "#94a3b8", true);
+            Consumer c = hook;
+            if (c != null) c.onCommand("__SLEEP__");
+            setVoiceStateInternal(STATE_IDLE);
+            if (nativeTtsReady && nativeTts != null) {
+                try {
+                    Bundle params = new Bundle();
+                    params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                    nativeTts.speak("Sleeping.", TextToSpeech.QUEUE_FLUSH, params, "ultron-sleep");
+                } catch (Exception ignored) {
+                }
+            }
+            // Give short TTS ack a moment, then stop the foreground microphone service cleanly.
+            handler.postDelayed(() -> {
+                if (sleepingMode) stopSelf();
+            }, nativeTtsReady ? 900L : 80L);
+        });
+    }
+
     // QUIET mode energy gate
     private volatile boolean gateActive;
     private volatile boolean gateStop;
@@ -537,6 +619,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             }
             listenNow = intent.getBooleanExtra("listenNow", false);
         }
+        sleepingMode = false;
         stopped = false;
         running = true;
         KeepAliveWatchdog.setDesiredServices(true, FloatingOrbService.isRunning());
@@ -1372,6 +1455,86 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         return false;
     }
 
+    /**
+     * Native Hindi/Hinglish/English (fuzzy/typo-tolerant) Screen, Sleep & Power commands.
+     * Runs with 0ms WebView & 0ms LLM delay directly in the background service.
+     */
+    private boolean tryScreenOrPowerCommand(String rawText, String commandText) {
+        String raw = rawText == null ? "" : rawText.toLowerCase(Locale.ROOT).replaceAll("[.!?।,]+$", "").trim();
+        String cmd = commandText == null ? "" : commandText.toLowerCase(Locale.ROOT).replaceAll("[.!?।,]+$", "").trim();
+        if (cmd.isEmpty() && raw.isEmpty()) return false;
+
+        // 1. Sleep / Stop Listening ("jarvis off ho jao", "so jao jarvis", "stop listening").
+        boolean isSleep = raw.matches(".*\\b(?:so\\s*jao|so\\s*ja|sleep\\s+mode|stop\\s+listen(?:ing)?|sunna\\s+band|chup\\s+ho\\s+jao|off\\s+ho\\s+jao|of\\s+ho\\s+jao|band\\s+ho\\s+jao)\\b.*")
+                || cmd.matches("^(?:sleep|so\\s*jao|so\\s*ja|stop\\s+listen(?:ing)?|pause\\s+listen(?:ing)?|off\\s+ho\\s+jao|of\\s+ho\\s+jao|band\\s+ho\\s+jao|quiet\\s+sleep|chup\\s+ho\\s+jao|sunna\\s+band(?:\\s+karo)?)$")
+                || raw.contains("सो जाओ") || raw.contains("सुनना बंद") || raw.contains("ऑफ हो जाओ") || raw.contains("बंद हो जाओ");
+        if (isSleep) {
+            enterSleepMode();
+            return true;
+        }
+
+        // 2. Wake / Screen On ("screen on", "screen jala do", "wake up").
+        boolean isWake = cmd.matches("^(?:s[ck]?reen|sereen|display)\\s+(?:on|jala(?:\\s*do|o)?|jla(?:\\s*do)?|chalu(?:\\s*karo)?|light\\s+on)$")
+                || cmd.matches("^(?:wake\\s+up|wake\\s+screen|turn\\s+on\\s+(?:the\\s+)?screen|light\\s+up\\s+screen|jaago|jago)$")
+                || cmd.contains("स्क्रीन ऑन") || cmd.contains("स्क्रीन जला") || cmd.contains("स्क्रीन चालू") || cmd.equals("जागो");
+        if (isWake) {
+            wakeScreenAndBringForward(this);
+            FloatingOrbService.updateHud(assistantName, "Screen on.", "#22e6ff", true);
+            followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+            speakNativeFeedback("Screen on.");
+            return true;
+        }
+
+        // 3. Screen Off / Lock Screen ("screen off", "lock screen", "screen band karo").
+        boolean isLock = cmd.matches("^(?:s[ck]?reen|sereen|display)\\s+(?:off|of|band(?:\\s*karo|\\s*kar\\s*do)?|lock(?:\\s*karo|\\s*kar\\s*do)?|lok)$")
+                || cmd.matches("^(?:phone|device)\\s+(?:lock(?:\\s*karo|\\s*kar\\s*do)?|lok)$")
+                || cmd.matches("^(?:lock|lok)\\s+(?:the\\s+)?(?:s[ck]?reen|sereen|phone|display|device)$")
+                || cmd.matches("^turn\\s+off\\s+(?:the\\s+)?(?:s[ck]?reen|display)$")
+                || cmd.contains("स्क्रीन ऑफ") || cmd.contains("स्क्रीन बंद") || cmd.contains("लॉक स्क्रीन") || cmd.contains("फोन लॉक");
+        if (isLock) {
+            releaseCmdWakeLock();
+            releaseScreenWakeLock();
+            UltronAccessibilityService acc = UltronAccessibilityService.get();
+            if (acc == null) {
+                String msg = "Accessibility OFF hai — Settings me Ultron ON karo.";
+                FloatingOrbService.updateHud(assistantName, msg, "#ff5a76", true);
+                speakNativeFeedback(msg);
+                return true;
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                FloatingOrbService.updateHud(assistantName, "Android 9+ required to lock screen.", "#ff5a76", true);
+                return true;
+            }
+            boolean ok = acc.pressAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+            FloatingOrbService.updateHud(assistantName,
+                    ok ? "Screen locked." : "Screen lock nahi hua.",
+                    ok ? "#22e6ff" : "#ff5a76", true);
+            if (!ok) speakNativeFeedback("Screen lock nahi hua.");
+            return true;
+        }
+
+        // 4. Shutdown / Power Menu -> honest GLOBAL_ACTION_POWER_DIALOG (Android blocks direct power-off).
+        boolean isPower = cmd.matches("^(?:sh[ua]t\\s*down|power\\s+off|power\\s+of|switch\\s+off|svitch\\s+off|power\\s+menu|powar\\s+menu|power\\s+dialog|restart(?:\\s+phone|\\s+menu)?|reboot)(?:\\s+(?:phone|device|karo|kar\\s*do|kholo))?$")
+                || cmd.matches("^(?:phone|mobile|device)\\s+(?:band|off|of|shutdown|shut\\s+down|switch\\s+off)(?:\\s+(?:karo|kar\\s*do))?$")
+                || cmd.contains("शट डाउन") || cmd.contains("शटडाउन") || cmd.contains("फोन बंद") || cmd.contains("स्विच ऑफ") || cmd.contains("पावर मेनू") || cmd.contains("रीस्टार्ट");
+        if (isPower) {
+            UltronAccessibilityService acc = UltronAccessibilityService.get();
+            if (acc == null) {
+                String msg = "Accessibility OFF hai — Power menu ke liye ON karo.";
+                FloatingOrbService.updateHud(assistantName, msg, "#ff5a76", true);
+                speakNativeFeedback(msg);
+                return true;
+            }
+            boolean ok = acc.pressAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG);
+            String msg = ok ? "Power menu khol diya." : "Power menu nahi khula.";
+            FloatingOrbService.updateHud(assistantName, msg, ok ? "#22e6ff" : "#ff5a76", true);
+            followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+            speakNativeFeedback(msg);
+            return true;
+        }
+        return false;
+    }
+
     /** @return true when the command (or bare wake) was handled natively or handed to the JS layer. */
     private boolean dispatch(String raw) {
         lastHandledNatively = false;
@@ -1422,6 +1585,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (command.equals(lastDispatched) && now - lastDispatchedAt < 700) return false; // echo guard (fast repeats allowed)
         lastDispatched = command;
         lastDispatchedAt = now;
+
+        // 0. Native Screen, Sleep & Power commands (work over any app with 0ms LLM delay).
+        if (tryScreenOrPowerCommand(text, command)) {
+            lastHandledNatively = true;
+            return true;
+        }
 
         // 1. Direct background app launch works even when WebView is paused or Accessibility is off.
         if (tryOpenAppFromService(command)) {
@@ -1638,6 +1807,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         abandonFocus();
         unregisterSensor();
         releaseCmdWakeLock();
+        releaseScreenWakeLock();
         if (nativeTts != null) {
             try {
                 nativeTts.stop();

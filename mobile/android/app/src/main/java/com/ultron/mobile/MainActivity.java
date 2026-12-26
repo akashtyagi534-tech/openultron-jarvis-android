@@ -4,8 +4,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.WindowManager;
 import android.webkit.WebView;
 
 import androidx.activity.EdgeToEdge;
@@ -27,7 +29,47 @@ import com.ultron.mobile.automation.UltronScreenPlugin;
 public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "MainActivity";
+    public static final String PREFS_NAME = "ultron_prefs";
+    public static final String KEY_KEEP_SCREEN_ON = "keep_screen_on";
+    private static volatile MainActivity activeInstance;
     private BroadcastReceiver unlockReceiver;
+
+    public static boolean isKeepScreenOnEnabled(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return sp.getBoolean(KEY_KEEP_SCREEN_ON, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    public static void setKeepScreenOnPreference(Context ctx, boolean on) {
+        try {
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_KEEP_SCREEN_ON, on)
+                    .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to persist keep_screen_on pref", e);
+        }
+        MainActivity inst = activeInstance;
+        if (inst != null) inst.applyKeepScreenOn(on);
+    }
+
+    public void applyKeepScreenOn(final boolean on) {
+        runOnUiThread(() -> {
+            try {
+                if (on) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to toggle FLAG_KEEP_SCREEN_ON", e);
+            }
+        });
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,7 +88,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CalendarPlugin.class);
         registerPlugin(SecurityLockPlugin.class);
         super.onCreate(savedInstanceState);
+        activeInstance = this;
         EdgeToEdge.enable(this);
+        applyKeepScreenOn(isKeepScreenOnEnabled(this));
         // Allow VelvetVoice WAV playback + Web Audio lip-sync to start after async
         // Render generation without requiring a second WebView tap gesture.
         try {
@@ -76,6 +120,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        activeInstance = this;
+        applyKeepScreenOn(isKeepScreenOnEnabled(this));
         // Immediately re-sync background voice, orb, and AccessibilityService status
         // whenever the user returns from WhatsApp / Instagram / Settings.
         emitWebEvent("window.dispatchEvent(new CustomEvent('ultron:app-resume'))");
@@ -83,6 +129,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         if (unlockReceiver != null) {
             try {
                 unregisterReceiver(unlockReceiver);

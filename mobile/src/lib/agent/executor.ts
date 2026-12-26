@@ -30,6 +30,7 @@ import { runIgSkill } from '../social/igSkills';
 import { checkProjectProgress, delegateToProjectApp } from './projectDelegator';
 import { APP_LABELS, type Intent } from '../voice/commands';
 import { executeLocalAction } from '../voice/localActions';
+import { releaseJsWakeLock } from '../voice/screenPower';
 import { sanitizeAssistantName } from '../voice/fuzzy';
 import { formatMathResult } from '../offline/math';
 import { timeReply } from '../offline/time';
@@ -1144,10 +1145,46 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         return { text: `Timer set nahi hua: ${short(errMsg(e), 140)}` };
       }
     }
+    case 'wakeScreen': {
+      try {
+        await UltronAutomation.wakeScreen?.();
+        return { text: 'Screen on.' };
+      } catch (e) {
+        return { text: `Screen wake fail: ${short(errMsg(e), 120)}` };
+      }
+    }
+    case 'lockScreen': {
+      try {
+        await releaseJsWakeLock();
+        if (UltronAutomation.lockScreen) {
+          await UltronAutomation.lockScreen();
+        } else {
+          await UltronAutomation.press({ action: 'lock' });
+        }
+        return { text: 'Screen locked.' };
+      } catch (e) {
+        return { text: short(errMsg(e), 160) || 'Accessibility OFF hai — screen lock ke liye ON karo.' };
+      }
+    }
+    case 'sleepVoice': {
+      try {
+        await releaseJsWakeLock();
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ultron:voice-sleep'));
+        if (UltronAutomation.sleepVoice) await UltronAutomation.sleepVoice();
+        else await UltronAutomation.stopJarvis();
+      } catch {
+        /* best effort cleanup */
+      }
+      return { text: 'Sleeping.' };
+    }
     case 'powerDialog': {
       try {
-        await DeviceControl.powerDialog();
-        return { text: 'Power menu khol diya Boss. Restart ya Power off wahan se select karo.' };
+        try {
+          await DeviceControl.powerDialog();
+        } catch {
+          await UltronAutomation.press({ action: 'power' });
+        }
+        return { text: 'Power menu khol diya. Shut down ya restart tap karo.' };
       } catch (e) {
         return { text: short(errMsg(e), 160) };
       }

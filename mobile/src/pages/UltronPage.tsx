@@ -25,6 +25,7 @@ import { JOIN_WAR_ROOM_EVENT, WAR_ROOM_OPEN_EVENT, onOpenJarvis, onOrbVoice, typ
 import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
 import { cleanSpokenReply, voiceLoop } from '../lib/voice/loop';
+import { bindKeepScreenOnLifecycle, syncKeepScreenOn } from '../lib/voice/screenPower';
 import { parseCommand, yesNo } from '../lib/voice/commands';
 import {
   formatClipDuration,
@@ -1981,6 +1982,12 @@ export function UltronPage() {
     };
     window.addEventListener('ultron:app-resume', onResume);
     document.addEventListener('visibilitychange', onResume);
+    const onSleep = () => {
+      setBgRunning(false);
+      say({ role: 'system', text: 'Sleeping — orb tap ya wake word se dobara jagao.' });
+    };
+    window.addEventListener('ultron:voice-sleep', onSleep);
+    const unbindWake = bindKeepScreenOnLifecycle(() => loadExtendedPrefs().keepScreenOn !== false);
     const stopSub = UltronAutomation.addListener('visualAgentStop', () => {
       cancelRiskyCountdown();
       stopVisualAgent();
@@ -1992,6 +1999,8 @@ export function UltronPage() {
       window.clearInterval(id);
       window.removeEventListener('ultron:app-resume', onResume);
       document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('ultron:voice-sleep', onSleep);
+      unbindWake();
       void stopSub.then((h) => h.remove()).catch(() => undefined);
     };
   }, [say]);
@@ -2893,6 +2902,14 @@ export function UltronPage() {
                 const next = saveExtendedPrefs({ autonomousEnabled: !extPrefs.autonomousEnabled });
                 setExtPrefs(next);
                 say({ role: 'system', text: next.autonomousEnabled ? 'Autonomous Mode ON (Sentinel safety gate locked ON).' : 'Autonomous Mode OFF.' });
+              }}
+              keepScreenOn={extPrefs.keepScreenOn}
+              onToggleKeepScreenOn={() => {
+                const nextVal = extPrefs.keepScreenOn === false;
+                const next = saveExtendedPrefs({ keepScreenOn: nextVal });
+                setExtPrefs(next);
+                void syncKeepScreenOn(nextVal);
+                say({ role: 'system', text: nextVal ? 'Keep Screen On: ON (foreground only).' : 'Keep Screen On: OFF (battery saver).' });
               }}
               onOpenMeet={() => {
                 setShowSettings(false);

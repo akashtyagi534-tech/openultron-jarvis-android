@@ -184,7 +184,16 @@ export interface UltronAutomationPlugin {
   typeText(options: { text: string }): Promise<void>;
   /** Focus the active app's input field (or tap Search icon first) and set text via AccessibilityService. */
   searchOrType(options: { text: string }): Promise<{ ok?: boolean; via?: 'set_text' | 'paste' } | void>;
-  press(options: { action: 'back' | 'home' | 'recents' }): Promise<void>;
+  press(options: { action: 'back' | 'home' | 'recents' | 'power' | 'lock' }): Promise<void>;
+  /** Toggle Android FLAG_KEEP_SCREEN_ON on MainActivity (persisted in SharedPreferences). */
+  setKeepScreenOn?(options: { on: boolean }): Promise<{ ok: boolean; on: boolean }>;
+  getKeepScreenOn?(): Promise<{ on: boolean }>;
+  /** Bounded WakeLock (4s) to turn the screen on and bring MainActivity forward. */
+  wakeScreen?(): Promise<{ ok: boolean }>;
+  /** Lock screen via AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN (Android 9+). */
+  lockScreen?(): Promise<{ ok: boolean }>;
+  /** Put JarvisVoiceService into quiet sleep mode (cancels watchdog restart, releases WakeLocks). */
+  sleepVoice?(): Promise<{ ok: boolean }>;
   /** Offline Instant Command Router (zero-LLM): back/home/reel/upar/send. handled=false -> route to Live Brain. */
   offlineCommand(options: { text: string }): Promise<OfflineCommandResult>;
   openApp(options: { app: TargetApp }): Promise<void>;
