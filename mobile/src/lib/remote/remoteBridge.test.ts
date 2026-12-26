@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,9 +42,14 @@ beforeEach(() => {
 });
 
 describe('remoteBridge crypto & auth', () => {
-  it('matches Node SHA-256 on ASCII and UTF-8 strings', () => {
-    for (const sample of ['', 'abc', 'salt123:4321', 'नमस्ते:jarvis']) {
-      const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+  it('matches known SHA-256 vectors on ASCII and UTF-8 strings', () => {
+    const vectors: Array<[string, string]> = [
+      ['', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'],
+      ['abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
+      ['salt123:4321', '39767d13dbf5702af5fd7b151aa18ad5da03d3b2a2905cdf45ac85ed184a24f7'],
+      ['नमस्ते:jarvis', '8c9f9c522de4a437647a1a9d0263b9d714860a5e7918d4f08fb5588746f83d15'],
+    ];
+    for (const [sample, expected] of vectors) {
       expect(sha256Hex(sample)).toBe(expected);
     }
   });
