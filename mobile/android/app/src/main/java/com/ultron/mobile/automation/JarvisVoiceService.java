@@ -593,6 +593,13 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             beginRecognition();
             return;
         }
+        // Keep SpeechRecognizer warm during active follow-up window (after orb tap or
+        // command) so back-to-back commands like "send karo", "ok karo", "left", "right"
+        // never lose their first syllable to an AudioRecord cold-start gap.
+        if (System.currentTimeMillis() <= followUpUntil) {
+            beginRecognition();
+            return;
+        }
         if (!recognizing) {
             setVoiceStateInternal(STATE_IDLE);
             startStandbyGate();
@@ -618,13 +625,15 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN");
             i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
-            // Give the speaker generous pauses so short Hindi/Hinglish commands aren't cut off early.
-            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
-            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
-            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
+            // Snappy endpointer so short commands ("send karo", "ok karo", "left", "right")
+            // fire immediately in one go instead of stalling 2.5s while the user repeats them.
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 600L);
             lastRecognizedBuffer = null;
             requestFocus();
             muteBeepStreamsBriefly();
@@ -774,7 +783,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                     for (int k = 0; k < n; k++) sum += (double) buf[k] * buf[k];
                     double rms = Math.sqrt(sum / n);
                     // Tuned for normal phone-distance speech over WhatsApp / Instagram (30-50cm).
-                    if (rms > 900) {
+                    if (rms > 750) {
                         loud++;
                         if (loud >= 2) {
                             // Unwrap rolling buffer and gate by Boss Voiceprint when locked.
@@ -974,16 +983,36 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     private static boolean isLikelyPhoneControlAction(String raw) {
         if (raw == null) return false;
-        String cmd = raw.toLowerCase(Locale.ROOT).trim();
-        if (cmd.isEmpty() || cmd.contains(",") || cmd.contains(";")) return false;
+        String cmd = UltronAccessibilityService.normalizeRepeatedPhrase(raw).toLowerCase(Locale.ROOT).trim();
+        if (cmd.isEmpty() || raw.contains(",") || raw.contains(";")) return false;
         if (cmd.matches(".*\\b(?:aur|and|then|phir|fir|banao|bana|post|upload|script|caption|hook|note)\\b.*")) {
             return false;
         }
-        return cmd.matches(".*\\b(?:back|baith\\s+jao|beg\\s+jao|beck\\s+jao|bech\\s+jao|home|scroll|skrol|scrol|niche|neeche|upar|swipe|reel|reels|rell|rells|real|reals|ril|rils|short|shorts|click|clik|tap|dabao|send|bhejo|bhej\\s+do)\\b.*")
+        return cmd.matches(".*\\b(?:back|baith\\s+jao|beg\\s+jao|beck\\s+jao|bech\\s+jao|home|scroll|skrol|scrol|niche|neeche|upar|swipe|left|right|baaye|baayen|daaye|daayen|reel|reels|rell|rells|real|reals|ril|rils|short|shorts|click|clik|tap|dabao|open|kholo|send|sent|sand|sendo|bhejo|bhej\\s+do|ok|okay|okey|confirm|done|allow|dhoondo|dhoondho|dhundho|khojo|search|haathi|hathi|rook|ghoda|knight|oont|bishop|wazir|queen|pyada|pawn|likha)\\b.*")
                 || cmd.contains("बैक") || cmd.contains("बैठ जाओ") || cmd.contains("होम")
                 || cmd.contains("स्क्रॉल") || cmd.contains("नीचे") || cmd.contains("ऊपर")
+                || cmd.contains("लेफ्ट") || cmd.contains("राइट") || cmd.contains("बाएं") || cmd.contains("दाएं")
                 || cmd.contains("रील") || cmd.contains("शॉर्ट") || cmd.contains("क्लिक")
-                || cmd.contains("टैप") || cmd.contains("दबाओ") || cmd.contains("भेज");
+                || cmd.contains("टैप") || cmd.contains("दबाओ") || cmd.contains("खोलो") || cmd.contains("ओपन")
+                || cmd.contains("भेज") || cmd.contains("सेंड") || cmd.contains("सेंट")
+                || cmd.contains("ओके") || cmd.contains("अलाउ") || cmd.contains("ठीक है")
+                || cmd.contains("ढूंढ") || cmd.contains("खोज") || cmd.contains("लिखा")
+                || cmd.contains("हाथी") || cmd.contains("घोड़ा") || cmd.contains("ऊंट")
+                || cmd.contains("वज़ीर") || cmd.contains("प्यादा");
+    }
+
+    /** Pick the N-best recognition hypothesis most likely to be an actionable command. */
+    private static String chooseBestCandidate(ArrayList<String> results) {
+        if (results == null || results.isEmpty()) return "";
+        String first = "";
+        for (String cand : results) {
+            if (cand == null) continue;
+            String trimmed = cand.trim();
+            if (trimmed.isEmpty()) continue;
+            if (first.isEmpty()) first = trimmed;
+            if (isLikelyPhoneControlAction(trimmed)) return trimmed;
+        }
+        return first;
     }
 
     private boolean tryOpenAppFromService(String raw) {
@@ -1068,7 +1097,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 if (!rest.isEmpty()) command = rest;
             }
         }
-        if (command.equals(lastDispatched) && now - lastDispatchedAt < 1800) return false; // echo guard
+        if (command.equals(lastDispatched) && now - lastDispatchedAt < 700) return false; // echo guard (fast repeats allowed)
         lastDispatched = command;
         lastDispatchedAt = now;
 
@@ -1104,12 +1133,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                         boolean ok = res.optBoolean("ok", false);
                         String msg = res.optString("message", ok ? "Ho gaya." : "Action nahi ho paya.");
                         FloatingOrbService.updateHud(assistantName, msg, ok ? "#22e6ff" : "#ff5a76", true);
-                        // Keep continuous hands-free window alive for back-to-back scroll/reels/tap!
+                        // Keep continuous hands-free window alive for back-to-back scroll/left/right/send/ok/tap!
                         followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
                         handler.post(() -> {
                             releaseCmdWakeLock();
                             setVoiceStateInternal(STATE_IDLE);
-                            if (!stopped && !speaking) restartLater(450L);
+                            if (!stopped && !speaking) restartLater(220L);
                         });
                         return;
                     }
@@ -1122,18 +1151,17 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                         releaseCmdWakeLock();
                         return;
                     }
-                    followUpUntil = 0;
                     Consumer c = hook;
                     if (c != null) {
                         setVoiceStateInternal(STATE_THINKING);
                         c.onCommand(finalCmd);
-                        handler.postDelayed(this::releaseCmdWakeLock, 8_000L);
-                        restartLater(8_000L);
+                        handler.postDelayed(this::releaseCmdWakeLock, 3_500L);
+                        restartLater(3_500L);
                     } else {
                         FloatingOrbService.updateHud(assistantName, "AI jawab ke liye app open karein.", "#ff5a76", true);
                         releaseCmdWakeLock();
                         setVoiceStateInternal(STATE_IDLE);
-                        restartLater(800L);
+                        restartLater(500L);
                     }
                 });
             });
@@ -1141,13 +1169,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         }
 
         // No AccessibilityService and not a phone-control command -> forward to JS/AI.
-        followUpUntil = 0;
         setVoiceStateInternal(STATE_THINKING);
         acquireCmdWakeLock();
         Consumer c = hook;
         if (c != null) c.onCommand(command);
         else FloatingOrbService.updateHud(assistantName, "AI jawab ke liye app open karein.", "#ff5a76", true);
-        handler.postDelayed(this::releaseCmdWakeLock, 8_000L);
+        handler.postDelayed(this::releaseCmdWakeLock, 3_500L);
         return true;
     }
 
@@ -1192,14 +1219,19 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             return;
         }
         restartAttempts++;
+        boolean inActiveWindow = System.currentTimeMillis() <= followUpUntil;
         long delay;
         if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-            // Backoff prevents rapid "tok-tok" restart loops when room is quiet.
-            delay = Math.min(900L + restartAttempts * 350L, 4000L);
+            // Stay snappy during active follow-up window; gently back off when truly idle.
+            delay = inActiveWindow
+                    ? Math.min(250L + (restartAttempts * 80L), 700L)
+                    : Math.min(900L + restartAttempts * 350L, 4000L);
         } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-            delay = 1800L;
+            delay = inActiveWindow ? 650L : 1400L;
         } else {
-            delay = Math.min(1200L + restartAttempts * 400L, 5000L);
+            delay = inActiveWindow
+                    ? Math.min(500L + restartAttempts * 150L, 1800L)
+                    : Math.min(1200L + restartAttempts * 400L, 5000L);
         }
         releaseRecognizer(); // recreate on the main looper for a clean next cycle
         onCycleEnd(delay);
@@ -1234,16 +1266,17 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (speaking) return;
         restartAttempts = 0;
         ArrayList<String> got = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        boolean dispatched = got != null && !got.isEmpty() && dispatch(got.get(0));
+        String best = chooseBestCandidate(got);
+        boolean dispatched = !best.isEmpty() && dispatch(best);
         if (dispatched) {
             releaseRecognizer();
             restoreBeepStreams();
             handler.removeCallbacks(restartRunnable);
-            // Native actions re-arm standby in ~450ms themselves; keep only a short safety fallback.
-            handler.postDelayed(restartRunnable, lastHandledNatively ? 2_500L : 8_000L);
+            // Native actions re-arm standby in ~220ms themselves; keep only a short safety fallback.
+            handler.postDelayed(restartRunnable, lastHandledNatively ? 1_800L : 3_500L);
             return;
         }
-        onCycleEnd(850L);
+        onCycleEnd(System.currentTimeMillis() <= followUpUntil ? 220L : 700L);
     }
 
     @Override

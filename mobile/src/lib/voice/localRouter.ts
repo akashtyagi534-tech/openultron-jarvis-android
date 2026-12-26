@@ -11,8 +11,9 @@ export const ACCESSIBILITY_OFF_MESSAGE =
   'Accessibility service connected nahi hai — ek baar Settings me Off karke On karein.';
 export const NO_INPUT_FIELD_MESSAGE = 'Screen par search bar ya input box nahi mila.';
 
-export type LocalScrollKind = 'scroll_down' | 'scroll_up';
+export type LocalScrollKind = 'scroll_down' | 'scroll_up' | 'scroll_left' | 'scroll_right';
 export type LocalNavKind = 'back' | 'home';
+export type TapPositionHint = 'left' | 'right' | 'top' | 'bottom' | 'second';
 
 /** Pro Mode native queue step (executed one-by-one by UltronAccessibilityService). */
 export type ProLiveStep =
@@ -36,7 +37,7 @@ export type LocalVoiceAction =
   | { kind: 'stop' }
   | { kind: LocalNavKind }
   | { kind: LocalScrollKind }
-  | { kind: 'tap_target'; text: string }
+  | { kind: 'tap_target'; text: string; position?: TapPositionHint }
   | { kind: 'search_type'; text: string; mode: 'search' | 'type' }
   | LocalQueueAction;
 
@@ -370,23 +371,91 @@ export function parseLiveStepQueue(raw: string): LocalQueueAction | null {
 
 const REEL_NOUN_RE = '(?:reel|reels|rell|rells|real|reals|ril|rils|short|shorts|video|videos|रील|रील्स|शॉर्ट|शॉर्ट्स|वीडियो)';
 
+/** Collapse immediate user repetitions ("left left" -> "left", "scroll karo scroll karo" -> "scroll karo"). */
+function collapseRepeats(raw: string): string {
+  let words = raw.trim().split(/\s+/).filter(Boolean);
+  for (let span = 3; span >= 1; span--) {
+    if (words.length < span * 2) continue;
+    const out: string[] = [];
+    let i = 0;
+    while (i < words.length) {
+      if (i + span * 2 <= words.length) {
+        let same = true;
+        for (let k = 0; k < span; k++) {
+          if (words[i + k].toLowerCase() !== words[i + span + k].toLowerCase()) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          i += span;
+          continue;
+        }
+      }
+      out.push(words[i]);
+      i++;
+    }
+    words = out;
+  }
+  return words.join(' ').trim();
+}
+
+function detectTapPosition(raw: string): TapPositionHint | undefined {
+  const low = raw.toLowerCase();
+  if (/(?:\b(?:right|daaye|daayen|daye|dayen|daya)\b|राइट|दाएं|दाएँ|दायें)/i.test(low)) return 'right';
+  if (/(?:\b(?:left|baaye|baayen|baye|bayen|baya)\b|लेफ्ट|बाएं|बाएँ|बायें)/i.test(low)) return 'left';
+  if (/(?:\b(?:upar|first|pehla|pahla|top)\b|ऊपर|पहला)/i.test(low)) return 'top';
+  if (/(?:\b(?:niche|neeche|last|aakhiri|bottom)\b|नीचे|आखिरी)/i.test(low)) return 'bottom';
+  if (/(?:\b(?:second|dusra|doosra|2nd)\b|दूसरा)/i.test(low)) return 'second';
+  return undefined;
+}
+
 function extractTapTarget(cleaned: string): LocalVoiceAction | null {
+  // Spatial / descriptive Hindi phrases:
+  // "right wala jo Big Basket likha hua hai usko open karo"
+  // "chess likha hua hai usko open karo"
+  const descMatch = cleaned.match(
+    /^(?:(?:ye|yeh|is|wo|woh|that|the)\s+)?(?:(right|left|daaye|daayen|baaye|baayen|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|दाएँ|बाएं|बाएँ|ऊपर|नीचे|पहला|दूसरा)\s+(?:wala|wali|wale|side\s+wala|taraf\s+wala|वाला|वाली|वाले)\s+)?(?:jo\s+|जो\s+)?(.+?)\s+(?:likha|likhi|likhe|लिखा|लिखी|लिखे)(?:\s+(?:hua|hui|hue|हुआ|हुई|हुए))?(?:\s+(?:hai|he|हैं|है))?(?:\s+(?:usko|usse|use|isko|ise|wo|woh|उसको|उसे|इसको|इसे))?\s+(?:open|kholo|khol\s*do|click|tap|dabao|ओपन|खोलो|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kardo|kro|kar|do|करो|कर\s*दो))?$/i,
+  );
+  if (descMatch) {
+    const position = descMatch[1] ? detectTapPosition(descMatch[1]) : undefined;
+    const target = stripStepEdges(descMatch[2]).replace(/^(?:ye|yeh|is|wo|woh|jo|जो|this|that|the)\s+/i, '').trim();
+    if (target && target.split(/\s+/).length <= 6) {
+      return position ? { kind: 'tap_target', text: target, position } : { kind: 'tap_target', text: target };
+    }
+  }
+  const posOpenMatch = cleaned.match(
+    /^(right|left|daaye|daayen|baaye|baayen|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|बाएं|ऊपर|नीचे|पहला|दूसरा)\s+(?:wala|wali|wale|side|वाला|वाली|वाले)\s+(?:jo\s+)?(.+?)\s+(?:usko\s+|ko\s+)?(?:open|kholo|khol\s*do|click|tap|dabao|ओपन|खोलो|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kardo|kro|kar|do|करो|कर\s*दो))?$/i,
+  );
+  if (posOpenMatch) {
+    const position = detectTapPosition(posOpenMatch[1]);
+    const target = stripStepEdges(posOpenMatch[2]).replace(/^(?:jo|जो|the)\s+/i, '').trim();
+    if (target && target.split(/\s+/).length <= 6) {
+      return position ? { kind: 'tap_target', text: target, position } : { kind: 'tap_target', text: target };
+    }
+  }
   // Single-step click/tap commands: "chatgpt me click karo", "ChatGPT par click karo",
   // "click karo ChatGPT", "tap Allow", "OK pe dabao".
   const m =
-    cleaned.match(/^(?:ye\s+|yeh\s+|is\s+)?(.+?)\s+(?:me|mein|pe|par|per|on|ko|में|पर|पे|को)\s+(?:click|tap|dabao|daba\s*do|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kro|kar|do|करो|कर\s*दो))?$/i) ??
-    cleaned.match(/^(?:click|tap|dabao|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kro|kar|do|करो|कर\s*दो))?\s+(?:on\s+|pe\s+|par\s+|me\s+|mein\s+|पर\s+|पे\s+)?(.+)$/i) ??
-    cleaned.match(/^(?:ye\s+|yeh\s+|is\s+)?(.+?)\s+(?:click|tap|क्लिक|टैप)(?:\s+(?:karo|kar\s*do|kro|kar|do|करो|कर\s*दो))?$/i);
+    cleaned.match(/^(?:ye\s+|yeh\s+|is\s+)?(.+?)\s+(?:me|mein|pe|par|per|on|ko|में|पर|पे|को)\s+(?:click|tap|dabao|daba\s*do|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kardo|kro|kar|do|करो|कर\s*दो))?$/i) ??
+    cleaned.match(/^(?:click|tap|dabao|क्लिक|टैप|दबाओ)(?:\s+(?:karo|kar\s*do|kardo|kro|kar|do|करो|कर\s*दो))?\s+(?:on\s+|pe\s+|par\s+|me\s+|mein\s+|पर\s+|पे\s+)?(.+)$/i) ??
+    cleaned.match(/^(?:ye\s+|yeh\s+|is\s+)?(.+?)\s+(?:click|tap|क्लिक|टैप)(?:\s+(?:karo|kar\s*do|kardo|kro|kar|do|करो|कर\s*दो))?$/i);
   if (!m) return null;
-  const target = stripStepEdges(m[1]).replace(/^(?:ye|yeh|is|this|the|button|icon)\s+/i, '').trim();
+  const rawTarget = stripStepEdges(m[1]).replace(/^(?:ye|yeh|is|this|the|button|icon)\s+/i, '').trim();
+  const position = /^(?:right|left|daaye|baaye|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|बाएं|ऊपर|नीचे)\s+(?:wala|wali|wale|वाला|वाली|वाले)\s+/i.test(rawTarget)
+    ? detectTapPosition(rawTarget)
+    : undefined;
+  const target = rawTarget
+    .replace(/^(?:right|left|daaye|baaye|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|बाएं|ऊपर|नीचे)\s+(?:wala|wali|wale|वाला|वाली|वाले)\s+/i, '')
+    .trim();
   if (!target) return null;
   // Exclude commands that belong to dedicated handlers (send/back/home/scroll/search).
-  if (/^(?:send|send\s+button|back|back\s+button|home|home\s+button|scroll|search|bhejo|likho|karo|kar|do|button|icon|link|up|down|upar|niche|neeche)$/i.test(target)) {
+  if (/^(?:send|send\s+button|back|back\s+button|home|home\s+button|scroll|search|bhejo|likho|karo|kar|do|button|icon|link|up|down|upar|niche|neeche|left|right)$/i.test(target)) {
     return null;
   }
   if (/^(?:aap|tum|ye|yeh|kuch|koi|kya|kaise)$/i.test(target)) return null;
   if (target.split(/\s+/).length > 6) return null;
-  return { kind: 'tap_target', text: target };
+  return position ? { kind: 'tap_target', text: target, position } : { kind: 'tap_target', text: target };
 }
 
 /**
@@ -395,7 +464,7 @@ function extractTapTarget(cleaned: string): LocalVoiceAction | null {
  */
 export function matchLocalCommand(raw: string): LocalVoiceAction | null {
   if (!raw || !raw.trim()) return null;
-  const cleaned = stripWakeAndPunctuation(raw);
+  const cleaned = collapseRepeats(stripWakeAndPunctuation(raw));
   if (!cleaned) return null;
 
   const lc = cleaned.toLowerCase();
@@ -414,6 +483,15 @@ export function matchLocalCommand(raw: string): LocalVoiceAction | null {
   const stripped = lc.replace(/^(?:ye|yeh|is|this)\s+/, '').trim();
   const core = stripSimpleFillers(stripped);
   if (core && core.split(' ').length <= 6) {
+    // Left / Right horizontal swipes (English + Hindi/Hinglish)
+    if (/^(?:swipe\s+left|left\s+swipe|left\s+scroll|scroll\s+left|left\s+side|left\s+jao|left|baaye|baayen|baye|bayen|baya|baayein)(?:\s+(?:side|taraf|scroll|jao|chalo))?$/i.test(core) ||
+        /^(?:लेफ्ट|बाएं|बाएँ|बायें)(?:\s+(?:स्क्रॉल|जाओ|चलो|तरफ))?$/.test(core)) {
+      return { kind: core.includes('swipe left') ? 'scroll_right' : 'scroll_left' };
+    }
+    if (/^(?:swipe\s+right|right\s+swipe|right\s+scroll|scroll\s+right|right\s+side|right\s+jao|right|daaye|daayen|daye|dayen|daya|daayein)(?:\s+(?:side|taraf|scroll|jao|chalo))?$/i.test(core) ||
+        /^(?:राइट|दाएं|दाएँ|दायें)(?:\s+(?:स्क्रॉल|जाओ|चलो|तरफ))?$/.test(core)) {
+      return { kind: core.includes('swipe right') ? 'scroll_left' : 'scroll_right' };
+    }
     // UP first so "ye rells up karo" / "reels upar karo" never swipes down!
     if (
       new RegExp(`^(?:scroll\\s+up|up|upar|upar\\s+scroll|scroll\\s+upar|piche|peeche|swipe\\s+down|${REEL_NOUN_RE}\\s+(?:up|upar|scroll\\s+up|upar\\s+scroll|prev|previous|pichl[ai]|ऊपर)|(?:up|upar|previous|prev|pichl[ai]|पिछल[ाी]|ऊपर)\\s+${REEL_NOUN_RE}|ऊपर\\s+स्क्रॉल|स्क्रॉल\\s+अप)$`, 'i').test(core) ||

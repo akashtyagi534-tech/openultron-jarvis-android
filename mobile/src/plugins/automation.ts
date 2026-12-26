@@ -173,8 +173,8 @@ export interface UltronAutomationPlugin {
   screenText(): Promise<{ text: string; pkg: string }>;
   screenNodes(): Promise<{ nodes: ScreenNode[]; pkg: string }>;
   tap(options: { text?: string; x?: number; y?: number }): Promise<void>;
-  /** XML-first tap with PortalSafetyGuard pre-check and coordinate fallback for Canvas/Flutter/Compose. */
-  tapWithFallback?(options: { text?: string; viewId?: string; x?: number; y?: number }): Promise<TapFallbackResult>;
+  /** XML-first tap with PortalSafetyGuard pre-check, optional spatial position, and coordinate fallback. */
+  tapWithFallback?(options: { text?: string; viewId?: string; position?: 'left' | 'right' | 'top' | 'bottom' | 'second'; x?: number; y?: number }): Promise<TapFallbackResult>;
   /** Execute 2–3+ back-to-back taps/swipes (120–250ms spacing) for transient UI controls without an LLM round-trip. */
   clickSequence?(options: { points: ClickSequencePoint[]; delayMs?: number }): Promise<ActionBurstResult>;
   runActionBurst?(options: { actions: BurstAction[]; delayMs?: number }): Promise<ActionBurstResult>;
@@ -213,6 +213,9 @@ export interface UltronAutomationPlugin {
   extendFollowUp(options?: { durationSec?: number }): Promise<void>;
   scrollDown(): Promise<void>;
   scrollUp(): Promise<void>;
+  scrollLeft?(): Promise<void>;
+  scrollRight?(): Promise<void>;
+  confirmOk?(): Promise<void>;
   tapCenter?(): Promise<void>;
   doubleTapCenter?(): Promise<void>;
   pressSend(): Promise<{ sent?: boolean; cleared?: boolean } | void>;

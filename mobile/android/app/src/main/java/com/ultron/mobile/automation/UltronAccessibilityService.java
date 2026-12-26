@@ -1275,6 +1275,19 @@ public class UltronAccessibilityService extends AccessibilityService {
         return smoothSwipe(x, Math.round(h * 0.78f), x, Math.round(h * 0.22f), 380);
     }
 
+    /** Horizontal swipe gesture for left/right scrolling, carousels, tabs, and pages. */
+    public boolean horizontalSwipe(String direction) {
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int y = Math.round(h * 0.50f);
+        boolean goRight = "right".equalsIgnoreCase(direction);
+        // "right" / "daaye" reveals items to the right (finger drags right -> left).
+        // "left" / "baaye" reveals items to the left (finger drags left -> right).
+        int x1 = goRight ? Math.round(w * 0.82f) : Math.round(w * 0.18f);
+        int x2 = goRight ? Math.round(w * 0.18f) : Math.round(w * 0.82f);
+        return smoothSwipe(x1, y, x2, y, 360);
+    }
+
     /** Single center tap (play/pause toggle on Reels/Shorts). */
     public boolean tapCenter() {
         int h = getResources().getDisplayMetrics().heightPixels;
@@ -1910,6 +1923,10 @@ public class UltronAccessibilityService extends AccessibilityService {
         return true;
     }
 
+    private static String compactNorm(String s) {
+        return normName(s).replace(" ", "");
+    }
+
     private static boolean textsMatch(String a, String b) {
         if (a == null || b == null) return false;
         String x = a.trim();
@@ -1920,7 +1937,12 @@ public class UltronAccessibilityService extends AccessibilityService {
         }
         String nx = normName(x);
         String ny = normName(y);
-        return !nx.isEmpty() && !ny.isEmpty() && (nx.equals(ny) || nx.contains(ny) || ny.contains(nx));
+        if (!nx.isEmpty() && !ny.isEmpty() && (nx.equals(ny) || nx.contains(ny) || ny.contains(nx))) {
+            return true;
+        }
+        String cx = nx.replace(" ", "");
+        String cy = ny.replace(" ", "");
+        return !cx.isEmpty() && !cy.isEmpty() && (cx.equals(cy) || cx.contains(cy) || cy.contains(cx));
     }
 
     private void findComposerRightButton(
@@ -2412,11 +2434,13 @@ public class UltronAccessibilityService extends AccessibilityService {
                     String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
                     String label = !txt.isEmpty() ? txt : desc;
                     String low = label.toLowerCase();
+                    String compactLabel = compactNorm(label);
+                    String compactQuery = compactNorm(lowQuery);
                     if (!label.isEmpty() && lowQuery != null && !lowQuery.isEmpty()) {
                         int score = 0;
-                        if (low.equals(lowQuery)) score = 100;
-                        else if (low.startsWith(lowQuery)) score = 82;
-                        else if (low.contains(lowQuery)) score = 64;
+                        if (low.equals(lowQuery) || (!compactQuery.isEmpty() && compactLabel.equals(compactQuery))) score = 100;
+                        else if (low.startsWith(lowQuery) || (!compactQuery.isEmpty() && compactLabel.startsWith(compactQuery))) score = 84;
+                        else if (low.contains(lowQuery) || (compactQuery.length() >= 3 && compactLabel.contains(compactQuery))) score = 68;
                         else if (lowQuery.length() >= 4 && low.contains(lowQuery.split(" ")[0])) score = 34;
                         if (score > 0) {
                             // Prefer compact labels (avoid tapping a whole paragraph containing the word).
@@ -2970,20 +2994,65 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     /**
+     * Collapse immediate user repetitions caused by slow STT endpointers, e.g.:
+     * "send karo send karo" -> "send karo", "ok ok ok" -> "ok", "right right" -> "right".
+     */
+    static String normalizeRepeatedPhrase(String raw) {
+        if (raw == null) return "";
+        String clean = raw.replaceAll("[.!?।,;:]+", " ").replaceAll("\\s+", " ").trim();
+        if (clean.isEmpty()) return "";
+        String[] words = clean.split(" ");
+        if (words.length < 2) return clean;
+        // Collapse repeated 2-word chunks (e.g. "send karo send karo") and 1-word chunks ("ok ok").
+        for (int span = 3; span >= 1; span--) {
+            if (words.length < span * 2) continue;
+            List<String> out = new ArrayList<>();
+            int i = 0;
+            while (i < words.length) {
+                boolean same = true;
+                if (i + span * 2 <= words.length) {
+                    for (int k = 0; k < span; k++) {
+                        if (!words[i + k].equalsIgnoreCase(words[i + span + k])) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (same) {
+                        i += span;
+                        continue;
+                    }
+                }
+                out.add(words[i]);
+                i++;
+            }
+            words = out.toArray(new String[0]);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(words[i]);
+        }
+        return sb.toString().trim();
+    }
+
+    /**
      * Detailed Offline Instant Command Router: returns { handled, ok, action,
      * reason?, incident? } so callers never say "Ho gaya." when an offline
-     * action (e.g. send/swipe/back) failed to dispatch.
+     * action (e.g. send/ok/swipe/back) failed to dispatch.
      */
     public JSONObject handleOfflineCommandDetailed(String rawText, AccessibilityService service) {
         JSONObject out = new JSONObject();
         try {
             out.put("handled", false);
             if (rawText == null || service == null) return out;
-            String cmd = rawText.toLowerCase(Locale.ROOT).trim();
+            String deduped = normalizeRepeatedPhrase(rawText);
+            String cmd = deduped.toLowerCase(Locale.ROOT).trim();
+            if (cmd.isEmpty()) return out;
             // Never hijack multi-step commands, app-open combos, search/type, or reel-creation prompts.
-            boolean hasComplexClause = cmd.contains(",") || cmd.contains(";")
-                    || cmd.matches(".*\\b(?:aur|and|then|phir|fir|karke|open|kholo|khol|launch|banao|bana|post|upload|script|caption|hook|search|find|likho|type)\\b.*")
-                    || cmd.split("\\s+").length > 6;
+            boolean hasComplexClause = rawText.contains(",") || rawText.contains(";")
+                    || cmd.matches(".*\\b(?:aur|and|then|phir|fir|karke|open|kholo|khol|launch|banao|bana|post|upload|script|caption|hook|search|find|dhoondo|dhoondho|dhundho|khojo|likho|type)\\b.*")
+                    || cmd.contains("खोलो") || cmd.contains("ओपन") || cmd.contains("ढूंढ") || cmd.contains("खोज")
+                    || cmd.split("\\s+").length > 8;
             if (hasComplexClause) return out;
 
             if (cmd.contains("back") || cmd.contains("baith jao") || cmd.contains("beg jao")
@@ -3018,8 +3087,43 @@ public class UltronAccessibilityService extends AccessibilityService {
                     || cmd.contains("रील") || cmd.contains("शॉर्ट");
             boolean wantsUp = cmd.matches(".*\\b(?:up|upar|prev|previous|pichla|pichli)\\b.*")
                     || cmd.contains("ऊपर") || cmd.contains("पिछल");
-            boolean wantsScroll = cmd.matches(".*\\b(?:scroll|skrol|scrol|niche|neeche|swipe)\\b.*")
+            boolean wantsScroll = cmd.matches(".*\\b(?:scroll|skrol|scrol|niche|neeche|down|swipe)\\b.*")
                     || cmd.contains("स्क्रॉल") || cmd.contains("नीचे");
+            boolean wantsLeft = cmd.matches("^(?:swipe\\s+left|left\\s+swipe|left\\s+scroll|scroll\\s+left|left\\s+side|left\\s+karo|left\\s+jao|left|baaye|baayen|baye|bayen|baya|baayein)(?:\\s+(?:karo|kar\\s*do|kro|jao|chalo|side|taraf|scroll))?$")
+                    || cmd.matches("^(?:लेफ्ट|बाएं|बाएँ|बायें)(?:\\s+(?:करो|कर\\s*दो|जाओ|चलो|स्क्रॉल|तरफ))?$");
+            boolean wantsRight = cmd.matches("^(?:swipe\\s+right|right\\s+swipe|right\\s+scroll|scroll\\s+right|right\\s+side|right\\s+karo|right\\s+jao|right|daaye|daayen|daye|dayen|daya|daayein)(?:\\s+(?:karo|kar\\s*do|kro|jao|chalo|side|taraf|scroll))?$")
+                    || cmd.matches("^(?:राइट|दाएं|दाएँ|दायें)(?:\\s+(?:करो|कर\\s*दो|जाओ|चलो|स्क्रॉल|तरफ))?$");
+            if (wantsLeft) {
+                // "swipe left" drags right->left (reveals right); plain "left"/"baaye" reveals left.
+                String dir = cmd.contains("swipe left") ? "right" : "left";
+                boolean ok = horizontalSwipe(dir);
+                String act = "left".equals(dir) ? "SCROLL_LEFT" : "SCROLL_RIGHT";
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_left", act, "Left swipe gesture failed.", "exec_error", "coordinate");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", act);
+                if (!ok) {
+                    out.put("reason", "Left swipe nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            if (wantsRight) {
+                String dir = cmd.contains("swipe right") ? "left" : "right";
+                boolean ok = horizontalSwipe(dir);
+                String act = "right".equals(dir) ? "SCROLL_RIGHT" : "SCROLL_LEFT";
+                if (ok) clearNativeIncident();
+                else recordNativeIncident("offline_right", act, "Right swipe gesture failed.", "exec_error", "coordinate");
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", act);
+                if (!ok) {
+                    out.put("reason", "Right swipe nahi hua.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
             if (isReel) {
                 boolean ok = wantsUp
                         ? performSwipe(service, 0.22f, 0.78f)
@@ -3064,8 +3168,8 @@ public class UltronAccessibilityService extends AccessibilityService {
             }
             // Only short pure send commands hit the instant router; full WhatsApp
             // compose/send sentences go to the WhatsApp flow so they can type first.
-            String bare = cmd.replaceAll("[\\p{Punct}]+", " ").replaceAll("\\s+", " ").trim();
-            if (bare.matches("(?:send|send karo|send kar do|send kro|send button|send button dabao|send it|bhej do|bhejo|bhej de|bhej dena|भेजो|भेज दो)")) {
+            String bare = cmd.replaceAll("\\s+", " ").trim();
+            if (bare.matches("(?:(?:send|sent|sand|sendo)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|de|do|button|it|now|message|msg|dabao|click|press|please))*|bhej(?:o|\\s*do|\\s*de|\\s*dena)?|सेंड(?:\\s+(?:करो|कर\\s*दो|करदो|बटन|दबाओ|दो|कर))?|सेंट(?:\\s+(?:करो|कर\\s*दो|दो))?|भेजो|भेज\\s+दो|भेज\\s+दे)")) {
                 boolean ok = clickWhatsAppSend(service);
                 if (ok) {
                     clearNativeIncident();
@@ -3077,7 +3181,25 @@ public class UltronAccessibilityService extends AccessibilityService {
                 out.put("ok", ok);
                 out.put("action", "SEND");
                 if (!ok) {
-                    out.put("reason", "Send button nahi mila — WhatsApp me check karein.");
+                    out.put("reason", "Send button nahi mila — screen par check karein.");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            // Short OK / Okay / Confirm / Allow / Done button click (safe non-destructive labels only).
+            if (bare.matches("(?:(?:ok|okay|okey|confirm|done|allow|got\\s+it|accept|agree|continue|theek\\s+hai|thik\\s+hai|haan|han|yes)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|de|do|button|dabao|click|press|pe|par|please))*|ओके(?:\\s+(?:करो|कर\\s*दो|करदो|बटन|दबाओ|दो|कर))?|ठीक\\s+है|हाँ|हां|अलाउ(?:\\s+करो)?|डन(?:\\s+करो)?)")) {
+                boolean ok = clickConfirmOrOk();
+                if (ok) {
+                    clearNativeIncident();
+                } else {
+                    recordNativeIncident("offline_ok", "ok_button",
+                            "OK/Confirm button screen par nahi mila.", "safety_net", "text_desc");
+                }
+                out.put("handled", true);
+                out.put("ok", ok);
+                out.put("action", "CONFIRM_OK");
+                if (!ok) {
+                    out.put("reason", "OK/Confirm button nahi mila — screen par check karein.");
                     out.put("incident", getLastIncident());
                 }
                 return out;
@@ -3095,19 +3217,23 @@ public class UltronAccessibilityService extends AccessibilityService {
 
     /**
      * Full native background voice command runner (ZERO WebView dependency).
-     * Handles offline nav/scroll/reels/send, single-step tap/click ("chatgpt me
-     * click karo"), and direct app opens over WhatsApp / Instagram / any app.
+     * Handles offline nav/scroll/left/right/reels/send/ok, chess piece moves
+     * (honest fallback if pure Canvas), native search-and-open ("Amit Big
+     * Basket dhoondho"), spatial screen-text open/click ("right wala jo Big
+     * Basket likha hua hai usko open karo", "chess likha hua hai usko open
+     * karo"), and installed app launches over WhatsApp / Instagram / any app.
      */
     public JSONObject executeNativeVoiceCommand(String rawText) {
         JSONObject out = new JSONObject();
         try {
             out.put("handled", false);
             if (rawText == null || rawText.trim().isEmpty()) return out;
-            String trimmed = rawText.trim();
+            String trimmed = normalizeRepeatedPhrase(rawText.trim());
+            if (trimmed.isEmpty()) return out;
             String cmd = trimmed.toLowerCase(Locale.ROOT);
 
-            // 1. Offline nav / scroll / reels / send (0ms, zero LLM).
-            JSONObject offline = handleOfflineCommandDetailed(trimmed, this);
+            // 1. Offline nav / scroll / left / right / reels / send / ok (0ms, zero LLM).
+            JSONObject offline = handleOfflineCommandDetailed(rawText.trim(), this);
             if (offline != null && offline.optBoolean("handled", false)) {
                 boolean ok = offline.optBoolean("ok", false);
                 String act = offline.optString("action", "");
@@ -3118,41 +3244,74 @@ public class UltronAccessibilityService extends AccessibilityService {
                 return offline;
             }
 
-            // Skip complex multi-step or question phrases (let JS/AI handle them).
-            boolean isComplex = cmd.contains(",") || cmd.contains(";")
-                    || cmd.matches(".*\\b(?:aur|and|then|phir|fir|karke|bhejo|send|likho|type|search|find|note|banao|bana|post|upload|script|caption)\\b.*");
+            // Skip complex multi-step compose/note prompts (let JS/AI handle them).
+            boolean isComplex = rawText.contains(",") || rawText.contains(";")
+                    || cmd.matches(".*\\b(?:aur|and|then|phir|fir|karke|note|banao|bana|post|upload|script|caption)\\b.*");
             if (isComplex) return out;
 
-            // 2. Single-step click/tap ("chatgpt me click karo", "click Allow", "OK pe dabao").
-            String tapTarget = extractNativeTapTarget(trimmed);
-            if (tapTarget != null && !tapTarget.isEmpty()) {
-                JSONObject tapRes = tapWithFallback(tapTarget, null, -1, -1);
+            // 2. Chess piece move ("हाथी चलो", "haathi chalo", "haathi a4 pe chalo", "rook move").
+            String[] chessMove = extractChessMoveCommand(trimmed);
+            if (chessMove != null) {
+                return executeChessMoveHint(chessMove[0], chessMove[1]);
+            }
+
+            // 3. Native search / find ("Amit Big Basket dhoondho", "अमित बिग बास्केट ढूंढो", "Amit BigBasket search karo").
+            String[] searchReq = extractNativeSearchRequest(trimmed);
+            if (searchReq != null) {
+                return executeNativeSearchAndMaybeOpen(searchReq[0], "find".equals(searchReq[1]));
+            }
+
+            // 4. Spatial / positional click or open ("right wala jo Big Basket likha hua hai usko open karo",
+            //    "chess likha hua hai usko open karo", "chatgpt me click karo", "click Allow", "Big Basket open karo").
+            SpatialTapRequest tapReq = extractNativeSpatialTap(trimmed);
+            if (tapReq != null && !tapReq.target.isEmpty()) {
+                JSONObject tapRes = tapSpatialMatch(tapReq.target, tapReq.position);
                 boolean ok = tapRes != null && tapRes.optBoolean("ok", false);
+                if (!ok && tapReq.wantsOpen && tapReq.position == null) {
+                    String openPkg = matchNativeAppPackage("open " + tapReq.target);
+                    if (openPkg == null) openPkg = findInstalledAppByLabel(tapReq.target);
+                    if (openPkg != null && launchPackageDirect(openPkg)) {
+                        clearNativeIncident();
+                        out.put("handled", true);
+                        out.put("ok", true);
+                        out.put("action", "OPEN_APP");
+                        out.put("message", openPkgLabel(openPkg) + " khol diya.");
+                        return out;
+                    }
+                }
                 out.put("handled", true);
                 out.put("ok", ok);
                 out.put("action", "TAP_TARGET");
-                out.put("target", tapTarget);
+                out.put("target", tapReq.target);
+                String posLabel = tapReq.position == null ? "" : (tapReq.position + " wala ");
                 out.put("message", ok
-                        ? (tapTarget + " par click kiya.")
-                        : (tapTarget + " screen par nahi mila."));
+                        ? (posLabel + tapReq.target + (tapReq.wantsOpen ? " open kiya." : " par click kiya."))
+                        : (posLabel + tapReq.target + " screen par nahi mila."));
                 if (!ok && tapRes != null && tapRes.has("incident")) {
                     out.put("incident", tapRes.optJSONObject("incident"));
                 }
                 return out;
             }
 
-            // 3. Quick direct app open ("whatsapp kholo", "instagram open karo", "chatgpt kholo").
-            String openPkg = matchNativeAppPackage(cmd);
-            if (openPkg != null) {
-                boolean ok = launchPackageDirect(openPkg);
-                String appLabel = openPkgLabel(openPkg);
-                out.put("handled", true);
-                out.put("ok", ok);
-                out.put("action", "OPEN_APP");
-                out.put("message", ok
-                        ? (appLabel + " khol diya.")
-                        : (appLabel + " open nahi ho paya."));
-                return out;
+            // 5. Quick direct app open (hardcoded shortcuts + any installed launcher app label).
+            if (!cmd.matches(".*\\b(?:bhejo|send|likho|type)\\b.*")) {
+                String openPkg = matchNativeAppPackage(cmd);
+                String fallbackLabel = null;
+                if (openPkg == null) {
+                    fallbackLabel = extractOpenAppQuery(trimmed);
+                    if (fallbackLabel != null) openPkg = findInstalledAppByLabel(fallbackLabel);
+                }
+                if (openPkg != null) {
+                    boolean ok = launchPackageDirect(openPkg);
+                    String appLabel = fallbackLabel != null ? fallbackLabel : openPkgLabel(openPkg);
+                    out.put("handled", true);
+                    out.put("ok", ok);
+                    out.put("action", "OPEN_APP");
+                    out.put("message", ok
+                            ? (appLabel + " khol diya.")
+                            : (appLabel + " open nahi ho paya."));
+                    return out;
+                }
             }
         } catch (Exception e) {
             try {
@@ -3170,34 +3329,526 @@ public class UltronAccessibilityService extends AccessibilityService {
         if ("HOME".equals(action)) return "Home.";
         if ("REEL_SWIPE_UP".equals(action) || "SCROLL_UP".equals(action)) return "Upar scroll.";
         if ("REEL_SWIPE_DOWN".equals(action) || "SCROLL_DOWN".equals(action)) return "Scroll down.";
+        if ("SCROLL_LEFT".equals(action)) return "Left scroll.";
+        if ("SCROLL_RIGHT".equals(action)) return "Right scroll.";
         if ("SEND".equals(action)) return "Bhej diya.";
+        if ("CONFIRM_OK".equals(action)) return "OK click kiya.";
         return "Ho gaya.";
     }
 
+    /** Safe positive confirmation button tap (never taps delete/pay/uninstall/cancel). */
+    public boolean clickConfirmOrOk() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        String[] labels = new String[]{
+                "OK", "Okay", "ठीक है", "Confirm", "Allow", "While using the app",
+                "Only this time", "Done", "Got it", "Continue", "Next", "Accept",
+                "Agree", "Yes", "हाँ", "हां", "Save"
+        };
+        for (String label : labels) {
+            if (clickSafeExactLabel(root, label.toLowerCase(Locale.ROOT))) {
+                clearNativeIncident();
+                return true;
+            }
+        }
+        // Fallback: Android standard dialog positive button ID.
+        for (String id : new String[]{"android:id/button1", "com.android.permissioncontroller:id/permission_allow_button",
+                "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
+                "com.android.permissioncontroller:id/permission_allow_one_time_button"}) {
+            try {
+                List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+                if (nodes != null) {
+                    for (AccessibilityNodeInfo n : nodes) {
+                        if (n != null && n.isVisibleToUser() && n.isEnabled() && !isSensitiveSelfOrParent(n)) {
+                            if (clickSelfOrParent(n)) return true;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private boolean clickSafeExactLabel(AccessibilityNodeInfo n, String wanted) {
+        if (n == null) return false;
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(n);
+        int guard = 0;
+        while (!stack.isEmpty() && guard++ < 700) {
+            AccessibilityNodeInfo cur = stack.remove(stack.size() - 1);
+            if (cur == null) continue;
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                try {
+                    stack.add(cur.getChild(i));
+                } catch (Exception ignored) {
+                }
+            }
+            if (!cur.isVisibleToUser() || !cur.isEnabled() || cur.isEditable()) continue;
+            String txt = cur.getText() == null ? "" : cur.getText().toString().trim().toLowerCase(Locale.ROOT);
+            String desc = cur.getContentDescription() == null ? "" : cur.getContentDescription().toString().trim().toLowerCase(Locale.ROOT);
+            if (!txt.equals(wanted) && !desc.equals(wanted)) continue;
+            if (isSensitiveSelfOrParent(cur)) continue;
+            if (clickSelfOrParent(cur)) return true;
+        }
+        return false;
+    }
+
+    private static final class SpatialTapRequest {
+        final String target;
+        final String position; // "left" | "right" | "top" | "bottom" | "second" | null
+        final boolean wantsOpen;
+
+        SpatialTapRequest(String target, String position, boolean wantsOpen) {
+            this.target = target;
+            this.position = position;
+            this.wantsOpen = wantsOpen;
+        }
+    }
+
+    private static String detectPositionHint(String raw) {
+        String low = raw.toLowerCase(Locale.ROOT);
+        if (low.matches(".*\\b(?:right|daaye|daayen|daye|dayen|daya)\\b.*") || low.contains("राइट") || low.contains("दाएं") || low.contains("दाएँ") || low.contains("दायें")) {
+            return "right";
+        }
+        if (low.matches(".*\\b(?:left|baaye|baayen|baye|bayen|baya)\\b.*") || low.contains("लेफ्ट") || low.contains("बाएं") || low.contains("बाएँ") || low.contains("बायें")) {
+            return "left";
+        }
+        if (low.matches(".*\\b(?:upar|first|pehla|pahla|top)\\b.*") || low.contains("ऊपर") || low.contains("पहला")) {
+            return "top";
+        }
+        if (low.matches(".*\\b(?:niche|neeche|last|aakhiri|bottom)\\b.*") || low.contains("नीचे") || low.contains("आखिरी")) {
+            return "bottom";
+        }
+        if (low.matches(".*\\b(?:second|dusra|doosra|2nd)\\b.*") || low.contains("दूसरा")) {
+            return "second";
+        }
+        return null;
+    }
+
+    /**
+     * Collect matching visible nodes across the screen and select the best one
+     * honoring any spatial hint ("left", "right", "top", "bottom", "second").
+     */
+    public JSONObject tapSpatialMatch(String target, String positionHint) {
+        if (positionHint == null || positionHint.trim().isEmpty()) {
+            return tapWithFallback(target, null, -1, -1);
+        }
+        JSONObject out = new JSONObject();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || target == null || target.trim().isEmpty()) {
+            try {
+                out.put("ok", false);
+                out.put("reason", "Screen tree unavailable.");
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+        String lowQuery = target.trim().toLowerCase(Locale.ROOT);
+        String compactQuery = compactNorm(target);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        List<ScoredNode> candidates = new ArrayList<>();
+        collectSpatialCandidates(root, lowQuery, compactQuery, candidates, 0);
+        if (candidates.isEmpty()) {
+            recordNativeIncident("tap_spatial", target, positionHint + " wala '" + target + "' screen par nahi mila.", "safety_net", "text_desc");
+            try {
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", positionHint + " wala " + target + " screen par nahi mila.");
+                out.put("incident", getLastIncident());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+        ScoredNode chosen = pickSpatialCandidate(candidates, positionHint, screenW);
+        if (chosen == null || chosen.node == null) {
+            try {
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", target + " select nahi ho paya.");
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+        if (isSensitiveSelfOrParent(chosen.node)) {
+            recordNativeIncident("tap_spatial", target, "Blocked sensitive node (PortalSafetyGuard).", "safety_net", "text_desc");
+            try {
+                out.put("ok", false);
+                out.put("via", "blocked");
+                out.put("reason", "Target blocked by PortalSafetyGuard.");
+                out.put("incident", getLastIncident());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+        boolean ok = clickSelfOrParent(chosen.node)
+                || (chosen.bounds != null && tap(chosen.bounds.centerX(), chosen.bounds.centerY()));
+        if (ok) {
+            rememberBounds(activePackage(), target, chosen.bounds);
+            clearNativeIncident();
+        } else {
+            recordNativeIncident("tap_spatial", target, "Spatial tap dispatch failed.", "exec_error", "coordinate");
+        }
+        try {
+            out.put("ok", ok);
+            out.put("via", ok ? "text_desc" : "none");
+            if (chosen.bounds != null) {
+                out.put("healedX", chosen.bounds.centerX());
+                out.put("healedY", chosen.bounds.centerY());
+            }
+            if (!ok) out.put("incident", getLastIncident());
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private void collectSpatialCandidates(AccessibilityNodeInfo n, String lowQuery, String compactQuery,
+                                          List<ScoredNode> out, int depth) {
+        if (n == null || depth > 40) return;
+        try {
+            if (!n.isEditable() && n.isVisibleToUser() && n.isEnabled()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0 && !isHeaderOrSearchNode(n, r)) {
+                    String txt = n.getText() == null ? "" : n.getText().toString().trim();
+                    String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+                    String label = !txt.isEmpty() ? txt : desc;
+                    String low = label.toLowerCase(Locale.ROOT);
+                    String cLabel = compactNorm(label);
+                    if (!label.isEmpty()) {
+                        int score = 0;
+                        if (low.equals(lowQuery) || (!compactQuery.isEmpty() && cLabel.equals(compactQuery))) score = 100;
+                        else if (low.startsWith(lowQuery) || (!compactQuery.isEmpty() && cLabel.startsWith(compactQuery))) score = 84;
+                        else if (low.contains(lowQuery) || (compactQuery.length() >= 3 && cLabel.contains(compactQuery))) score = 68;
+                        if (score > 0 && !isSensitiveSelfOrParent(n)) {
+                            if (low.length() > lowQuery.length() + 40) score -= 20;
+                            if (n.isClickable() || hasClickableParent(n)) score += 8;
+                            ScoredNode s = new ScoredNode();
+                            s.node = n;
+                            s.bounds = r;
+                            s.score = score;
+                            out.add(s);
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                collectSpatialCandidates(n.getChild(i), lowQuery, compactQuery, out, depth + 1);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static ScoredNode pickSpatialCandidate(List<ScoredNode> list, String positionHint, int screenW) {
+        if (list.isEmpty()) return null;
+        if ("right".equals(positionHint)) {
+            ScoredNode best = null;
+            for (ScoredNode s : list) {
+                if (best == null) { best = s; continue; }
+                int scX = s.bounds.centerX();
+                int bX = best.bounds.centerX();
+                boolean sRight = scX >= screenW * 0.45f;
+                boolean bRight = bX >= screenW * 0.45f;
+                if (sRight != bRight) { if (sRight) best = s; }
+                else if (scX > bX + 20) best = s;
+                else if (Math.abs(scX - bX) <= 20 && s.score > best.score) best = s;
+            }
+            return best;
+        }
+        if ("left".equals(positionHint)) {
+            ScoredNode best = null;
+            for (ScoredNode s : list) {
+                if (best == null) { best = s; continue; }
+                int scX = s.bounds.centerX();
+                int bX = best.bounds.centerX();
+                boolean sLeft = scX <= screenW * 0.55f;
+                boolean bLeft = bX <= screenW * 0.55f;
+                if (sLeft != bLeft) { if (sLeft) best = s; }
+                else if (scX < bX - 20) best = s;
+                else if (Math.abs(scX - bX) <= 20 && s.score > best.score) best = s;
+            }
+            return best;
+        }
+        // Sort top-to-bottom for top / bottom / second.
+        list.sort((a, b) -> {
+            int dy = Integer.compare(a.bounds.centerY(), b.bounds.centerY());
+            if (Math.abs(a.bounds.centerY() - b.bounds.centerY()) > 24) return dy;
+            return Integer.compare(b.score, a.score);
+        });
+        if ("bottom".equals(positionHint)) return list.get(list.size() - 1);
+        if ("second".equals(positionHint)) return list.size() >= 2 ? list.get(1) : list.get(0);
+        return list.get(0);
+    }
+
+    private static final java.util.regex.Pattern NATIVE_SPATIAL_DESC = java.util.regex.Pattern.compile(
+            "^(?:(?:ye|yeh|is|wo|woh|that|the)\\s+)?(?:(right|left|daaye|daayen|baaye|baayen|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|दाएँ|बाएं|बाएँ|ऊपर|नीचे|पहला|दूसरा)\\s+(?:wala|wali|wale|side\\s+wala|taraf\\s+wala|वाला|वाली|वाले)\\s+)?(?:jo\\s+|जो\\s+)?(.+?)\\s+(?:likha|likhi|likhe|लिखा|लिखी|लिखे)(?:\\s+(?:hua|hui|hue|हुआ|हुई|हुए))?(?:\\s+(?:hai|he|हैं|है))?(?:\\s+(?:usko|usse|use|isko|ise|wo|woh|उसको|उसे|इसको|इसे))?\\s+(open|kholo|khol\\s*do|click|tap|dabao|ओपन|खोलो|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|do|करो|कर\\s*दो))?$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
     private static final java.util.regex.Pattern NATIVE_TAP_SUFFIX = java.util.regex.Pattern.compile(
-            "^(?:ye\\s+|yeh\\s+|is\\s+)?(.+?)\\s+(?:me|mein|pe|par|per|on|ko|में|पर|पे|को)\\s+(?:click|tap|dabao|daba\\s*do|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kro|kar|do|करो|कर\\s*दो))?$",
+            "^(?:ye\\s+|yeh\\s+|is\\s+)?(.+?)\\s+(?:me|mein|pe|par|per|on|ko|में|पर|पे|को)\\s+(?:click|tap|dabao|daba\\s*do|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|do|करो|कर\\s*दो))?$",
             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
     private static final java.util.regex.Pattern NATIVE_TAP_PREFIX = java.util.regex.Pattern.compile(
-            "^(?:click|tap|dabao|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kro|kar|do|करो|कर\\s*दो))?\\s+(?:on\\s+|pe\\s+|par\\s+|me\\s+|mein\\s+|पर\\s+|पे\\s+)?(.+)$",
+            "^(?:click|tap|dabao|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|do|करो|कर\\s*दो))?\\s+(?:on\\s+|pe\\s+|par\\s+|me\\s+|mein\\s+|पर\\s+|पे\\s+)?(.+)$",
             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
     private static final java.util.regex.Pattern NATIVE_TAP_PLAIN = java.util.regex.Pattern.compile(
-            "^(?:ye\\s+|yeh\\s+|is\\s+)?(.+?)\\s+(?:click|tap|क्लिक|टैप)(?:\\s+(?:karo|kar\\s*do|kro|kar|do|करो|कर\\s*दो))?$",
+            "^(?:ye\\s+|yeh\\s+|is\\s+)?(.+?)\\s+(?:click|tap|क्लिक|टैप)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|do|करो|कर\\s*दो))?$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    private static final java.util.regex.Pattern NATIVE_POS_OPEN = java.util.regex.Pattern.compile(
+            "^(?:(right|left|daaye|daayen|baaye|baayen|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|बाएं|ऊपर|नीचे|पहला|दूसरा)\\s+(?:wala|wali|wale|side|वाला|वाली|वाले)\\s+)(?:jo\\s+)?(.+?)\\s+(?:usko\\s+)?(open|kholo|khol\\s*do|click|tap|dabao|ओपन|खोलो|क्लिक|टैप|दबाओ)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|do|करो|कर\\s*दो))?$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    private static final java.util.regex.Pattern NATIVE_OPEN_LABEL = java.util.regex.Pattern.compile(
+            "^(?:(?:open|kholo|khol\\s*do|ओपन|खोलो)(?:\\s+(?:karo|kar\\s*do|kro|करो))?\\s+(.+)|(.+?)\\s+(?:ko\\s+)?(?:open|kholo|khol\\s*do|ओपन|खोलो)(?:\\s+(?:karo|kar\\s*do|kardo|kro|करो|कर\\s*दो))?)$",
             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
 
-    private static String extractNativeTapTarget(String raw) {
+    private static String cleanTapTarget(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim()
+                .replaceAll("^(?i)(?:ye|yeh|is|wo|woh|this|that|the|button|icon|jo|जो)\\s+", "")
+                .replaceAll("\\s+(?i)(?:ko|usko|usse|use|wala|wali|wale|likha|hua|hai|he|को|उसको|वाला|वाली|वाले)$", "")
+                .trim();
+        return t;
+    }
+
+    private static SpatialTapRequest extractNativeSpatialTap(String raw) {
         String clean = raw.replaceAll("[.!?।,;:]+$", "").trim();
+        java.util.regex.Matcher md = NATIVE_SPATIAL_DESC.matcher(clean);
+        if (md.matches()) {
+            String pos = md.group(1) == null ? null : detectPositionHint(md.group(1));
+            String target = cleanTapTarget(md.group(2));
+            String verb = md.group(3) == null ? "" : md.group(3).toLowerCase(Locale.ROOT);
+            boolean wantsOpen = verb.contains("open") || verb.contains("khol") || verb.contains("ओपन") || verb.contains("खोल");
+            if (!target.isEmpty() && target.split("\\s+").length <= 6) {
+                return new SpatialTapRequest(target, pos, wantsOpen);
+            }
+        }
+        java.util.regex.Matcher mp = NATIVE_POS_OPEN.matcher(clean);
+        if (mp.matches()) {
+            String pos = detectPositionHint(mp.group(1));
+            String target = cleanTapTarget(mp.group(2));
+            String verb = mp.group(3) == null ? "" : mp.group(3).toLowerCase(Locale.ROOT);
+            boolean wantsOpen = verb.contains("open") || verb.contains("khol") || verb.contains("ओपन") || verb.contains("खोल");
+            if (!target.isEmpty() && target.split("\\s+").length <= 6) {
+                return new SpatialTapRequest(target, pos, wantsOpen);
+            }
+        }
         java.util.regex.Matcher m = NATIVE_TAP_SUFFIX.matcher(clean);
         if (!m.matches()) m = NATIVE_TAP_PREFIX.matcher(clean);
         if (!m.matches()) m = NATIVE_TAP_PLAIN.matcher(clean);
+        if (m.matches()) {
+            String rawTarget = m.group(1) == null ? "" : m.group(1).trim();
+            String pos = detectPositionHint(rawTarget);
+            String target = cleanTapTarget(rawTarget.replaceAll("(?i)^(?:right|left|daaye|baaye|upar|niche|neeche|first|second|pehla|dusra|राइट|लेफ्ट|दाएं|बाएं|ऊपर|नीचे)\\s+(?:wala|wali|wale|वाला|वाली|वाले)\\s+", ""));
+            if (!target.isEmpty()
+                    && !target.matches("(?i)(?:send|send\\s+button|ok|okay|back|back\\s+button|home|home\\s+button|scroll|search|bhejo|likho|karo|kar|do|button|icon|link|up|down|upar|niche|neeche|left|right|aap|tum|ye|yeh|kuch|koi|kya|kaise)")
+                    && target.split("\\s+").length <= 6) {
+                return new SpatialTapRequest(target, pos, false);
+            }
+        }
+        // "<screen text> open karo" (e.g., "Big Basket open karo", "chess open karo"):
+        // checks visible screen node first, then falls back to launching installed app.
+        java.util.regex.Matcher mo = NATIVE_OPEN_LABEL.matcher(clean);
+        if (mo.matches()) {
+            String rawTarget = mo.group(1) != null ? mo.group(1) : mo.group(2);
+            String pos = detectPositionHint(rawTarget == null ? "" : rawTarget);
+            String target = cleanTapTarget(rawTarget);
+            if (!target.isEmpty()
+                    && !target.matches("(?i)(?:whatsapp|instagram|insta|youtube|chatgpt|chat\\s*gpt|gemini|gmail|chrome|settings|व्हाट्सएप|इंस्टाग्राम|यूट्यूब|जेमिनी|जीमेल|क्रोम|सेटिंग)")
+                    && target.split("\\s+").length <= 5) {
+                return new SpatialTapRequest(target, pos, true);
+            }
+        }
+        return null;
+    }
+
+    /** Extract native search/find command: "Amit Big Basket dhoondho", "अमित बिग बास्केट ढूंढो", "Amit search karo". */
+    private static String[] extractNativeSearchRequest(String raw) {
+        String clean = raw.replaceAll("[.!?।,;:]+$", "").trim();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "^(?:(.+?)\\s+(dhoondo|dhoondho|dhundho|khojo|search|ढूंढो|ढूँढो|ढूंढ|खोजो|सर्च)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|करो|कर\\s*दो|कर))?|(dhoondo|dhoondho|dhundho|khojo|search|ढूंढो|खोजो|सर्च)(?:\\s+(?:karo|kar\\s*do|kardo|kro|kar|करो|कर\\s*दो|कर))?\\s+(.+))$",
+                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE).matcher(clean);
         if (!m.matches()) return null;
-        String target = m.group(1) == null ? "" : m.group(1).trim();
-        target = target.replaceAll("^(?i)(?:ye|yeh|is|this|the|button|icon)\\s+", "").trim();
-        if (target.isEmpty()) return null;
-        if (target.matches("(?i)(?:send|send\\s+button|back|back\\s+button|home|home\\s+button|scroll|search|bhejo|likho|karo|kar|do|button|icon|link|up|down|upar|niche|neeche|aap|tum|ye|yeh|kuch|koi|kya|kaise)")) {
+        String query = m.group(1) != null ? m.group(1) : m.group(4);
+        String verb = (m.group(2) != null ? m.group(2) : m.group(3)).toLowerCase(Locale.ROOT);
+        if (query == null) return null;
+        query = query.replaceAll("(?i)\\b(?:search\\s*bar|search\\s*box|me|mein|par|pe|को|में|पर)\\b", " ")
+                .replaceAll("\\s+", " ").trim();
+        if (query.isEmpty() || query.split("\\s+").length > 6) return null;
+        if (query.toLowerCase(Locale.ROOT).matches(".*\\b(?:youtube|instagram|google|amazon|flipkart|myntra)\\b.*")) {
             return null;
         }
-        if (target.split("\\s+").length > 5) return null;
-        return target;
+        boolean isFind = verb.contains("dhoon") || verb.contains("dhund") || verb.contains("khoj")
+                || verb.contains("ढूंढ") || verb.contains("ढूँढ") || verb.contains("खोज");
+        return new String[]{query, isFind ? "find" : "search"};
+    }
+
+    /** Execute native search in active app, and open strong/exact result rows immediately (no stuck search screen). */
+    private JSONObject executeNativeSearchAndMaybeOpen(String query, boolean openResult) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("handled", true);
+            out.put("action", openResult ? "FIND_AND_OPEN" : "SEARCH");
+            // 1. If the user asked to find/dhoondho and the exact/strong match is already visible on screen, tap it directly!
+            if (openResult && clickStrongVisibleMatch(query, true)) {
+                out.put("ok", true);
+                out.put("message", query + " open kar diya.");
+                return out;
+            }
+            // 2. Otherwise search in the active app's search bar (0ms native).
+            int r = searchOrType(query);
+            if (r <= 0) {
+                out.put("ok", false);
+                out.put("message", "Search bar screen par nahi mila.");
+                return out;
+            }
+            // Wait briefly for search results (e.g., WhatsApp contact list) and open a clear matching row.
+            SystemClock.sleep(580L);
+            boolean opened = clickStrongVisibleMatch(query, openResult);
+            out.put("ok", true);
+            out.put("message", opened
+                    ? (query + " khol diya.")
+                    : (query + " search kar diya."));
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("message", "Search nahi ho paya.");
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    private boolean clickStrongVisibleMatch(String query, boolean allowPartial) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        ScoredNode best = new ScoredNode();
+        scoreClickNode(root, query.trim().toLowerCase(Locale.ROOT), best, 0);
+        int minScore = allowPartial ? 68 : 95;
+        if (best.node != null && best.score >= minScore && !isSensitiveSelfOrParent(best.node)) {
+            return clickSelfOrParent(best.node)
+                    || (best.bounds != null && tap(best.bounds.centerX(), best.bounds.centerY()));
+        }
+        return false;
+    }
+
+    /** Extract chess piece move commands like "हाथी चलो", "haathi chalo", "haathi a4 pe chalo", "rook move". */
+    private static String[] extractChessMoveCommand(String raw) {
+        String low = raw.toLowerCase(Locale.ROOT).replaceAll("[.!?।,;:]+$", "").trim();
+        boolean hasMoveVerb = low.matches(".*\\b(?:chalo|chal|move|khelo|aage|uthhao|uthao|badao|badhao)\\b.*")
+                || low.contains("चलो") || low.contains("चल") || low.contains("खेलो") || low.contains("बढ़ाओ");
+        if (!hasMoveVerb) return null;
+        String piece = null;
+        if (low.matches(".*\\b(?:haathi|hathi|elephant|rook|castle)\\b.*") || low.contains("हाथी") || low.contains("किला")) piece = "rook";
+        else if (low.matches(".*\\b(?:ghoda|ghora|horse|knight)\\b.*") || low.contains("घोड़ा") || low.contains("घोडा")) piece = "knight";
+        else if (low.matches(".*\\b(?:oont|unt|camel|bishop)\\b.*") || low.contains("ऊंट") || low.contains("ऊँट")) piece = "bishop";
+        else if (low.matches(".*\\b(?:wazir|vazir|queen|rani)\\b.*") || low.contains("वज़ीर") || low.contains("वजीर") || low.contains("रानी")) piece = "queen";
+        else if (low.matches(".*\\b(?:raja|king|badshah)\\b.*") || low.contains("राजा") || low.contains("बादशाह")) piece = "king";
+        else if (low.matches(".*\\b(?:pyada|piyada|sipahi|pawn)\\b.*") || low.contains("प्यादा") || low.contains("सिपाही")) piece = "pawn";
+        if (piece == null) return null;
+        java.util.regex.Matcher sq = java.util.regex.Pattern.compile("\\b([a-h][1-8])\\b").matcher(low);
+        String square = sq.find() ? sq.group(1) : "";
+        return new String[]{piece, square};
+    }
+
+    private JSONObject executeChessMoveHint(String piece, String square) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("handled", true);
+            out.put("action", "CHESS_MOVE");
+            String[] aliases;
+            String hiName;
+            switch (piece) {
+                case "rook": aliases = new String[]{"rook", "haathi", "hathi", "elephant", "castle", "हाथी"}; hiName = "Haathi (Rook)"; break;
+                case "knight": aliases = new String[]{"knight", "ghoda", "horse", "घोड़ा"}; hiName = "Ghoda (Knight)"; break;
+                case "bishop": aliases = new String[]{"bishop", "oont", "camel", "ऊंट"}; hiName = "Oont (Bishop)"; break;
+                case "queen": aliases = new String[]{"queen", "wazir", "rani", "वज़ीर", "रानी"}; hiName = "Wazir (Queen)"; break;
+                case "king": aliases = new String[]{"king", "raja", "राजा"}; hiName = "Raja (King)"; break;
+                default: aliases = new String[]{"pawn", "pyada", "sipahi", "प्यादा"}; hiName = "Pyada (Pawn)"; break;
+            }
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                recordNativeIncident("chess_move", hiName, "Live screen tree unavailable.", "safety_net", "text_desc");
+                out.put("ok", false);
+                out.put("message", "Screen tree nahi mila — chess board check karein.");
+                return out;
+            }
+            boolean tappedPiece = false;
+            for (String a : aliases) {
+                JSONObject res = tapWithFallback(a, null, -1, -1);
+                if (res != null && res.optBoolean("ok", false)) {
+                    tappedPiece = true;
+                    break;
+                }
+            }
+            if (!tappedPiece) {
+                recordNativeIncident("chess_move", hiName,
+                        "Chess board me Accessibility piece label nahi mila (Canvas board).", "safety_net", "text_desc");
+                out.put("ok", false);
+                out.put("message", hiName + " label nahi mila — Canvas chess board ke liye Screen Vision chahiye.");
+                out.put("incident", getLastIncident());
+                return out;
+            }
+            if (square != null && !square.isEmpty()) {
+                SystemClock.sleep(260L);
+                JSONObject sqRes = tapWithFallback(square, null, -1, -1);
+                boolean sqOk = sqRes != null && sqRes.optBoolean("ok", false);
+                out.put("ok", sqOk);
+                out.put("message", sqOk
+                        ? (hiName + " ko " + square + " pe chala diya.")
+                        : (hiName + " select kiya, par " + square + " square nahi mila."));
+                return out;
+            }
+            out.put("ok", true);
+            out.put("message", hiName + " select kar diya — square bolo (e.g. a4).");
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("message", "Chess move nahi ho paya.");
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    private static String extractOpenAppQuery(String raw) {
+        String clean = raw.replaceAll("[.!?।,;:]+$", "").trim();
+        java.util.regex.Matcher m = NATIVE_OPEN_LABEL.matcher(clean);
+        if (!m.matches()) return null;
+        String q = m.group(1) != null ? m.group(1) : m.group(2);
+        return cleanTapTarget(q);
+    }
+
+    /** Match any installed launcher app by label (space-insensitive, e.g., "BigBasket", "Chess"). */
+    private String findInstalledAppByLabel(String query) {
+        if (query == null || query.trim().isEmpty()) return null;
+        String target = compactNorm(query);
+        if (target.length() < 2) return null;
+        try {
+            PackageManager pm = getPackageManager();
+            Intent launcher = new Intent(Intent.ACTION_MAIN);
+            launcher.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<android.content.pm.ResolveInfo> apps = pm.queryIntentActivities(launcher, 0);
+            if (apps == null) return null;
+            String bestPkg = null;
+            int bestScore = 0;
+            for (android.content.pm.ResolveInfo ri : apps) {
+                if (ri == null || ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (pkg == null || pkg.equals(getPackageName())) continue;
+                CharSequence cs = ri.loadLabel(pm);
+                String lbl = cs == null ? "" : compactNorm(cs.toString());
+                if (lbl.isEmpty()) continue;
+                int score = 0;
+                if (lbl.equals(target)) score = 100;
+                else if (lbl.startsWith(target)) score = 80;
+                else if (target.length() >= 4 && lbl.contains(target)) score = 60;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestPkg = pkg;
+                }
+            }
+            return bestScore >= 80 ? bestPkg : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static String matchNativeAppPackage(String low) {
@@ -3255,14 +3906,17 @@ public class UltronAccessibilityService extends AccessibilityService {
         return service.dispatchGesture(gesture, null, null);
     }
 
-    /** Click WhatsApp Send button using view IDs, clickable parent, or content descriptions. */
+    /** Click Send button across WhatsApp, WhatsApp Business, Instagram DM, ChatGPT, Gemini, Telegram, SMS. */
     private boolean clickWhatsAppSend(AccessibilityService service) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return false;
-        // Method A: WhatsApp / Business Send View IDs (node or clickable parent)
+        // Method A: WhatsApp / Business / Instagram Send View IDs (node or clickable parent)
         for (String id : new String[]{
                 "com.whatsapp:id/send", "com.whatsapp.w4b:id/send",
-                "com.whatsapp:id/send_container", "com.whatsapp.w4b:id/send_container"
+                "com.whatsapp:id/send_container", "com.whatsapp.w4b:id/send_container",
+                "com.instagram.android:id/row_thread_composer_button_send",
+                "com.instagram.android:id/direct_thread_composer_send_button",
+                "com.instagram.android:id/send_button"
         }) {
             try {
                 List<AccessibilityNodeInfo> byId = root.findAccessibilityNodeInfosByViewId(id);
@@ -3276,8 +3930,8 @@ public class UltronAccessibilityService extends AccessibilityService {
             } catch (Exception ignored) {
             }
         }
-        // Method B: Content Description fallback ("Send" / Hindi")
-        for (String label : new String[]{"Send", "भेजें"}) {
+        // Method B: Content Description / text fallback ("Send" / Hindi / Bhejo)
+        for (String label : new String[]{"Send", "भेजें", "Send message", "Bhejo"}) {
             List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText(label);
             if (byText == null) continue;
             for (AccessibilityNodeInfo node : byText) {
@@ -3288,7 +3942,8 @@ public class UltronAccessibilityService extends AccessibilityService {
             }
             if (tapDescription(label)) return true;
         }
-        return false;
+        // Method C: Generic composer-right button & id-suffix fallback (works in ChatGPT, Gemini, Telegram, SMS).
+        return clickInstagramSendButton() || clickSendButton();
     }
 
     /** Auto-send helper: call this right after typing/pasting message in WhatsApp. */

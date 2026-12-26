@@ -780,12 +780,15 @@ public class UltronAutomationPlugin extends Plugin {
         if (svc == null) return;
         final String text = call.getString("text", "");
         final String viewId = call.getString("viewId", "");
+        final String position = call.getString("position", "");
         final int x = call.getInt("x") != null ? call.getInt("x") : -1;
         final int y = call.getInt("y") != null ? call.getInt("y") : -1;
         call.setKeepAlive(true);
         worker.execute(() -> {
             try {
-                JSONObject res = svc.tapWithFallback(text, viewId, x, y);
+                JSONObject res = (position != null && !position.trim().isEmpty())
+                        ? svc.tapSpatialMatch(text, position.trim())
+                        : svc.tapWithFallback(text, viewId, x, y);
                 JSObject ret = new JSObject();
                 ret.put("ok", res.optBoolean("ok", false));
                 ret.put("via", res.optString("via", "none"));
@@ -2031,6 +2034,27 @@ public class UltronAutomationPlugin extends Plugin {
         boolean isReelApp = pkg != null && (pkg.contains("instagram") || pkg.contains("youtube") || pkg.contains("tiktok") || pkg.contains("josh") || pkg.contains("moj"));
         boolean ok = isReelApp ? svc.reelSwipe("up") : (svc.reelSwipe("up") || svc.scroll("back"));
         resolveOk(call, ok, "Could not scroll up.");
+    }
+
+    @PluginMethod
+    public void scrollLeft(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
+        if (svc == null) return;
+        resolveOk(call, svc.horizontalSwipe("left"), "Could not swipe left.");
+    }
+
+    @PluginMethod
+    public void scrollRight(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
+        if (svc == null) return;
+        resolveOk(call, svc.horizontalSwipe("right"), "Could not swipe right.");
+    }
+
+    @PluginMethod
+    public void confirmOk(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibilityLocal(call);
+        if (svc == null) return;
+        resolveOk(call, svc.clickConfirmOrOk(), "OK/Confirm button screen par nahi mila.");
     }
 
     @PluginMethod

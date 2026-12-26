@@ -194,4 +194,35 @@ describe('localRouter — zero-LLM scroll / navigation / active-app search & typ
     expect(matchLocalCommand('baith jao')).toEqual({ kind: 'back' });
     expect(matchLocalCommand('बैठ जाओ')).toEqual({ kind: 'back' });
   });
+
+  it('handles left/right/daaye/baaye swipes, repeated utterances, and spatial likha-hua open phrases', () => {
+    for (const phrase of ['left', 'left karo', 'baaye', 'baayen', 'left scroll', 'बाएं', 'लेफ्ट', 'left left']) {
+      expect(matchLocalCommand(phrase), phrase).toEqual({ kind: 'scroll_left' });
+    }
+    for (const phrase of ['right', 'right karo', 'daaye', 'daayen', 'right scroll', 'दाएं', 'राइट', 'right right']) {
+      expect(matchLocalCommand(phrase), phrase).toEqual({ kind: 'scroll_right' });
+    }
+    expect(matchLocalCommand('swipe left')).toEqual({ kind: 'scroll_right' });
+    expect(matchLocalCommand('swipe right')).toEqual({ kind: 'scroll_left' });
+    expect(matchLocalCommand('scroll karo scroll karo')).toEqual({ kind: 'scroll_down' });
+    expect(matchLocalCommand('right wala jo Big Basket likha hua hai usko open karo')).toEqual({
+      kind: 'tap_target',
+      text: 'Big Basket',
+      position: 'right',
+    });
+    expect(matchLocalCommand('chess likha hua hai usko open karo')).toEqual({
+      kind: 'tap_target',
+      text: 'chess',
+    });
+    expect(matchLocalCommand('left wala Settings click karo')).toEqual({
+      kind: 'tap_target',
+      text: 'Settings',
+      position: 'left',
+    });
+    expect(matchLocalCommand('दाएं वाला Big Basket लिखा हुआ है उसको ओपन करो')).toEqual({
+      kind: 'tap_target',
+      text: 'Big Basket',
+      position: 'right',
+    });
+  });
 });

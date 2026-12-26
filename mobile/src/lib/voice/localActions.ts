@@ -57,6 +57,10 @@ function successText(action: LocalRunnableAction): string {
       return 'Scrolled down.';
     case 'scroll_up':
       return 'Scrolled up.';
+    case 'scroll_left':
+      return 'Scrolled left.';
+    case 'scroll_right':
+      return 'Scrolled right.';
     case 'back':
       return 'Back.';
     case 'home':
@@ -64,7 +68,7 @@ function successText(action: LocalRunnableAction): string {
     case 'search_type':
       return action.mode === 'search' ? `${action.text} search kar diya` : 'Done';
     case 'tap_target':
-      return `${action.text} par click kar diya.`;
+      return `${action.position ? `${action.position} wala ` : ''}${action.text} par click kar diya.`;
     case 'step_queue':
       return 'Done';
   }
@@ -89,12 +93,29 @@ export async function executeLocalAction(action: LocalRunnableAction): Promise<L
       case 'scroll_up':
         await UltronAutomation.scrollUp();
         break;
+      case 'scroll_left':
+        if (typeof UltronAutomation.scrollLeft === 'function') {
+          await UltronAutomation.scrollLeft();
+        } else {
+          await UltronAutomation.swipeCoordinates({ x1: 180, y1: 800, x2: 880, y2: 800, durationMs: 360 });
+        }
+        break;
+      case 'scroll_right':
+        if (typeof UltronAutomation.scrollRight === 'function') {
+          await UltronAutomation.scrollRight();
+        } else {
+          await UltronAutomation.swipeCoordinates({ x1: 880, y1: 800, x2: 180, y2: 800, durationMs: 360 });
+        }
+        break;
       case 'search_type':
         await UltronAutomation.searchOrType({ text: action.text });
         break;
       case 'tap_target': {
         if (typeof UltronAutomation.tapWithFallback === 'function') {
-          const res = await UltronAutomation.tapWithFallback({ text: action.text });
+          const res = await UltronAutomation.tapWithFallback({
+            text: action.text,
+            ...(action.position ? { position: action.position } : {}),
+          });
           if (!res || !res.ok) {
             return {
               ok: false,
