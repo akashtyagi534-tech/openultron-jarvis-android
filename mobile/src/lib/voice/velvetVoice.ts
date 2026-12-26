@@ -36,11 +36,15 @@ export const VELVET_ALLOWED_UPLOAD_EXTS = [
   '.aac',
   '.mp4',
 ] as const;
-/** Backoff between clone attempts when Render is warming up / restarting (~88s across 10 attempts). */
-export const VELVET_CLONE_RETRY_DELAYS_MS = [3000, 5000, 7000, 9000, 10000, 12000, 12000, 15000, 15000] as const;
-/** Progressive health-poll schedule used to wake a sleeping Render free instance before cloning. */
-export const VELVET_WARMUP_MAX_WAIT_MS = 90_000;
-export const VELVET_WARMUP_RETRY_DELAYS_MS = [2500, 4000, 6000, 8000, 10000, 10000, 12000] as const;
+/** Fast-fail backoff between clone attempts (max 2 quick retries = 3 attempts, ~3s total). */
+export const VELVET_CLONE_RETRY_DELAYS_MS = [1000, 2000] as const;
+/** Short health-poll schedule so dead/502 Render free instances fail fast instead of stalling. */
+export const VELVET_WARMUP_MAX_WAIT_MS = 10_000;
+export const VELVET_WARMUP_RETRY_DELAYS_MS = [1500, 2500] as const;
+/** Circuit breaker cooldown after 502/503/504/timeout so fallback voice speaks in 0ms. */
+export const VELVET_CIRCUIT_COOLDOWN_MS = 60_000;
+export const VELVET_FALLBACK_EVENT = 'ultron:velvet-fallback';
+export const VELVET_OFFLINE_MSG = 'Voice server offline — using fast fallback voice';
 export const VELVET_DEFAULT_TEST_TEXT = 'Namaste! Ab main aapki nayi awaaz mein baat kar raha hoon.';
 export const VELVET_TEST_SAMPLES: Array<{ label: string; lang: 'hi' | 'hinglish' | 'en'; text: string }> = [
   { label: 'हिंदी', lang: 'hi', text: 'नमस्ते! अब मैं आपकी नई आवाज़ में बात कर रहा हूँ।' },
@@ -69,9 +73,37 @@ export type VelvetPendingClip = {
   durationSeconds: number;
 };
 
-const HEALTH_TIMEOUT_MS = 12000;
-const CLONE_TIMEOUT_MS = 180000;
-const SPEAK_TIMEOUT_MS = 90000;
+const HEALTH_TIMEOUT_MS = 5000;
+const CLONE_TIMEOUT_MS = 45000;
+const SPEAK_TIMEOUT_MS = 3500;
+
+let circuitOpenUntil = 0;
+let lastFallbackEventAt = 0;
+
+/** Returns true while the short-circuit breaker is open after a recent 502/timeout/offline failure. */
+export function isVelvetCircuitOpen(now = Date.now()): boolean {
+  return now < circuitOpenUntil;
+}
+
+/** Trips the circuit breaker so TTS falls back instantly to Edge/Android TTS without stalling. */
+export function tripVelvetCircuit(reason = VELVET_OFFLINE_MSG, cooldownMs = VELVET_CIRCUIT_COOLDOWN_MS): void {
+  const now = Date.now();
+  circuitOpenUntil = now + Math.max(1000, cooldownMs);
+  if (now - lastFallbackEventAt >= Math.min(15_000, cooldownMs)) {
+    lastFallbackEventAt = now;
+    try {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(VELVET_FALLBACK_EVENT, { detail: { message: reason } }));
+      }
+    } catch {
+      /* ignore non-DOM environments */
+    }
+  }
+}
+
+export function resetVelvetCircuit(): void {
+  circuitOpenUntil = 0;
+}
 
 function storageGet(key: string): string | null {
   try {
@@ -123,6 +155,7 @@ export function setVelvetBackendUrl(url: string): string {
   const clean = url.trim().replace(/\/+$/, '');
   if (!clean || clean === DEFAULT_VELVET_BACKEND_URL) storageRemove(URL_KEY);
   else storageSet(URL_KEY, clean);
+  resetVelvetCircuit();
   emitChanged();
   return clean || DEFAULT_VELVET_BACKEND_URL;
 }
@@ -508,14 +541,14 @@ function errorInfoFromException(e: unknown): ResponseErrorInfo {
 function cloneFailureMessage(info: ResponseErrorInfo, attempts: number): string {
   const tried = attempts > 1 ? ` after ${attempts} attempts` : '';
   const low = info.message.toLowerCase();
-  if (/warming up|model.*warm/.test(low)) {
-    return `${info.message}${tried}. Render free instance abhi bhi wake/load ho raha hai — ~30s wait karke Upload & Clone Voice dobara tap karo.`;
+  if (info.status === 502 || info.status === 503 || info.status === 504 || /html 50[234]|502|503|504|bad gateway/.test(low)) {
+    return `${VELVET_OFFLINE_MSG} (HTTP ${info.status || 502}${tried}).`;
   }
-  if (/html 50[234]|502|503|504/.test(low) && /html|gateway|restarting|unavailable/.test(low)) {
-    return `${info.message}${tried}. Render free instance restart ho raha hoga — 10–20s wait karke dobara try karo.`;
+  if (/warming up|model.*warm/.test(low)) {
+    return `${VELVET_OFFLINE_MSG} — model warming up${tried}.`;
   }
   if (/timed out|timeout/.test(low)) {
-    return `${info.message}. Render par bada clip process ho raha ho sakta hai — chhoti clip (10–30s) try karo.`;
+    return `${VELVET_OFFLINE_MSG} — request timed out. Chhota clip (5–20s) try karo.`;
   }
   return `${info.message}${tried}`;
 }
@@ -583,6 +616,7 @@ export async function waitForVelvetReady(
     lastHealth = await checkVelvetHealth(url);
     const ready = lastHealth.ok && lastHealth.modelLoaded !== false;
     if (ready) {
+      resetVelvetCircuit();
       return { ok: true, health: lastHealth, attempts, waitedMs: Date.now() - startedAt };
     }
     const remainingMs = deadline - Date.now();
@@ -677,6 +711,10 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
   const delays = opts.retryDelaysMs && opts.retryDelaysMs.length ? opts.retryDelaysMs : VELVET_CLONE_RETRY_DELAYS_MS;
   const maxAttempts = Math.max(1, opts.maxAttempts ?? delays.length + 1);
   if (opts.waitForWarmup) {
+    if (isVelvetCircuitOpen()) {
+      opts.onProgress?.(VELVET_OFFLINE_MSG);
+      return { ok: false, error: `${VELVET_OFFLINE_MSG}.` };
+    }
     const warm = await waitForVelvetReady(base, {
       maxWaitMs: opts.warmupMaxWaitMs ?? VELVET_WARMUP_MAX_WAIT_MS,
       retryDelaysMs: opts.warmupRetryDelaysMs,
@@ -685,7 +723,9 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
     if (warm.ok) {
       opts.onProgress?.('VelvetVoice server ready — uploading & cloning voice...');
     } else {
-      opts.onProgress?.('VelvetVoice server still waking up — attempting upload with auto-retry...');
+      tripVelvetCircuit(VELVET_OFFLINE_MSG);
+      opts.onProgress?.(VELVET_OFFLINE_MSG);
+      return { ok: false, error: `${VELVET_OFFLINE_MSG} (${warm.health.status}).` };
     }
   }
   let lastInfo: ResponseErrorInfo = { message: 'Voice clone failed', retryable: false, status: 0 };
@@ -717,6 +757,7 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
       saveVelvetProfiles([profile, ...profiles]);
       if (opts.agentId) setVelvetActiveForAgent(opts.agentId, profile.id);
       else if (opts.assignToAll !== false) setVelvetActiveForAll(profile.id);
+      resetVelvetCircuit();
       return {
         ok: true,
         profile,
@@ -726,13 +767,19 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
     } catch (e) {
       const info = errorInfoFromException(e);
       lastInfo = info;
-      if (!info.retryable || attempt >= maxAttempts) break;
-      const backoff = delays[Math.min(attempt - 1, delays.length - 1)] ?? 5000;
-      const waitMs = info.retryAfterMs !== undefined ? Math.min(Math.max(backoff, info.retryAfterMs), 15000) : backoff;
+      if (!info.retryable || attempt >= maxAttempts) {
+        if (info.retryable || info.status === 502 || info.status === 503 || info.status === 504 || info.status === 0) {
+          tripVelvetCircuit(VELVET_OFFLINE_MSG);
+          opts.onProgress?.(VELVET_OFFLINE_MSG);
+        }
+        break;
+      }
+      const backoff = delays[Math.min(attempt - 1, delays.length - 1)] ?? 1000;
+      const waitMs = info.retryAfterMs !== undefined ? Math.min(Math.max(backoff, info.retryAfterMs), 3000) : backoff;
       const isWarming = /warming up|model.*warm|50[234]|unavailable|restarting/i.test(info.message);
-      const prefix = isWarming ? 'Waking up VelvetVoice server... ' : '';
+      const prefix = isWarming ? `${VELVET_OFFLINE_MSG} — ` : '';
       opts.onProgress?.(
-        `${prefix}${info.message} — retry ${attempt}/${maxAttempts - 1} in ${Math.max(1, Math.ceil(waitMs / 1000))}s…`,
+        `${prefix}${info.message} (retry ${attempt}/${maxAttempts - 1} in ${Math.max(1, Math.ceil(waitMs / 1000))}s)`,
       );
       await sleep(waitMs);
     }
@@ -803,7 +850,7 @@ export async function designVelvetVoice(
 
 export type VelvetSpeakResult = { audioBlob: Blob; voiceId: string; voiceName: string };
 
-/** Generate speech with a saved VelvetVoice profile (`POST /tts/speak`). */
+/** Generate speech with a saved VelvetVoice profile (`POST /tts/speak`). Fast-fails via circuit breaker. */
 export async function velvetSpeak(
   text: string,
   voiceId: string,
@@ -811,23 +858,32 @@ export async function velvetSpeak(
 ): Promise<VelvetSpeakResult> {
   const clean = text.trim();
   if (!clean) throw new Error('Empty text');
+  if (isVelvetCircuitOpen()) {
+    throw new Error(VELVET_OFFLINE_MSG);
+  }
   const base = baseUrl.replace(/\/+$/, '');
-  const resp = await fetchWithTimeout(
-    `${base}/tts/speak?response_format=json`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: clean, voice_id: voiceId, response_format: 'json' }),
-    },
-    SPEAK_TIMEOUT_MS,
-  );
-  const json = await parseAudioJson(resp);
-  if (json.voice_id !== voiceId && !json.audio_base64) throw new Error('VelvetVoice returned no audio');
-  return {
-    audioBlob: base64ToBlob(String(json.audio_base64), json.mime_type || 'audio/wav'),
-    voiceId: String(json.voice_id || voiceId),
-    voiceName: String(json.voice_name || 'Voice'),
-  };
+  try {
+    const resp = await fetchWithTimeout(
+      `${base}/tts/speak?response_format=json`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean, voice_id: voiceId, response_format: 'json' }),
+      },
+      SPEAK_TIMEOUT_MS,
+    );
+    const json = await parseAudioJson(resp);
+    if (json.voice_id !== voiceId && !json.audio_base64) throw new Error('VelvetVoice returned no audio');
+    resetVelvetCircuit();
+    return {
+      audioBlob: base64ToBlob(String(json.audio_base64), json.mime_type || 'audio/wav'),
+      voiceId: String(json.voice_id || voiceId),
+      voiceName: String(json.voice_name || 'Voice'),
+    };
+  } catch (e) {
+    tripVelvetCircuit(VELVET_OFFLINE_MSG);
+    throw e;
+  }
 }
 
 // ------------------------------------------------------------------ playback

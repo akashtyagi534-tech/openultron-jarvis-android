@@ -17,7 +17,15 @@ import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
 import { stripLeadingForcedOpener } from './identity';
 import { stripSpeechTags } from './tts/speechHumanizer';
 import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
-import { getVelvetVoiceForAgent, playVelvetAudio, stopVelvetPlayback, velvetSpeak } from './voice/velvetVoice';
+import {
+  VELVET_OFFLINE_MSG,
+  getVelvetVoiceForAgent,
+  isVelvetCircuitOpen,
+  playVelvetAudio,
+  stopVelvetPlayback,
+  tripVelvetCircuit,
+  velvetSpeak,
+} from './voice/velvetVoice';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
@@ -464,7 +472,7 @@ export async function speakAsAgent(
     if (onPhone()) await UltronAutomation.setJarvisSpeaking({ speaking }).catch(() => undefined);
   };
 
-  await muteMic(true);
+  void muteMic(true);
   try {
     const voice = loadVoiceConfigs()[norm];
     const nativeSafe = stripLeadingForcedOpener(stripSpeechTags(raw));
@@ -479,11 +487,11 @@ export async function speakAsAgent(
           : (voice.lang || 'en-IN');
 
     // Priority engine: user-implemented VelvetVoice cloned/designed profile.
-    // Falls back silently to Edge Neural TTS -> Android native TTS when Render
-    // is asleep, offline, slow or the profile expired on the free instance.
+    // Circuit breaker skips VelvetVoice in 0ms after a recent 502/timeout so
+    // replies immediately play on Edge Neural TTS -> Android native TTS (~1s).
     const velvetVoiceId = getVelvetVoiceForAgent(norm);
-    if (velvetVoiceId) {
-      const velvetChunks = chunkForSmoothSpeech(nativeSafe, 200);
+    if (velvetVoiceId && !isVelvetCircuitOpen()) {
+      const velvetChunks = chunkForSmoothSpeech(nativeSafe, 320);
       let usedVelvet = false;
       try {
         for (const chunk of velvetChunks) {
@@ -498,7 +506,8 @@ export async function speakAsAgent(
         if (usedVelvet) return { engine: 'velvet' };
       } catch {
         stopVelvetPlayback();
-        // Silent fallback to Edge / native TTS below.
+        tripVelvetCircuit(VELVET_OFFLINE_MSG);
+        // Immediate non-blocking fallback to Edge / native TTS below.
       }
     }
 

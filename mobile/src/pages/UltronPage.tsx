@@ -1403,13 +1403,14 @@ export function UltronPage() {
 
       let full = '';
       let pending = '';
+      let firstSpoken = false;
       const looksLikeRawJson = (t: string) => {
         const tr = t.trimStart();
         return tr.startsWith('{') || tr.startsWith('```') || /"action"\s*:/.test(t);
       };
       say({ role: 'ultron', text: '' });
-      // Show and voice text as it arrives, one finished sentence at a time — while
-      // NEVER displaying or speaking raw tool-action JSON (e.g. {"action":"sendmessage",...}).
+      // Show and voice text as it arrives, starting on the first clause/sentence
+      // (~1s time-to-first-audio) while NEVER speaking raw tool-action JSON.
       const feed = (delta: string) => {
         full += delta;
         pending += delta;
@@ -1425,12 +1426,25 @@ export function UltronPage() {
         spokenRef.current = shown;
         replyRef.current = shown;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
-        // Voice every completed sentence as soon as it arrives (low first-audio
-        // latency) on both phone and desktop; each sentence is queued in order.
+        // Flush completed sentences immediately (even without waiting for trailing space).
         let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-          speak(m[1]);
-          pending = pending.slice(m[0].length);
+        while ((m = pending.match(/^([\s\S]*?[.!?…।])(?:\s+|$)/))) {
+          if (m[1].trim().length >= 2) {
+            speak(m[1]);
+            firstSpoken = true;
+            pending = pending.slice(m[0].length);
+          } else {
+            break;
+          }
+        }
+        // Fast first-audio: flush the first natural clause once >=24 chars arrive.
+        if (!firstSpoken && pending.trim().length >= 24) {
+          const cm = pending.match(/^([\s\S]{14,}?[,;:—\n])\s+/);
+          if (cm) {
+            speak(cm[1]);
+            firstSpoken = true;
+            pending = pending.slice(cm[0].length);
+          }
         }
       };
       // The brain adds live data, Gmail, PC control, memory and reminders,

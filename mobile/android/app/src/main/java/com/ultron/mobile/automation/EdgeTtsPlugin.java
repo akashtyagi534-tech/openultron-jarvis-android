@@ -51,9 +51,9 @@ import javax.net.ssl.SSLSocketFactory;
 public class EdgeTtsPlugin extends Plugin {
 
     private static final String TAG = "EdgeTtsPlugin";
-    private static final int CONNECT_TIMEOUT_MS = 3_000;
-    private static final int HANDSHAKE_READ_TIMEOUT_MS = 3_000;
-    private static final int STREAM_READ_TIMEOUT_MS = 8_000;
+    private static final int CONNECT_TIMEOUT_MS = 1_500;
+    private static final int HANDSHAKE_READ_TIMEOUT_MS = 1_500;
+    private static final int STREAM_READ_TIMEOUT_MS = 3_000;
     private static final int MAX_TEXT_CHARS = 1_200;
     private static final int MAX_AUDIO_BYTES = 8 * 1024 * 1024;
     /** Keep an idle Edge WebSocket warm briefly so the next sentence skips TCP+TLS+WS handshake. */
