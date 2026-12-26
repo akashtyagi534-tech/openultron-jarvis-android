@@ -7,13 +7,18 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.ColorSpace;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Base64;
+import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Toast;
@@ -21,11 +26,15 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Module 2: the app controller and text reader.
@@ -61,7 +70,14 @@ public class UltronAccessibilityService extends AccessibilityService {
     private volatile long handoffArmedAt = 0L;
     private volatile boolean handoffBusy = false;
     private boolean handoffPasted = false;
+    private boolean handoffSendAfterPaste = true;
     private int handoffAttempts = 0;
+    private final ExecutorService screenshotExecutor = Executors.newSingleThreadExecutor();
+
+    public interface ScreenshotResultCallback {
+        void onSuccess(String dataUrl, int width, int height, int screenWidth, int screenHeight);
+        void onFailure(String reason);
+    }
 
     public static void setHandoffListener(HandoffListener listener) {
         handoffListener = listener;
@@ -512,6 +528,15 @@ public class UltronAccessibilityService extends AccessibilityService {
      * field/button cannot be found (honest fallback is reported instead).
      */
     public boolean armAntiGravityHandoff(String prompt, String targetPkg) {
+        return armAntiGravityHandoff(prompt, targetPkg, true);
+    }
+
+    /**
+     * Arm a single, one-time paste (and optional Send click) for the Anti Gravity
+     * window. When `sendAfterPaste` is false, stops cleanly after filling the input
+     * box so Sentinel can wait for 1-tap user approval before tapping Send.
+     */
+    public boolean armAntiGravityHandoff(String prompt, String targetPkg, boolean sendAfterPaste) {
         if (instance != this) return false;
         if (prompt == null || prompt.trim().isEmpty()) return false;
         if (targetPkg == null || targetPkg.trim().isEmpty()) return false;
@@ -520,6 +545,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         handoffArmedAt = SystemClock.uptimeMillis();
         handoffBusy = false;
         handoffPasted = false;
+        handoffSendAfterPaste = sendAfterPaste;
         handoffAttempts = 0;
         handoffHandler.removeCallbacksAndMessages(null);
         handoffHandler.postDelayed(new Runnable() {
@@ -536,6 +562,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         handoffPkg = null;
         handoffBusy = false;
         handoffPasted = false;
+        handoffSendAfterPaste = true;
         handoffAttempts = 0;
         handoffHandler.removeCallbacksAndMessages(null);
     }
@@ -545,6 +572,7 @@ public class UltronAccessibilityService extends AccessibilityService {
         handoffPkg = null;
         handoffBusy = false;
         handoffPasted = false;
+        handoffSendAfterPaste = true;
         handoffAttempts = 0;
         handoffHandler.removeCallbacksAndMessages(null);
         final HandoffListener listener = handoffListener;
@@ -608,6 +636,10 @@ public class UltronAccessibilityService extends AccessibilityService {
             handoffAttempts = 0;
             glideCursorToNode(edit);
             pulseCursor();
+            if (!handoffSendAfterPaste) {
+                finishHandoff(true, "pasted", "Prompt Antigravity mein fill ho gaya — Send ke liye confirm karo.");
+                return true;
+            }
             // Next tick (after HANDOFF_RETRY_MS) looks for Send once the UI settles.
             return false;
         }
@@ -772,6 +804,243 @@ public class UltronAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root != null) collect(root, out, 0);
         return out;
+    }
+
+    private static String shortClassName(CharSequence raw) {
+        if (raw == null) return "";
+        String s = raw.toString();
+        int dot = s.lastIndexOf('.');
+        return dot >= 0 && dot + 1 < s.length() ? s.substring(dot + 1) : s;
+    }
+
+    private void collectCompactVisible(AccessibilityNodeInfo n, List<JSONObject> out, int screenW, int screenH, int depth) {
+        if (n == null || depth > 40 || out.size() >= 220) return;
+        try {
+            if (n.isVisibleToUser()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                boolean inBounds = r.width() > 0 && r.height() > 0
+                        && r.right > 0 && r.bottom > 0
+                        && r.left < screenW && r.top < screenH;
+                String text = n.getText() == null ? "" : n.getText().toString().trim();
+                String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
+                boolean keep = inBounds && (!text.isEmpty() || !desc.isEmpty() || n.isEditable());
+                if (keep) {
+                    JSONObject o = new JSONObject();
+                    o.put("text", text.length() > 120 ? text.substring(0, 120) : text);
+                    o.put("desc", desc.length() > 120 ? desc.substring(0, 120) : desc);
+                    o.put("cls", shortClassName(n.getClassName()));
+                    JSONArray bounds = new JSONArray();
+                    bounds.put(Math.max(0, r.left));
+                    bounds.put(Math.max(0, r.top));
+                    bounds.put(Math.min(screenW, r.right));
+                    bounds.put(Math.min(screenH, r.bottom));
+                    o.put("bounds", bounds);
+                    o.put("cx", Math.max(0, Math.min(screenW, r.centerX())));
+                    o.put("cy", Math.max(0, Math.min(screenH, r.centerY())));
+                    out.add(o);
+                }
+            }
+            for (int i = 0; i < n.getChildCount(); i++) {
+                collectCompactVisible(n.getChild(i), out, screenW, screenH, depth + 1);
+            }
+        } catch (Exception ignored) {
+            // Node may vanish mid-traversal.
+        }
+    }
+
+    /**
+     * Compact JSON list of visible screen nodes sorted top-to-bottom (row index `idx`,
+     * left-to-right tie-break). Drops empty/invisible noise to keep Vision prompts tiny.
+     */
+    public JSONArray getStructuredScreenNodes() {
+        JSONArray result = new JSONArray();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return result;
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        List<JSONObject> raw = new ArrayList<>();
+        collectCompactVisible(root, raw, screenW, screenH, 0);
+        Collections.sort(raw, (a, b) -> {
+            JSONArray ba = a.optJSONArray("bounds");
+            JSONArray bb = b.optJSONArray("bounds");
+            int topA = ba != null ? ba.optInt(1, 0) : a.optInt("cy", 0);
+            int topB = bb != null ? bb.optInt(1, 0) : b.optInt("cy", 0);
+            if (Math.abs(topA - topB) > 12) return Integer.compare(topA, topB);
+            int leftA = ba != null ? ba.optInt(0, 0) : a.optInt("cx", 0);
+            int leftB = bb != null ? bb.optInt(0, 0) : b.optInt("cx", 0);
+            return Integer.compare(leftA, leftB);
+        });
+        int limit = Math.min(raw.size(), 120);
+        for (int i = 0; i < limit; i++) {
+            JSONObject item = raw.get(i);
+            try {
+                item.put("idx", i);
+                result.put(item);
+            } catch (Exception ignored) {
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Match a visible node by partial text/contact name and optional 0-based `rowIndex`
+     * (row order from top-to-bottom). Taps exact center `(cx, cy)` after safety check.
+     */
+    public JSONObject clickNodeByTextOrPosition(String query, int rowIndex) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONArray nodes = getStructuredScreenNodes();
+            if (nodes.length() == 0) {
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", "Screen nodes unavailable.");
+                return out;
+            }
+            String lowQ = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+            String compactQ = compactNorm(query == null ? "" : query);
+            JSONObject chosen = null;
+
+            if (!lowQ.isEmpty()) {
+                List<JSONObject> matches = new ArrayList<>();
+                for (int i = 0; i < nodes.length(); i++) {
+                    JSONObject o = nodes.optJSONObject(i);
+                    if (o == null) continue;
+                    String text = o.optString("text", "").toLowerCase(Locale.ROOT);
+                    String desc = o.optString("desc", "").toLowerCase(Locale.ROOT);
+                    String compactText = compactNorm(text);
+                    String compactDesc = compactNorm(desc);
+                    boolean hit = text.contains(lowQ) || desc.contains(lowQ)
+                            || (!compactQ.isEmpty() && (compactText.contains(compactQ) || compactDesc.contains(compactQ)));
+                    if (hit) matches.add(o);
+                }
+                if (rowIndex >= 0 && rowIndex < nodes.length()) {
+                    JSONObject atRow = nodes.optJSONObject(rowIndex);
+                    if (atRow != null) {
+                        String rt = atRow.optString("text", "").toLowerCase(Locale.ROOT);
+                        String rd = atRow.optString("desc", "").toLowerCase(Locale.ROOT);
+                        if (rt.contains(lowQ) || rd.contains(lowQ)
+                                || (!compactQ.isEmpty() && (compactNorm(rt).contains(compactQ) || compactNorm(rd).contains(compactQ)))) {
+                            chosen = atRow;
+                        }
+                    }
+                }
+                if (chosen == null && !matches.isEmpty()) {
+                    if (rowIndex >= 0 && rowIndex < matches.size()) {
+                        chosen = matches.get(rowIndex);
+                    } else if (rowIndex >= 0) {
+                        int bestDist = Integer.MAX_VALUE;
+                        for (JSONObject m : matches) {
+                            int dist = Math.abs(m.optInt("idx", 0) - rowIndex);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                chosen = m;
+                            }
+                        }
+                    } else {
+                        chosen = matches.get(0);
+                    }
+                }
+            } else if (rowIndex >= 0 && rowIndex < nodes.length()) {
+                chosen = nodes.optJSONObject(rowIndex);
+            }
+
+            if (chosen == null) {
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", "Target node not found.");
+                return out;
+            }
+            int cx = chosen.optInt("cx", -1);
+            int cy = chosen.optInt("cy", -1);
+            String label = chosen.optString("text", "");
+            if (label.isEmpty()) label = chosen.optString("desc", "");
+            boolean ok = tapAt(cx, cy);
+            out.put("ok", ok);
+            out.put("via", ok ? (rowIndex >= 0 ? "position" : "text_desc") : "blocked");
+            out.put("idx", chosen.optInt("idx", -1));
+            out.put("label", label);
+            out.put("cx", cx);
+            out.put("cy", cy);
+            if (!ok) out.put("reason", "Tap blocked or gesture failed.");
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", e.getMessage() == null ? "Node click failed." : e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Capture the live screen via Android 11+ AccessibilityService.takeScreenshot(),
+     * downscale to `maxWidth` (~720px) and compress to JPEG (`quality` ~70%).
+     */
+    public void captureScreenBase64(int maxWidth, int quality, final ScreenshotResultCallback cb) {
+        if (cb == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            cb.onFailure("takeScreenshot requires Android 11+ (API 30).");
+            return;
+        }
+        final int targetW = Math.max(320, Math.min(1280, maxWidth));
+        final int jpegQ = Math.max(40, Math.min(92, quality));
+        final int screenW = getResources().getDisplayMetrics().widthPixels;
+        final int screenH = getResources().getDisplayMetrics().heightPixels;
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, screenshotExecutor, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    HardwareBuffer buffer = null;
+                    Bitmap hw = null;
+                    Bitmap sw = null;
+                    Bitmap scaled = null;
+                    try {
+                        buffer = result.getHardwareBuffer();
+                        ColorSpace cs = result.getColorSpace();
+                        hw = Bitmap.wrapHardwareBuffer(buffer, cs);
+                        if (hw == null) {
+                            cb.onFailure("Failed to wrap screenshot buffer.");
+                            return;
+                        }
+                        sw = hw.copy(Bitmap.Config.ARGB_8888, false);
+                        if (sw == null) {
+                            cb.onFailure("Failed to copy screenshot bitmap.");
+                            return;
+                        }
+                        int outW = sw.getWidth();
+                        int outH = sw.getHeight();
+                        Bitmap toEncode = sw;
+                        if (outW > targetW && outW > 0) {
+                            float ratio = targetW / (float) outW;
+                            outW = targetW;
+                            outH = Math.max(1, Math.round(sw.getHeight() * ratio));
+                            scaled = Bitmap.createScaledBitmap(sw, outW, outH, true);
+                            toEncode = scaled;
+                        }
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream(64 * 1024);
+                        toEncode.compress(Bitmap.CompressFormat.JPEG, jpegQ, baos);
+                        String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                        cb.onSuccess("data:image/jpeg;base64," + b64, outW, outH, screenW, screenH);
+                    } catch (Throwable t) {
+                        cb.onFailure(t.getMessage() == null ? "Screenshot encode failed." : t.getMessage());
+                    } finally {
+                        if (scaled != null && scaled != sw) scaled.recycle();
+                        if (sw != null) sw.recycle();
+                        if (hw != null) hw.recycle();
+                        if (buffer != null) buffer.close();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    cb.onFailure("takeScreenshot failed (code " + errorCode + ").");
+                }
+            });
+        } catch (Throwable t) {
+            cb.onFailure(t.getMessage() == null ? "takeScreenshot unavailable." : t.getMessage());
+        }
     }
 
     /** All visible text, one line per node, for the assistant to read. */
@@ -1341,6 +1610,79 @@ public class UltronAccessibilityService extends AccessibilityService {
         } else {
             recordNativeIncident("tap", "(" + x + "," + y + ")",
                     "GestureDescription tap failed to dispatch.", "exec_error", "coordinate");
+        }
+        return ok;
+    }
+
+    /** Fast 60ms single-finger touch tap at exact screen pixel coordinates. */
+    public boolean tapAt(int x, int y) {
+        if (x < 0 || y < 0) return false;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (isCoordinateSensitive(root, x, y)) {
+            recordNativeIncident("tap_at", "(" + x + "," + y + ")",
+                    "Coordinate target blocked by PortalSafetyGuard (sensitive node).",
+                    "safety_net", "coordinate");
+            return false;
+        }
+        glideCursorTo(x, y);
+        pulseCursor();
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 60))
+                .build();
+        boolean ok = dispatchGesture(g, null, null);
+        if (ok) {
+            clearNativeIncident();
+        } else {
+            recordNativeIncident("tap_at", "(" + x + "," + y + ")",
+                    "GestureDescription tapAt failed to dispatch.", "exec_error", "coordinate");
+        }
+        return ok;
+    }
+
+    /**
+     * Smooth drag/drop gesture (default 320ms) for lists, browsers, and games like Chess.
+     * Unlike `smoothSwipe`, keeps exact requested duration down to 80ms so piece moves stay crisp.
+     */
+    public boolean dragBetween(int fromX, int fromY, int toX, int toY, int durationMs) {
+        if (fromX == toX && fromY == toY) return false;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (isCoordinateSensitive(root, fromX, fromY)) {
+            recordNativeIncident("drag_between", "(" + fromX + "," + fromY + ")",
+                    "Drag start blocked by PortalSafetyGuard (sensitive node).",
+                    "safety_net", "coordinate");
+            return false;
+        }
+        int duration = Math.max(80, Math.min(1800, durationMs > 0 ? durationMs : 320));
+        glideCursorTo(fromX, fromY);
+        pulseCursor();
+        int steps = 20;
+        float[] xs = new float[steps + 1];
+        float[] ys = new float[steps + 1];
+        Path path = new Path();
+        for (int i = 0; i <= steps; i++) {
+            float t = i / (float) steps;
+            float e = easeInOutCubic(t);
+            float px = fromX + (toX - fromX) * e;
+            float py = fromY + (toY - fromY) * e;
+            xs[i] = px;
+            ys[i] = py;
+            if (i == 0) path.moveTo(px, py);
+            else path.lineTo(px, py);
+        }
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, duration))
+                .build();
+        boolean ok = dispatchGesture(g, null, null);
+        if (ok && cursorOverlay != null) {
+            cursorOverlay.animateAlongPath(xs, ys, duration);
+        }
+        if (ok) {
+            clearNativeIncident();
+        } else {
+            recordNativeIncident("drag_between", "(" + fromX + "," + fromY + ")->(" + toX + "," + toY + ")",
+                    "GestureDescription dragBetween failed to dispatch.", "exec_error", "coordinate");
         }
         return ok;
     }

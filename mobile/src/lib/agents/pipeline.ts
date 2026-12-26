@@ -42,7 +42,8 @@ export type PipelineContext = {
     | 'placeCall'
     | 'sendSms'
     | 'fulfillmentOrder'
-    | 'startRepeatTap';
+    | 'startRepeatTap'
+    | 'sendAntigravity';
   logs: string[];
 };
 
@@ -67,7 +68,8 @@ export type PipelineRunResult = {
     | 'placeCall'
     | 'sendSms'
     | 'fulfillmentOrder'
-    | 'startRepeatTap';
+    | 'startRepeatTap'
+    | 'sendAntigravity';
 };
 
 let seq = 1;

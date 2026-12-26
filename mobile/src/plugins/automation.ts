@@ -65,8 +65,43 @@ export type AntiGravityHandoffResult = {
 
 export type AntiGravityHandoffEvent = {
   ok: boolean;
-  stage: 'sent' | 'failed' | 'expired';
+  stage: 'pasted' | 'sent' | 'failed' | 'expired';
   message: string;
+};
+
+export type StructuredScreenNode = {
+  idx: number;
+  text: string;
+  desc: string;
+  cls: string;
+  bounds: [number, number, number, number];
+  cx: number;
+  cy: number;
+};
+
+export type StructuredScreenResult = {
+  nodes: StructuredScreenNode[];
+  pkg: string;
+  screenWidth: number;
+  screenHeight: number;
+};
+
+export type ClickNodeResult = {
+  ok: boolean;
+  via: 'position' | 'text_desc' | 'blocked' | 'none';
+  idx?: number;
+  label?: string;
+  cx?: number;
+  cy?: number;
+  reason?: string;
+};
+
+export type CapturedScreenBase64 = {
+  image: string;
+  width: number;
+  height: number;
+  screenWidth: number;
+  screenHeight: number;
 };
 
 export type ProLiveStep =
@@ -172,6 +207,16 @@ export interface UltronAutomationPlugin {
   deviceStats(): Promise<DeviceStats>;
   screenText(): Promise<{ text: string; pkg: string }>;
   screenNodes(): Promise<{ nodes: ScreenNode[]; pkg: string }>;
+  /** Compact top-to-bottom visible nodes `{ idx, text, desc, cls, bounds, cx, cy }`. */
+  getStructuredScreenNodes?(): Promise<StructuredScreenResult>;
+  /** Match by partial text/contact name and optional 0-based rowIndex from top. */
+  clickNodeByTextOrPosition?(options: { text?: string; rowIndex?: number }): Promise<ClickNodeResult>;
+  /** Fast Android 11+ AccessibilityService.takeScreenshot() resized (~720px JPEG q=70). */
+  captureScreenBase64?(options?: { maxWidth?: number; quality?: number }): Promise<CapturedScreenBase64>;
+  /** Crisp 60ms single-finger touch tap at screen pixel coordinates. */
+  tapAt?(options: { x: number; y: number }): Promise<{ ok: boolean; x: number; y: number; reason?: string }>;
+  /** Real GestureDescription drag (default 320ms) for lists, browsers, and games like Chess. */
+  dragBetween?(options: { fromX: number; fromY: number; toX: number; toY: number; durationMs?: number }): Promise<{ ok: boolean; fromX: number; fromY: number; toX: number; toY: number; durationMs: number; reason?: string }>;
   tap(options: { text?: string; x?: number; y?: number }): Promise<void>;
   /** XML-first tap with PortalSafetyGuard pre-check, optional spatial position, and coordinate fallback. */
   tapWithFallback?(options: { text?: string; viewId?: string; position?: 'left' | 'right' | 'top' | 'bottom' | 'second'; x?: number; y?: number }): Promise<TapFallbackResult>;
@@ -258,7 +303,7 @@ export interface UltronAutomationPlugin {
    * the Anti Gravity window. Never claims sent; outcome arrives through the
    * `antiGravityHandoff` listener or as an honest fallback message.
    */
-  handoffToAntiGravity(options: { prompt: string; autoSend?: boolean }): Promise<AntiGravityHandoffResult>;
+  handoffToAntiGravity(options: { prompt: string; autoSend?: boolean; pasteOnly?: boolean }): Promise<AntiGravityHandoffResult>;
 
   // floating orb + pass-through HUD overlay
   showOrb(): Promise<void>;

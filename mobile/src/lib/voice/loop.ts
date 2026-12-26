@@ -785,6 +785,10 @@ export class VoiceLoop {
     if (!proceed) {
       if (action === 'fulfillmentOrder') setPendingFulfillment(null);
       if (action === 'startRepeatTap') setPendingRepeatTap(null);
+      if (action === 'sendAntigravity') {
+        const { consumePendingAntigravityPrompt } = await import('../agent/selfUpgradeBridge');
+        consumePendingAntigravityPrompt();
+      }
       if (action === 'placeCall' || action === 'sendSms') {
         const { consumePendingComms } = await import('../comms/pendingComms');
         consumePendingComms();
@@ -810,6 +814,10 @@ export class VoiceLoop {
       } else if (action === 'sendDelegation') {
         await UltronAutomation.pressSend();
         msg = 'Instruction bhej di Boss.';
+      } else if (action === 'sendAntigravity') {
+        const { getPendingAntigravityPrompt, sendPromptToAntigravity } = await import('../agent/selfUpgradeBridge');
+        const res = await sendPromptToAntigravity(getPendingAntigravityPrompt() || '', { approved: true });
+        msg = res.text;
       } else if (action === 'publishReel') {
         await UltronAutomation.tap({ text: 'Publish' })
           .catch(() => UltronAutomation.tap({ text: 'Share' }))

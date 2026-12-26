@@ -47,6 +47,11 @@ import { splitWake } from '../lib/voice/fuzzy';
 import { answerGroundedToolFollowUp, resolveSettingsAlias, runIntent, type PendingAction } from '../lib/agent/executor';
 import { finalizePendingFulfillment, setPendingFulfillment, strictConfirmation } from '../lib/agent/fulfillment';
 import { setPendingRepeatTap, startPendingRepeatTap } from '../lib/agent/repeatTap';
+import {
+  consumePendingAntigravityPrompt,
+  getPendingAntigravityPrompt,
+  sendPromptToAntigravity,
+} from '../lib/agent/selfUpgradeBridge';
 import type { SystemSettingsTarget } from '../plugins/device-control';
 import { stopVisualAgent } from '../lib/agent/visualAgent';
 import { cancelRiskyCountdown } from '../lib/agent/stardiveControls';
@@ -1186,6 +1191,11 @@ export function UltronPage() {
             await localReply('Theek hai, auto-tap start nahi kiya.');
             return;
           }
+          if (currentPending === 'sendAntigravity') {
+            consumePendingAntigravityPrompt();
+            await localReply('Cancel. Prompt clipboard mein safe hai.');
+            return;
+          }
           const where = currentPending === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
           await localReply(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`);
           return;
@@ -1210,6 +1220,10 @@ export function UltronPage() {
           } else if (currentPending === 'sendDelegation') {
             await UltronAutomation.pressSend();
             await localReply('Instruction bhej di Boss.');
+          } else if (currentPending === 'sendAntigravity') {
+            const p = getPendingAntigravityPrompt() || '';
+            const res = await sendPromptToAntigravity(p, { approved: true });
+            await localReply(res.text);
           } else if (currentPending === 'publishReel') {
             await UltronAutomation.tap({ text: 'Publish' })
               .catch(() => UltronAutomation.tap({ text: 'Share' }))
@@ -1724,6 +1738,11 @@ export function UltronPage() {
           void announce('Theek hai, auto-tap start nahi kiya.');
           return;
         }
+        if (action === 'sendAntigravity') {
+          consumePendingAntigravityPrompt();
+          void announce('Cancel. Prompt clipboard mein safe hai.');
+          return;
+        }
         const where = action === 'sendWhatsApp' ? 'WhatsApp' : 'Instagram';
         void announce(`Theek hai, nahi bheja. Draft ${where} me khula rakha hai.`);
         return;
@@ -1735,6 +1754,10 @@ export function UltronPage() {
         } else if (action === 'startRepeatTap') {
           const res = await startPendingRepeatTap();
           void announce(res.summary);
+        } else if (action === 'sendAntigravity') {
+          const p = getPendingAntigravityPrompt() || '';
+          const res = await sendPromptToAntigravity(p, { approved: true });
+          void announce(res.text);
         } else if (action === 'sendWhatsApp') {
           const sent = await UltronAutomation.whatsappSend();
           if (sent && (sent.sent === false || sent.cleared === false)) {

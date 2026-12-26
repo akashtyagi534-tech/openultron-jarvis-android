@@ -55,6 +55,12 @@ import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, tri
 import { loadRepoRegistry, searchRepoRegistry } from '../repos/githubRegistry';
 import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
+import { executeFastScreenCommand } from './visionGrounding';
+import {
+  consumePendingAntigravityPrompt,
+  scanIdeasAndBuildPrompt,
+  sendPromptToAntigravity,
+} from './selfUpgradeBridge';
 import {
   finalizePendingFulfillment,
   getPendingFulfillment,
@@ -94,7 +100,8 @@ export type PendingAction =
   | 'placeCall'
   | 'sendSms'
   | 'fulfillmentOrder'
-  | 'startRepeatTap';
+  | 'startRepeatTap'
+  | 'sendAntigravity';
 
 export type AgentReply = {
   text: string;
@@ -905,6 +912,29 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
     case 'nav': {
       const res = await executeLocalAction({ kind: intent.action });
       return { text: res.text, agent: activeAgent };
+    }
+    case 'screenGroundTap': {
+      // Single fast-path hybrid execution via Spidey (nodes) or Vision (0..1000 screenshot grounding).
+      const res = await executeFastScreenCommand({
+        goal: intent.goal,
+        ...(intent.query ? { query: intent.query } : {}),
+        ...(typeof intent.rowIndex === 'number' ? { rowIndex: intent.rowIndex } : {}),
+        ...(intent.drag ? { forceVision: true } : {}),
+      });
+      return { text: res.text, agent: res.agent };
+    }
+    case 'selfUpgradeBridge': {
+      deps.onStatus?.('Repo/ideas scan karke Antigravity prompt bana raha hoon…');
+      const plan = await scanIdeasAndBuildPrompt({
+        topic: intent.topic,
+        ...(intent.repoUrl ? { repoUrl: intent.repoUrl } : {}),
+      });
+      const handoff = await sendPromptToAntigravity(plan.prompt, { approved: false });
+      return {
+        text: `${plan.summary} ${handoff.text}`,
+        agent: plan.agent,
+        ...(handoff.pendingApproval ? { pending: 'sendAntigravity' as const } : {}),
+      };
     }
     case 'tapTarget': {
       const res = await executeLocalAction({ kind: 'tap_target', text: intent.text });

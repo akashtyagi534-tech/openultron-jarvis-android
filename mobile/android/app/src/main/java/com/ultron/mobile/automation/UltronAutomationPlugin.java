@@ -210,6 +210,7 @@ public class UltronAutomationPlugin extends Plugin {
     public void handoffToAntiGravity(PluginCall call) {
         final String prompt = call.getString("prompt", "");
         final boolean autoSend = Boolean.TRUE.equals(call.getBoolean("autoSend", false));
+        final boolean pasteOnly = Boolean.TRUE.equals(call.getBoolean("pasteOnly", false));
         if (prompt == null || prompt.trim().isEmpty()) {
             call.reject("Prompt khali hai — pehle GitHub skill import karein.");
             return;
@@ -260,12 +261,14 @@ public class UltronAutomationPlugin extends Plugin {
         }
 
         boolean armed = false;
-        if (autoSend && accessibility && appFound && svc != null) {
-            armed = svc.armAntiGravityHandoff(prompt, targetPkg);
+        if ((autoSend || pasteOnly) && accessibility && appFound && svc != null) {
+            armed = svc.armAntiGravityHandoff(prompt, targetPkg, autoSend && !pasteOnly);
         }
 
         final String message;
-        if (armed) {
+        if (armed && pasteOnly) {
+            message = "Anti Gravity khul raha hai — prompt fill hoga (Send Sentinel approval par rukega).";
+        } else if (armed) {
             message = "Anti Gravity khul raha hai — prompt paste + Send try ho raha hai…";
         } else if (autoSend && !accessibility) {
             message = appFound
@@ -763,6 +766,118 @@ public class UltronAutomationPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("nodes", svc.screenNodes());
         ret.put("pkg", svc.activePackage());
+        call.resolve(ret);
+    }
+
+    /** Compact top-to-bottom visible nodes `{ idx, text, desc, cls, bounds, cx, cy }`. */
+    @PluginMethod
+    public void getStructuredScreenNodes(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        JSObject ret = new JSObject();
+        ret.put("nodes", svc.getStructuredScreenNodes());
+        ret.put("pkg", svc.activePackage());
+        ret.put("screenWidth", svc.getResources().getDisplayMetrics().widthPixels);
+        ret.put("screenHeight", svc.getResources().getDisplayMetrics().heightPixels);
+        call.resolve(ret);
+    }
+
+    /** Match by partial text/contact name and optional 0-based top-to-bottom rowIndex. */
+    @PluginMethod
+    public void clickNodeByTextOrPosition(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final String text = call.getString("text", "");
+        final int rowIndex = call.getInt("rowIndex", -1);
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                JSONObject res = svc.clickNodeByTextOrPosition(text, rowIndex);
+                JSObject ret = new JSObject();
+                ret.put("ok", res.optBoolean("ok", false));
+                ret.put("via", res.optString("via", "none"));
+                if (res.has("idx")) ret.put("idx", res.optInt("idx"));
+                if (res.has("label")) ret.put("label", res.optString("label"));
+                if (res.has("cx")) ret.put("cx", res.optInt("cx"));
+                if (res.has("cy")) ret.put("cy", res.optInt("cy"));
+                if (res.has("reason")) ret.put("reason", res.optString("reason"));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Node click failed." : e.getMessage());
+            }
+        });
+    }
+
+    /** Fast Android 11+ AccessibilityService.takeScreenshot() compressed to ~720px JPEG q=70. */
+    @PluginMethod
+    public void captureScreenBase64(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final int maxWidth = call.getInt("maxWidth", 720);
+        final int quality = call.getInt("quality", 70);
+        call.setKeepAlive(true);
+        svc.captureScreenBase64(maxWidth, quality, new UltronAccessibilityService.ScreenshotResultCallback() {
+            @Override
+            public void onSuccess(String dataUrl, int width, int height, int screenWidth, int screenHeight) {
+                JSObject ret = new JSObject();
+                ret.put("image", dataUrl);
+                ret.put("width", width);
+                ret.put("height", height);
+                ret.put("screenWidth", screenWidth);
+                ret.put("screenHeight", screenHeight);
+                call.resolve(ret);
+            }
+
+            @Override
+            public void onFailure(String reason) {
+                call.reject(reason == null ? "Screenshot failed." : reason);
+            }
+        });
+    }
+
+    /** Crisp 60ms single-finger touch tap at screen pixel coordinates. */
+    @PluginMethod
+    public void tapAt(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        Integer x = call.getInt("x");
+        Integer y = call.getInt("y");
+        if (x == null || y == null) {
+            call.reject("Give x and y coordinates to tapAt.");
+            return;
+        }
+        boolean ok = svc.tapAt(x, y);
+        JSObject ret = new JSObject();
+        ret.put("ok", ok);
+        ret.put("x", x);
+        ret.put("y", y);
+        if (!ok) ret.put("reason", "Tap blocked or gesture dispatch failed.");
+        call.resolve(ret);
+    }
+
+    /** Real GestureDescription drag (default 320ms) for lists, browsers, and games like Chess. */
+    @PluginMethod
+    public void dragBetween(PluginCall call) {
+        UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        Integer fromX = call.getInt("fromX");
+        Integer fromY = call.getInt("fromY");
+        Integer toX = call.getInt("toX");
+        Integer toY = call.getInt("toY");
+        int durationMs = call.getInt("durationMs", 320);
+        if (fromX == null || fromY == null || toX == null || toY == null) {
+            call.reject("Give fromX, fromY, toX, and toY to dragBetween.");
+            return;
+        }
+        boolean ok = svc.dragBetween(fromX, fromY, toX, toY, durationMs);
+        JSObject ret = new JSObject();
+        ret.put("ok", ok);
+        ret.put("fromX", fromX);
+        ret.put("fromY", fromY);
+        ret.put("toX", toX);
+        ret.put("toY", toY);
+        ret.put("durationMs", durationMs);
+        if (!ok) ret.put("reason", "Drag blocked or gesture dispatch failed.");
         call.resolve(ret);
     }
 

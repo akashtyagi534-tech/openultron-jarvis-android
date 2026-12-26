@@ -97,6 +97,8 @@ export type Intent =
   | { kind: 'repeatTap'; raw: string }
   | { kind: 'repoReview'; raw: string; slug?: string; alias?: string; focus?: string }
   | { kind: 'playstoreReview'; raw: string; repoSlug?: string; notes?: string }
+  | { kind: 'screenGroundTap'; goal: string; query?: string; rowIndex?: number; drag?: boolean }
+  | { kind: 'selfUpgradeBridge'; topic: string; repoUrl?: string }
   | { kind: 'screenVisionReel'; ask: string; multiFrame: boolean }
   | { kind: 'scroll'; direction: 'down' | 'up' }
   | { kind: 'nav'; action: 'back' | 'home' }
@@ -240,6 +242,23 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       return { kind: 'searchType', text: localCommand.text, mode: localCommand.mode };
     }
     if (localCommand.kind === 'tap_target') {
+      const rowParsed = parseOrdinalRowIndex(clean);
+      if (rowParsed !== undefined) {
+        const cleanedQuery = cleanText(
+          localCommand.text
+            .replace(/\b(upar\s+se|from\s+top|pehli|pahli|first|1st|doosri|dusri|second|2nd|teesri|tisri|third|3rd|chauthi|fourth|4th|paanchvi|panchvi|fifth|5th|row|line|number|no\.?|\d+)\b/gi, ' ')
+            .replace(/\b(mein|me|pe|par|ko|wala|wali|wale)\b/gi, ' '),
+        );
+        return {
+          kind: 'screenGroundTap',
+          goal: clean,
+          ...(cleanedQuery ? { query: cleanedQuery } : {}),
+          rowIndex: rowParsed,
+        };
+      }
+      if (/\b(chess|rook|hathi|haathi|knight|ghoda|pawn|pyada|queen|wazir|king|raja|bishop|icon|piece|got[iy]|ludo|carrom)\b/i.test(clean)) {
+        return { kind: 'screenGroundTap', goal: clean, query: localCommand.text };
+      }
       return { kind: 'tapTarget', text: localCommand.text };
     }
     if (localCommand.kind === 'step_queue') {
@@ -566,7 +585,26 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'permanentSave', body: cleanText(permSaveMatch[1] ?? '') };
   }
 
-  // 0a0b. Autonomous Gemini Self-Upgrade Research Agent.
+  // 0a0b. Self-Upgrade Bridge ("Research -> Prompt -> Antigravity").
+  if (
+    /\banti\s*gravity\b/i.test(low) &&
+    /\b(upgrade|update|prompt|scan|repo|github|research|idea|ideas|feature|features|bhejo|send|paste|karo|kar\s*do)\b/i.test(low)
+  ) {
+    const urlMatch = clean.match(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/i) ?? clean.match(/\b[\w.-]+\/[\w.-]+\b/);
+    const repoUrl = urlMatch?.[0];
+    const topic = cleanText(
+      clean
+        .replace(/https?:\/\/\S+/gi, ' ')
+        .replace(/\b(anti\s*gravity|ko|mein|me|prompt|bhejo|bhej|do|send|paste|scan|karke|kar\s*ke|karo|kar|github|repo|self|upgrade|update|research|ke|liye)\b/gi, ' '),
+    );
+    return {
+      kind: 'selfUpgradeBridge',
+      topic: topic || 'android automation and speed upgrades',
+      ...(repoUrl ? { repoUrl } : {}),
+    };
+  }
+
+  // 0a0b2. Autonomous Gemini Self-Upgrade Research Agent.
   if (
     (/gemini/i.test(low) && /(upgrade|update|features?|ideas?|dhoondho|dhundo|research|seekh|poocho|pucho|puchho)/i.test(low)) ||
     /^(?:apne\s+aap\s+ko|khud\s+ko)\s+upgrade\s+(?:karo|kar\s*do)\s*$/i.test(clean)
@@ -615,6 +653,28 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   );
   if (teamMatch && teamMatch[1].trim().length >= 8) {
     return { kind: 'autonomousGoal', goal: teamMatch[1].trim() };
+  }
+
+  // 0a0d0. Fast Screen Grounding (row-indexed tap + Chess/game drag-and-drop).
+  const rowIndexHint = parseOrdinalRowIndex(clean);
+  if (
+    (rowIndexHint !== undefined && /\b(click|tap|open|kholo|dabao|select)\b/i.test(low)) ||
+    (/\b(chess|rook|hathi|haathi|knight|ghoda|bishop|queen|wazir|king|raja|pawn|pyada|got[iy]|ludo|carrom)\b/i.test(low) &&
+      /\b(move|chalo|chal|drag|drop|aage|upar|niche|neeche|left|right|square|tap|click)\b/i.test(low)) ||
+    (/\bdrag(?:\s+and\s+drop)?\b/i.test(low) && /\b(to|se|tak|par|pe|move|karo)\b/i.test(low))
+  ) {
+    const isDrag = /\b(drag|drop|move|chalo|chal|square)\b/i.test(low);
+    const extracted = cleanText(
+      clean
+        .replace(/\b(upar\s+se|from\s+top|pehli|pahli|first|1st|doosri|dusri|second|2nd|teesri|tisri|third|3rd|chauthi|fourth|4th|paanchvi|panchvi|fifth|5th|line|row|mein|me|par|pe|ko|click|tap|open|kholo|dabao|select|karo|kar\s*do|please)\b/gi, ' '),
+    );
+    return {
+      kind: 'screenGroundTap',
+      goal: clean,
+      ...(extracted && !isDrag ? { query: extracted } : {}),
+      ...(rowIndexHint !== undefined ? { rowIndex: rowIndexHint } : {}),
+      ...(isDrag ? { drag: true } : {}),
+    };
   }
 
   // 0a0d. Live Screen & Reel Vision — ONLY for explicit screen/visual prompts
@@ -1329,6 +1389,22 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
 
   // 10. Everything else is a normal question.
   return { kind: 'chat', text: clean };
+}
+
+/** Parse Hindi/Hinglish/English ordinal row indices into 0-based rowIndex (`teesri`/`3rd` -> `2`). */
+export function parseOrdinalRowIndex(raw: string): number | undefined {
+  const s = (raw || '').toLowerCase();
+  if (/\b(?:pehli|pahli)\b/i.test(s) || /\b(?:first|1st)\s+(?:line|row|chat|item|result|option)\b/i.test(s) || /(?:line|row)\s*1\b/i.test(s) || /पहली/.test(s)) return 0;
+  if (/\b(?:doosri|dusri)\b/i.test(s) || /\b(?:second|2nd)\s+(?:line|row|chat|item|result|option)\b/i.test(s) || /(?:line|row)\s*2\b/i.test(s) || /दूसरी/.test(s)) return 1;
+  if (/\b(?:teesri|tisri)\b/i.test(s) || /\b(?:third|3rd)\s+(?:line|row|chat|item|result|option)\b/i.test(s) || /(?:line|row)\s*3\b/i.test(s) || /तीसरी/.test(s)) return 2;
+  if (/\bchauthi\b/i.test(s) || /\b(?:fourth|4th)\s+(?:line|row|chat|item|result|option)\b/i.test(s) || /(?:line|row)\s*4\b/i.test(s) || /चौथी/.test(s)) return 3;
+  if (/\b(?:paanchvi|panchvi)\b/i.test(s) || /\b(?:fifth|5th)\s+(?:line|row|chat|item|result|option)\b/i.test(s) || /(?:line|row)\s*5\b/i.test(s) || /पांचवी|पाँचवी/.test(s)) return 4;
+  const numLine = s.match(/\b(?:row|line)\s*(?:number\s*)?(\d+)\b/i);
+  if (numLine) {
+    const n = Number(numLine[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 30) return n - 1;
+  }
+  return undefined;
 }
 
 /** Spoken yes/no for the confirmation gate. */

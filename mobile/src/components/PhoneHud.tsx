@@ -112,6 +112,7 @@ export function PhoneHud(p: {
     | 'sendSms'
     | 'fulfillmentOrder'
     | 'startRepeatTap'
+    | 'sendAntigravity'
     | null;
   pendingWhatsApp?: boolean;
   onConfirmSend?: (ok: boolean) => void;
@@ -444,7 +445,9 @@ export function PhoneHud(p: {
                           ? 'Order / booking finalize karne ke liye exact OK tap karo'
                           : pendingKind === 'startRepeatTap'
                             ? 'Bounded auto-tap start karne ke liye exact OK tap karo'
-                            : 'Instagram post share kar doon?'}
+                            : pendingKind === 'sendAntigravity'
+                              ? 'Antigravity mein prompt bhej doon?'
+                              : 'Instagram post share kar doon?'}
           </b>
           <div>
             <button type="button" className="ph-confirm-yes" onClick={() => p.onConfirmSend?.(true)}>
