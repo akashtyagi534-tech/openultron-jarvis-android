@@ -306,4 +306,59 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     });
     warnSpy.mockRestore();
   });
+
+  it('parses multi-line SSE and non-streaming JSON from native NVIDIA fallback and retries Google on 429 grounding', async () => {
+    const nvRoute = routes({ ...link, nvidia: NV }, {}, ask, null, false)[0];
+    // Multi-line SSE delivered in a single CapacitorHttp chunk.
+    native.reply = (c, a) => {
+      if (c.endsWith('|cloud')) {
+        const send = (a as Out).onData.onmessage;
+        send({
+          text: 'data: {"choices":[{"delta":{"content":"Hi "}}]}\n\ndata: {"choices":[{"delta":{"content":"NVIDIA"}}]}\n\ndata: [DONE]\n',
+        });
+        send({ end: true });
+      }
+    };
+    expect(await all(nvRoute)).toBe('Hi NVIDIA');
+
+    // Non-streaming JSON returned by CapacitorHttp nativePost (`stream: false`).
+    native.reply = (c, a) => {
+      if (c.endsWith('|cloud')) {
+        const send = (a as Out).onData.onmessage;
+        send({
+          text: JSON.stringify({ choices: [{ message: { content: 'Non-stream OK' } }] }),
+        });
+        send({ end: true });
+      }
+    };
+    expect(await all(nvRoute)).toBe('Non-stream OK');
+
+    // Google sends x-goog-api-key header and retries without google_search tools on 429.
+    clearGeminiModelCache();
+    const gRoute = routes({ ...link, google: GO }, {}, ask, null, false)[0];
+    const reqs: Array<{ headers?: Record<string, string>; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { headers?: Record<string, string>; body: string }) => {
+        reqs.push({ headers: init.headers, body: JSON.parse(init.body) });
+        if (reqs.length === 1) {
+          return new Response(JSON.stringify({ error: { message: 'search grounding quota 0' } }), { status: 429 });
+        }
+        return new Response(
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Plain Gemini OK' }] } }] })}\n\n`,
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }),
+    );
+    expect(await all(gRoute)).toBe('Plain Gemini OK');
+    expect(reqs).toHaveLength(2);
+    expect(reqs[0].headers?.['x-goog-api-key']).toBe(GO);
+    expect(reqs[0].body.tools).toBeDefined();
+    expect(reqs[1].body.tools).toBeUndefined();
+
+    // Honest error details instead of generic "limit is used up" / invalid key.
+    expect(why('Google', new Error('400: invalid tool schema'))).toMatch(/bad request \(400\).*invalid tool schema/i);
+    expect(why('OpenRouter', new Error('429: free-models-per-day exceeded'))).toMatch(/429.*free-models-per-day/i);
+    expect(why('OpenRouter', new Error('429: free-models-per-day exceeded'))).not.toMatch(/limit is used up/i);
+  });
 });

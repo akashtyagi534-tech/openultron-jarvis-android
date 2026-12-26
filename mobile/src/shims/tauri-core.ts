@@ -195,16 +195,51 @@ async function readQr(args: Args): Promise<SpeechResult> {
 // ---------------------------------------------------------------- brain
 const aborters = new Set<AbortController>();
 
+function extractHttpError(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : raw ? JSON.stringify(raw) : '';
+  if (!s) return '';
+  try {
+    const j = JSON.parse(s) as { error?: { message?: string } | string; message?: string; detail?: string };
+    const m = (typeof j.error === 'string' ? j.error : j.error?.message) || j.message || j.detail || '';
+    if (m) return String(m).replace(/\s+/g, ' ').trim().slice(0, 160);
+  } catch {
+    /* plain text error */
+  }
+  return s.replace(/\s+/g, ' ').slice(0, 160);
+}
+
 async function nativePost(url: string, key: string, body: string): Promise<string> {
+  // Force non-streaming JSON for CapacitorHttp so responses come back intact
+  // without SSE chunk fragmentation (e.g. NVIDIA NIM CORS bypass on Android).
+  let payload = body;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object') payload = JSON.stringify({ ...parsed, stream: false });
+  } catch {
+    /* leave body as-is */
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${key}`,
+    ...(url.includes('openrouter.ai')
+      ? {
+          'HTTP-Referer': 'https://github.com/akashtyagi534-tech/openultron-jarvis-android',
+          'X-Title': 'Ultron Mobile',
+        }
+      : {}),
+  };
   const res = await CapacitorHttp.post({
     url,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    data: body,
+    headers,
+    data: payload,
     responseType: 'text',
     connectTimeout: 30_000,
     readTimeout: 120_000,
   });
-  if (res.status < 200 || res.status >= 300) throw new Error(String(res.status));
+  if (res.status < 200 || res.status >= 300) {
+    const detail = extractHttpError(res.data);
+    throw new Error(detail ? `${res.status}: ${detail}` : String(res.status));
+  }
   return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
 }
 
@@ -216,14 +251,31 @@ async function streamCloud(args: Args): Promise<void> {
   const ch = args.onData as Channel<{ text?: string; end?: boolean }> | undefined;
   const ac = new AbortController();
   aborters.add(ac);
+  let httpAuthFailed = false;
   try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+      ...(url.includes('openrouter.ai')
+        ? {
+            'HTTP-Referer': 'https://github.com/akashtyagi534-tech/openultron-jarvis-android',
+            'X-Title': 'Ultron Mobile',
+          }
+        : {}),
+    };
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      headers,
       body,
       signal: ac.signal,
     });
-    if (!res.ok) throw new Error(String(res.status));
+    if (!res.ok) {
+      const detail = extractHttpError(await res.text().catch(() => ''));
+      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410 || res.status === 429) {
+        httpAuthFailed = true;
+      }
+      throw new Error(detail ? `${res.status}: ${detail}` : String(res.status));
+    }
     if (!res.body) throw new Error('The AI sent an empty answer.');
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     for (;;) {
@@ -237,8 +289,9 @@ async function streamCloud(args: Args): Promise<void> {
       ch?.send({ end: true });
       return;
     }
+    if (httpAuthFailed) throw e;
     // The WebView refused the request (CORS) or the network hiccuped: retry
-    // once through Android's native HTTP stack. No streaming there, one chunk.
+    // once through Android's native HTTP stack (non-streaming JSON).
     const text = await nativePost(url, key, body);
     ch?.send({ text });
     ch?.send({ end: true });

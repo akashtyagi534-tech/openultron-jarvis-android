@@ -116,16 +116,38 @@ export function loadLink(): PhoneLink {
 }
 
 export function saveLink(l: PhoneLink): void {
+  const changedProviders: Array<{ field: 'google' | 'openrouter' | 'nvidia' | 'openai' | 'claude'; value: string }> = [];
   for (const f of SECRET_FIELDS) {
     const v = l[f] ?? '';
     if ((secrets.get(f) ?? '') !== v) {
       secrets.set(f, v);
       void SecureKeys.set({ key: secretName(f), value: v }).catch(() => undefined);
+      if (f === 'google' || f === 'openrouter' || f === 'nvidia' || f === 'openai' || f === 'claude') {
+        changedProviders.push({ field: f, value: v });
+      }
     }
   }
   const plain: Record<string, unknown> = { ...l, address: l.address.trim().replace(/\/+$/, '') };
   for (const f of SECRET_FIELDS) delete plain[f];
   localStorage.setItem(LINK, JSON.stringify(plain));
+
+  if (changedProviders.length) {
+    // Sync updated/removed keys into ai.keypool and clear stale cooldowns + Gemini model caches.
+    void import('./ai/router')
+      .then(async (routerMod) => {
+        for (const ch of changedProviders) {
+          const mapped = ch.field === 'google' ? 'gemini' : ch.field === 'claude' ? 'anthropic' : ch.field;
+          await routerMod.syncSingleProviderKeyToPool(mapped, ch.value);
+        }
+      })
+      .catch(() => undefined);
+    void import('./brain')
+      .then((brainMod) => {
+        brainMod.clearGeminiModelCache();
+        brainMod.clearLastBrainFailure();
+      })
+      .catch(() => undefined);
+  }
 }
 
 let synced = false;

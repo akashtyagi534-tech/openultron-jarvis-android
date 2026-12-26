@@ -202,9 +202,34 @@ export function isKeyOnCooldown(id: string, now = Date.now()): boolean {
 
 export const getProviderDiagnostics = (): ProviderDiagnostic[] => [...providerDiagnostics];
 
+export function clearCooldownsForProvider(provider: Provider): void {
+  const prefix = `${provider}:`;
+  for (const id of [...providerCooldowns.keys()]) {
+    if (id.startsWith(prefix)) providerCooldowns.delete(id);
+  }
+  if (provider === 'gemini') geminiKeyModelCache.clear();
+}
+
 export function clearProviderDiagnostics(): void {
   providerDiagnostics.length = 0;
   providerCooldowns.clear();
+  geminiKeyModelCache.clear();
+  cursor = 0;
+}
+
+const OPENROUTER_EXTRA_HEADERS: Record<string, string> = {
+  'HTTP-Referer': 'https://github.com/akashtyagi534-tech/openultron-jarvis-android',
+  'X-Title': 'Ultron Mobile',
+};
+
+const FALLBACK_MODELS_BY_PROVIDER: Partial<Record<Provider, readonly string[]>> = {
+  gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+  openrouter: ['openrouter/free', 'google/gemma-4-26b-a4b-it:free', 'nvidia/nemotron-3.5-lightning:free'],
+  nvidia: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'qwen/qwen4-35b-a3b'],
+};
+
+function extraHeadersForBase(base: string): Record<string, string> {
+  return base.includes('openrouter.ai') ? OPENROUTER_EXTRA_HEADERS : {};
 }
 
 function formatProviderError(diag: ProviderDiagnostic): string {
@@ -324,11 +349,30 @@ export async function savePool(pool: PoolKey[]): Promise<void> {
   const clean = normalizePool(pool);
   if (clean.length) await SecureKeys.set({ key: POOL, value: JSON.stringify(clean) });
   else await SecureKeys.remove({ key: POOL });
+  // Clear cooldowns, cached Gemini models, and rotation cursor whenever keys change
+  // so brand-new keys are tried immediately without waiting for old TTLs.
+  providerCooldowns.clear();
+  geminiKeyModelCache.clear();
+  cursor = 0;
   try {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AI_KEYS_EVENT));
   } catch {
     /* not in a browser */
   }
+}
+
+/**
+ * Keep the Keystore `ai.keypool` synced when a user replaces/removes a key in
+ * PhoneSetup (`saveLink`). Replaces existing key(s) for that provider and clears
+ * stale cooldowns/caches so the new key takes effect on the very next request.
+ */
+export async function syncSingleProviderKeyToPool(provider: Provider, rawKey: string): Promise<void> {
+  const key = rawKey.trim();
+  const current = await loadPool();
+  const others = current.filter((k) => k.provider !== provider);
+  const next = key ? [...others, { id: keyId(provider, key), provider, key, label: PROVIDERS[provider].name }] : others;
+  await savePool(next);
+  clearCooldownsForProvider(provider);
 }
 
 let cursor = 0;
@@ -434,27 +478,52 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         ...(opts.system ? [{ role: 'system', content: opts.system }] : []),
         { role: 'user', content },
       ];
-      const res = await fetch(endpointUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
-        body: JSON.stringify({
-          model,
-          messages,
-          temperature: 0.6,
-          max_tokens: 1400,
-        }),
-        ...(signal ? { signal } : {}),
-      });
-      lastStatus = res.status;
-      const data = (await res.json().catch(() => ({}))) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-        error?: { message?: string };
-      };
-      if (!res.ok || data.error) throw new Error(data.error?.message || String(res.status));
-      text = data.choices?.[0]?.message?.content?.trim() ?? '';
-      if (data.usage?.prompt_tokens) inputTokens = data.usage.prompt_tokens;
-      if (data.usage?.completion_tokens) outputTokens = data.usage.completion_tokens;
+      const fallbacks = opts.model || opts.image
+        ? [model]
+        : [...new Set([model, ...(FALLBACK_MODELS_BY_PROVIDER[entry.provider] ?? [])])];
+      let activeModel = model;
+      let lastErrMsg = '';
+      for (let i = 0; i < fallbacks.length; i++) {
+        activeModel = fallbacks[i];
+        const res = await fetch(endpointUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${entry.key}`,
+            ...extraHeadersForBase(secureBase),
+          },
+          body: JSON.stringify({
+            model: activeModel,
+            messages,
+            temperature: 0.6,
+            max_tokens: 1400,
+          }),
+          ...(signal ? { signal } : {}),
+        });
+        lastStatus = res.status;
+        const data = (await res.json().catch(() => ({}))) as {
+          choices?: Array<{ message?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+          error?: { message?: string };
+        };
+        if (res.ok && !data.error) {
+          text = data.choices?.[0]?.message?.content?.trim() ?? '';
+          if (data.usage?.prompt_tokens) inputTokens = data.usage.prompt_tokens;
+          if (data.usage?.completion_tokens) outputTokens = data.usage.completion_tokens;
+          lastErrMsg = '';
+          break;
+        }
+        lastErrMsg = data.error?.message || String(res.status);
+        const canTryNextModel =
+          i + 1 < fallbacks.length &&
+          (res.status === 404 || res.status === 410 || (entry.provider === 'openrouter' && res.status === 429));
+        if (!canTryNextModel) break;
+      }
+      if (lastErrMsg) {
+        // Keep the actual last tried model in diagnostics without spamming multiple entries per provider.
+        throw new Error(lastErrMsg);
+      }
+      void activeModel;
     }
 
     if (!text) throw new Error('The AI sent an empty answer.');
@@ -548,7 +617,11 @@ async function discoverRouterGeminiModels(apiKey: string, signal?: AbortSignal):
   }
   const url = `${GEMINI_NATIVE_BASE}/models?key=${encodeURIComponent(apiKey)}`;
   try {
-    const res = await fetch(url, { method: 'GET', ...(signal ? { signal } : {}) });
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      ...(signal ? { signal } : {}),
+    });
     if (!res.ok) return [];
     const data = (await res.json().catch(() => ({}))) as {
       models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
@@ -630,66 +703,73 @@ export async function callGeminiGrounded(
       lastModel = model;
       const url = `${secureBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(entry.key)}`;
       lastUrl = url;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          // Google Search Grounding: live info, news, weather, prices and tenders.
-          tools: [{ google_search: {} }],
-          systemInstruction: { parts: [{ text: system }] },
-          generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
-        }),
-        ...(signal ? { signal } : {}),
-      });
-      lastStatus = res.status;
-      const data = (await res.json().catch(() => ({}))) as GeminiNativeResponse;
-      if (res.ok && !data.error) {
-        geminiKeyModelCache.set(ck, {
-          model,
-          models: cached?.models?.length ? cached.models : [model, ...queue],
-          at: Date.now(),
+      for (const useTools of [true, false]) {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': entry.key },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            // Google Search Grounding: live info, news, weather, prices and tenders.
+            // Retry once without tools when free-tier keys return 400/429 on Search Grounding.
+            ...(useTools ? { tools: [{ google_search: {} }] } : {}),
+            systemInstruction: { parts: [{ text: system }] },
+            generationConfig: { temperature: 0.6, maxOutputTokens: 1400 },
+          }),
+          ...(signal ? { signal } : {}),
         });
-        const cand = data.candidates?.[0];
-        const text =
-          (cand?.content?.parts ?? [])
-            // Thought summaries (2.5/3.x models) are never the answer.
-            .filter((p) => !p.thought)
-            .map((p) => p.text ?? '')
-            .join('')
-            .trim() || '';
-        if (!text) throw new Error('Live Brain se khali jawab aaya.');
-        const sources = (cand?.groundingMetadata?.groundingChunks ?? [])
-          .map((c) => c.web?.uri ?? '')
-          .filter(Boolean);
-        const latencyMs = Math.max(0, Date.now() - started);
-        const inputTokens = data.usageMetadata?.promptTokenCount ?? inTokFallback;
-        const outputTokens = data.usageMetadata?.candidatesTokenCount ?? estimateTokens(text);
-        recordModelCall({
-          provider: 'gemini',
-          model,
-          complexity: 'simple',
-          latencyMs,
-          inputTokens,
-          outputTokens,
-          estCostUsd: 0,
-          ok: true,
-        });
-        return { text, model, latencyMs, inputTokens, outputTokens, sources };
-      }
-      const errText = data.error?.message || `HTTP ${res.status}`;
-      lastErr = new Error(errText);
-      // On 404 (retired/unavailable model for this key), discover active models once and retry.
-      if (res.status === 404 && !discovered) {
-        discovered = true;
-        const live = await discoverRouterGeminiModels(entry.key, signal);
-        for (const m of live) {
-          if (!tried.has(m) && !queue.includes(m)) queue.unshift(m);
+        lastStatus = res.status;
+        const data = (await res.json().catch(() => ({}))) as GeminiNativeResponse;
+        if (res.ok && !data.error) {
+          geminiKeyModelCache.set(ck, {
+            model,
+            models: cached?.models?.length ? cached.models : [model, ...queue],
+            at: Date.now(),
+          });
+          const cand = data.candidates?.[0];
+          const text =
+            (cand?.content?.parts ?? [])
+              // Thought summaries (2.5/3.x models) are never the answer.
+              .filter((p) => !p.thought)
+              .map((p) => p.text ?? '')
+              .join('')
+              .trim() || '';
+          if (!text) throw new Error('Live Brain se khali jawab aaya.');
+          const sources = (cand?.groundingMetadata?.groundingChunks ?? [])
+            .map((c) => c.web?.uri ?? '')
+            .filter(Boolean);
+          const latencyMs = Math.max(0, Date.now() - started);
+          const inputTokens = data.usageMetadata?.promptTokenCount ?? inTokFallback;
+          const outputTokens = data.usageMetadata?.candidatesTokenCount ?? estimateTokens(text);
+          recordModelCall({
+            provider: 'gemini',
+            model,
+            complexity: 'simple',
+            latencyMs,
+            inputTokens,
+            outputTokens,
+            estCostUsd: 0,
+            ok: true,
+          });
+          return { text, model, latencyMs, inputTokens, outputTokens, sources };
         }
-        continue;
+        const errText = data.error?.message || `HTTP ${res.status}`;
+        lastErr = new Error(errText);
+        // Retry same model once WITHOUT google_search tool if grounding hit 400/429 (not invalid key).
+        if (useTools && (res.status === 400 || res.status === 429) && !/api[_\s-]?key/i.test(errText)) {
+          continue;
+        }
+        // On 404 (retired/unavailable model for this key), discover active models once and retry.
+        if (res.status === 404 && !discovered) {
+          discovered = true;
+          const live = await discoverRouterGeminiModels(entry.key, signal);
+          for (const m of live) {
+            if (!tried.has(m) && !queue.includes(m)) queue.unshift(m);
+          }
+          break;
+        }
+        if (res.status === 404 || res.status === 410) break;
+        throw lastErr;
       }
-      if (res.status === 404 || res.status === 410) continue;
-      throw lastErr;
     }
     throw lastErr;
   } catch (e) {
@@ -853,14 +933,19 @@ export async function checkProviderHealth(entry: PoolKey, timeoutMs = 8_000): Pr
     const headers: Record<string, string> =
       info.protocol === 'anthropic'
         ? { 'x-api-key': entry.key, 'anthropic-version': '2023-06-01' }
-        : { Authorization: `Bearer ${entry.key}` };
-    const res = await fetch(`${base}/models`, {
+        : entry.provider === 'gemini'
+          ? { 'x-goog-api-key': entry.key }
+          : { Authorization: `Bearer ${entry.key}`, ...extraHeadersForBase(base) };
+    const probeUrl = entry.provider === 'gemini' ? `${GEMINI_NATIVE_BASE}/models` : `${base}/models`;
+    const res = await fetch(probeUrl, {
       method: 'GET',
       headers,
       ...(signal ? { signal } : {}),
     });
     const latencyMs = Math.max(0, Date.now() - t0);
     if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+      const detail = errData.error?.message ? `: ${errData.error.message.slice(0, 120)}` : '';
       return {
         id: entry.id,
         provider: entry.provider,
@@ -868,7 +953,7 @@ export async function checkProviderHealth(entry: PoolKey, timeoutMs = 8_000): Pr
         ok: false,
         latencyMs,
         status: res.status,
-        error: `HTTP ${res.status}`,
+        error: `HTTP ${res.status}${detail}`,
       };
     }
     return { id: entry.id, provider: entry.provider, name: info.name, ok: true, latencyMs, status: res.status };
@@ -942,7 +1027,11 @@ export async function streamRoutedCloudFirst(
         : prompt;
       const res = await fetch(streamUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${entry.key}`,
+          ...extraHeadersForBase(base),
+        },
         body: JSON.stringify({
           model,
           messages: [
@@ -956,7 +1045,11 @@ export async function streamRoutedCloudFirst(
         ...(signal ? { signal } : {}),
       });
       streamStatus = res.status;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        const detail = errData.error?.message ? `: ${errData.error.message.slice(0, 140)}` : '';
+        throw new Error(`HTTP ${res.status}${detail}`);
+      }
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       if (!res.body || !ctype.includes('text/event-stream')) {
         const r = await callProvider(entry, prompt, opts);

@@ -5,6 +5,7 @@ import {
   askRouted,
   askRoutedCloudFirst,
   assertSecureEndpoint,
+  callGeminiGrounded,
   checkProviderHealth,
   classifyTaskComplexity,
   clearGeminiRouterModelCache,
@@ -24,6 +25,7 @@ import {
   saveProviderPriority,
   selectModelForProvider,
   streamRoutedCloudFirst,
+  syncSingleProviderKeyToPool,
   type PoolKey,
 } from './router';
 
@@ -361,7 +363,9 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(res.sources).toEqual([]);
     expect(res.via).toContain('Gemini');
     expect(calls[0]).toContain(':generateContent');
-    expect(calls[1]).toContain('/chat/completions');
+    // Grounding 400 triggers one no-tools retry on generateContent before falling back to /chat/completions.
+    expect(calls[1]).toContain(':generateContent');
+    expect(calls[2]).toContain('/chat/completions');
   });
 
   it('uses active models, logs redacted 404/400/410 diagnostics, and skips exhausted OpenAI credits cleanly', async () => {
@@ -424,5 +428,63 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(attempted.some((u) => u.includes('integrate.api.nvidia.com'))).toBe(false);
     expect(attempted.some((u) => u.includes('openrouter.ai'))).toBe(false);
     warnSpy.mockRestore();
+  });
+
+  it('clears cooldowns on key replacement, sends x-goog-api-key, and retries Gemini without tools on 429', async () => {
+    const oldKeys = normalizePool([
+      { provider: 'openrouter', key: 'or-old-111111' },
+      { provider: 'nvidia', key: 'nv-old-222222' },
+    ]);
+    await savePool(oldKeys);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 429, json: async () => ({ error: { message: 'rate limit reached' } }) })),
+    );
+    await expect(askRoutedCloudFirst('Hi')).rejects.toThrow();
+    expect(isKeyOnCooldown(oldKeys[0].id)).toBe(true);
+
+    // Replacing key via syncSingleProviderKeyToPool replaces old entry and clears cooldown immediately.
+    await syncSingleProviderKeyToPool('openrouter', 'or-new-999999');
+    expect(isKeyOnCooldown(oldKeys[0].id)).toBe(false);
+
+    // callGeminiGrounded retries without google_search tools on 429 and sends x-goog-api-key.
+    const gemReqs: Array<{ headers?: Record<string, string>; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { headers?: Record<string, string>; body: string }) => {
+        gemReqs.push({ headers: init.headers, body: JSON.parse(init.body) });
+        if (gemReqs.length === 1) {
+          return { ok: false, status: 429, json: async () => ({ error: { message: 'grounding quota exceeded' } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ candidates: [{ content: { parts: [{ text: 'Gemini plain OK' }] } }] }),
+        };
+      }),
+    );
+    const gemRes = await callGeminiGrounded({ id: 'gemini:123456', provider: 'gemini', key: 'AIza-test-123456', label: 'Gemini' }, 'Hello');
+    expect(gemRes.text).toBe('Gemini plain OK');
+    expect(gemReqs).toHaveLength(2);
+    expect(gemReqs[0].headers?.['x-goog-api-key']).toBe('AIza-test-123456');
+    expect(gemReqs[0].body.tools).toBeDefined();
+    expect(gemReqs[1].body.tools).toBeUndefined();
+
+    // checkProviderHealth probes Gemini native /v1beta/models with x-goog-api-key and surfaces error text.
+    let probeUrl = '';
+    let probeHeaders: Record<string, string> | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+        probeUrl = url;
+        probeHeaders = init?.headers;
+        return { ok: false, status: 400, json: async () => ({ error: { message: 'API key not valid' } }) };
+      }),
+    );
+    const health = await checkProviderHealth({ id: 'gemini:bad123', provider: 'gemini', key: 'AIza-bad123', label: 'Gemini' });
+    expect(probeUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(probeHeaders?.['x-goog-api-key']).toBe('AIza-bad123');
+    expect(health.ok).toBe(false);
+    expect(health.error).toContain('API key not valid');
   });
 });

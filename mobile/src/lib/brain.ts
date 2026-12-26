@@ -62,6 +62,7 @@ export type BrainFailureLog = {
   model: string;
   url: string;
   status: number | string;
+  detail?: string;
   at: number;
 };
 
@@ -72,11 +73,18 @@ export function redactUrlKey(url: string): string {
   return url.replace(/([?&]key=)[^&]+/gi, '$1***');
 }
 
-function recordBrainFailure(name: string, model: string, url: string, status: number | string): void {
-  const entry: BrainFailureLog = { name, model, url: redactUrlKey(url), status, at: Date.now() };
+function recordBrainFailure(name: string, model: string, url: string, status: number | string, detail?: string): void {
+  const entry: BrainFailureLog = {
+    name,
+    model,
+    url: redactUrlKey(url),
+    status,
+    ...(detail ? { detail } : {}),
+    at: Date.now(),
+  };
   lastBrainFailure = entry;
   try {
-    console.warn(`[Brain] ${name} (${model}) @ ${entry.url} -> ${status}`);
+    console.warn(`[Brain] ${name} (${model}) @ ${entry.url} -> ${status}${detail ? `: ${detail}` : ''}`);
   } catch {
     /* ignore console errors */
   }
@@ -148,17 +156,52 @@ export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: stri
 }
 
 // --------------------------------------------------------------------- asking
-/** One line of a streamed answer: its text, or null for anything else. Throws the service's error. */
+function shortErrDetail(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const j = JSON.parse(trimmed) as { error?: { message?: string } | string; message?: string; detail?: string };
+    const m =
+      (typeof j.error === 'string' ? j.error : j.error?.message) ||
+      j.message ||
+      j.detail ||
+      '';
+    if (m) return String(m).replace(/\s+/g, ' ').trim().slice(0, 160);
+  } catch {
+    /* plain text body */
+  }
+  return trimmed.replace(/\s+/g, ' ').slice(0, 160);
+}
+
+/** One line of a streamed answer (or a non-streaming JSON response): its text, or null. Throws the service's error. */
 export function sseText(line: string): string | null {
-  if (!line.startsWith('data:')) return null;
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('data:')) {
+    // Non-streaming JSON fallback (e.g. CapacitorHttp nativePost on NVIDIA).
+    if (trimmed.startsWith('{')) {
+      try {
+        const j = JSON.parse(trimmed) as {
+          error?: { message?: string };
+          choices?: Array<{ message?: { content?: string }; delta?: { content?: string } }>;
+        };
+        if (j.error) throw new Error(j.error.message || 'response error');
+        return j.choices?.[0]?.message?.content || j.choices?.[0]?.delta?.content || null;
+      } catch (e) {
+        if (e instanceof SyntaxError) return null;
+        throw e;
+      }
+    }
+    return null;
+  }
   let j;
   try {
-    j = JSON.parse(line.slice(5));
+    j = JSON.parse(trimmed.slice(5));
   } catch {
     return null; // [DONE], keepalives
   }
   if (j.error) throw new Error(j.error.message || 'stream error');
-  return j.choices?.[0]?.delta?.content || null;
+  return j.choices?.[0]?.delta?.content || j.choices?.[0]?.message?.content || null;
 }
 
 /** Text as the app's own code (BrainPlugin.kt) sends it. */
@@ -199,16 +242,31 @@ async function* native(command: string, args: object, signal: AbortSignal): Asyn
 const NO_CORS = /^https:\/\/(integrate\.api\.nvidia\.com|api\.anthropic\.com|api\.z\.ai)\//; // refuse web pages
 
 async function* web(url: string, key: string, body: string, signal: AbortSignal, meta: { name: string; model: string }): AsyncGenerator<string> {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body, signal });
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${key}`,
+    ...(url.includes('openrouter.ai')
+      ? {
+          'HTTP-Referer': 'https://github.com/akashtyagi534-tech/openultron-jarvis-android',
+          'X-Title': 'Ultron Mobile',
+        }
+      : {}),
+  };
+  const r = await fetch(url, { method: 'POST', headers, body, signal });
   if (!r.ok || !r.body) {
-    recordBrainFailure(meta.name, meta.model, url, r.status);
-    throw new Error(String(r.status));
+    const rawErr = await r.text().catch(() => '');
+    const detail = shortErrDetail(rawErr);
+    recordBrainFailure(meta.name, meta.model, url, r.status, detail || undefined);
+    throw new Error(detail ? `${r.status}: ${detail}` : String(r.status));
   }
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return;
+    if (done) {
+      if (buf.trim()) yield buf;
+      return;
+    }
     const lines = (buf + value).split('\n');
     buf = lines.pop() ?? '';
     yield* lines;
@@ -288,7 +346,7 @@ async function discoverGeminiModels(apiKey: string, signal: AbortSignal): Promis
   }
   const url = `${GEMINI_NATIVE_BASE}/models?key=${encodeURIComponent(apiKey)}`;
   try {
-    const r = await fetch(url, { method: 'GET', signal });
+    const r = await fetch(url, { method: 'GET', headers: { 'x-goog-api-key': apiKey }, signal });
     if (!r.ok) return [];
     const data = (await r.json().catch(() => ({}))) as {
       models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
@@ -395,7 +453,7 @@ async function* answerGroundedGoogle(
         })();
         const r = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.key },
           body: JSON.stringify(reqBody),
           signal: both,
         });
@@ -424,11 +482,12 @@ async function* answerGroundedGoogle(
           if (!any) throw new Error('Live Brain se khali jawab aaya.');
           return;
         }
-        lastStatus = String(r.status);
         const errText = await r.text().catch(() => '');
-        recordBrainFailure('Google', model, url, r.status);
-        // If google_search grounding tool is unsupported (400 and NOT an invalid key), retry once without tools.
-        if (useTools && r.status === 400 && !/api[_\s-]?key/i.test(errText)) {
+        const detail = shortErrDetail(errText);
+        lastStatus = detail ? `${r.status}: ${detail}` : String(r.status);
+        recordBrainFailure('Google', model, url, r.status, detail || undefined);
+        // Retry once WITHOUT google_search grounding if free-tier grounding returns 400 or 429 (not invalid key).
+        if (useTools && (r.status === 400 || r.status === 429) && !/api[_\s-]?key/i.test(errText)) {
           continue;
         }
         // Auth errors: stop immediately — trying more models won't fix a bad key.
@@ -464,13 +523,24 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
   const body = JSON.stringify({ ...route.body, stream: true });
   const model = String(route.body.model ?? '');
   try {
-    for await (const line of NO_CORS.test(route.url)
+    const isNative = NO_CORS.test(route.url);
+    for await (const chunk of isNative
       ? native('cloud', { url: route.url, key: route.key, body }, both)
       : web(route.url, route.key, body, both, { name: route.name, model })) {
-      const text = sseText(line);
-      if (!text) continue;
-      clearTimeout(timer);
-      yield text;
+      if (isNative && chunk.includes('\n')) {
+        // CapacitorHttp fallback can return an entire multi-line SSE body in one chunk.
+        for (const line of chunk.split('\n')) {
+          const text = sseText(line);
+          if (!text) continue;
+          clearTimeout(timer);
+          yield text;
+        }
+      } else {
+        const text = sseText(chunk);
+        if (!text) continue;
+        clearTimeout(timer);
+        yield text;
+      }
     }
   } catch (e) {
     if (NO_CORS.test(route.url)) {
@@ -482,17 +552,37 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
   }
 }
 
-/** Why it didn't answer, in words that say what to do. */
+/** Why it didn't answer, surfacing exact HTTP status + short provider error detail. */
 export function why(name: string, e: unknown): string {
-  const m = String((e as Error)?.message ?? e);
-  if (/^40[13]$/.test(m) || (name === 'Google' && m === '400')) return `${name} didn’t accept the key. Copy it again, or make a new one. A brand-new key can take a minute to start working.`;
-  if (/^4(00|29)$/.test(m) && /^(Claude|OpenAI)$/.test(name)) return `${name} refused. Check that you have enough credits there, then try again.`;
-  if (m === '402') return `${name} says this key is out of credit.`;
-  if (m === '404') return `${name} model or endpoint was not found (404). Update the model ID.`;
-  if (m === '410') return `${name} model is deprecated/removed (410 Gone). Update the model ID.`;
-  if (m === '429') return `${name}’s limit is used up for now. Try again later, or add another key.`;
-  if (/^4\d\d$/.test(m)) return `${name} didn’t understand the request (${m}).`;
-  if (/^5\d\d$|slow|Timeout/i.test(m)) return `${name} is busy right now. Try again in a moment.`;
+  const m = String((e as Error)?.message ?? e).trim();
+  const parsed = /^(\d{3})(?::\s*(.+))?$/.exec(m);
+  const code = parsed?.[1] ?? '';
+  const detail = parsed?.[2]?.trim() ?? '';
+  const suffix = detail ? `: ${detail.slice(0, 140)}` : '';
+  const isKeyErr = /api[_\s-]?key|invalid.*key|unauthorized|auth/i.test(detail);
+
+  if (code === '401' || code === '403') {
+    return `${name} didn’t accept the key (${code})${suffix || '. Copy it again, or make a new one. A brand-new key can take a minute to start working.'}`;
+  }
+  if (code === '400' && name === 'Google' && (!detail || isKeyErr)) {
+    return `${name} didn’t accept the key${suffix || '. Copy it again, or make a new one. A brand-new key can take a minute to start working.'}`;
+  }
+  if (code === '400' && detail) {
+    return `${name} bad request (400)${suffix}`;
+  }
+  if ((code === '400' || code === '429') && /^(Claude|OpenAI)$/.test(name)) {
+    return `${name} refused (${code})${suffix || '. Check that you have enough credits there, then try again.'}`;
+  }
+  if (code === '402') return `${name} says this key is out of credit (402)${suffix}.`;
+  if (code === '404') return `${name} model or endpoint was not found (404)${suffix || '. Update the model ID.'}`;
+  if (code === '410') return `${name} model is deprecated/removed (410 Gone)${suffix || '. Update the model ID.'}`;
+  if (code === '429') {
+    return detail
+      ? `${name} rate limit / quota (429)${suffix}`
+      : `${name}’s limit is used up for now. Try again later, or add another key.`;
+  }
+  if (code && /^4\d\d$/.test(code)) return `${name} didn’t understand the request (${code})${suffix}.`;
+  if ((code && /^5\d\d$/.test(code)) || /slow|Timeout/i.test(m)) return `${name} is busy right now${code ? ` (${code})` : ''}${suffix}. Try again in a moment.`;
   if (/fetch|network|UnknownHost|Connect|Socket/i.test(m)) return `${name} can’t be reached. Check your internet.`;
   return m.startsWith(name) ? m : `${name} didn’t answer (${m}).`;
 }
@@ -506,7 +596,7 @@ export async function tryKey(link: PhoneLink, p: Provider, key: string): Promise
     return '';
   } catch (e) {
     // The free limit or a busy moment: the key itself is fine.
-    return /^(429|5\d\d)$/.test((e as Error).message) ? '' : why(CLOUDS[p].name, e);
+    return /^(429|5\d\d)(:|$)/.test((e as Error).message) ? '' : why(CLOUDS[p].name, e);
   }
 }
 
