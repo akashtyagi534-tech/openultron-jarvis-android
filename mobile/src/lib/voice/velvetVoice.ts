@@ -13,7 +13,7 @@
 import { attachElementAnalyser, stopSpeechLevel } from '../tts/audioLevel';
 import { getActiveAgentId, getAgent, normalizeAgentId, type AgentId } from '../agents/registry';
 
-export const DEFAULT_VELVET_BACKEND_URL = 'https://velvetvoice-api.onrender.com';
+export const DEFAULT_VELVET_BACKEND_URL = 'https://velvetvoice-api-production.up.railway.app';
 export const VELVET_VOICE_CHANGED_EVENT = 'ultron:velvet-voice-changed';
 export const VELVET_CONSENT_TEXT = 'I have permission to clone this voice';
 

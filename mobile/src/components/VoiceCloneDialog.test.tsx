@@ -8,7 +8,7 @@ describe('VoiceCloneDialog', () => {
     const html = renderToStaticMarkup(<VoiceCloneDialog onClose={() => {}} />);
 
     expect(html).toContain('Upload / Clone Voice');
-    expect(html).toContain('https://velvetvoice-api.onrender.com');
+    expect(html).toContain('https://velvetvoice-api-production.up.railway.app');
     expect(html).toContain('id="vcd-file"');
     expect(html).toContain('type="file"');
     expect(html).not.toMatch(/id="vcd-file"[^>]*class="[^"]*hidden/);

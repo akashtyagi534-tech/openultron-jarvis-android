@@ -2,8 +2,8 @@
  * Always-visible "Upload / Clone Voice" dialog for Android (and any HUD).
  *
  * - Uploads any WAV / MP3 / M4A / WebM / OGG / FLAC sample (3s–3m) to the live
- *   Render `velvetvoice-api` service (`POST /tts/clone` on
- *   https://velvetvoice-api.onrender.com by default).
+ *   Railway `velvetvoice-api` service (`POST /tts/clone` on
+ *   https://velvetvoice-api-production.up.railway.app by default).
  * - Assigns the cloned voice to all 9 Jarvis agents or any single agent —
  *   including Hacker and Dilruba.
  * - Saved profiles can be re-assigned per agent (`setVelvetActiveForAgent`)

@@ -496,7 +496,7 @@ export function VoiceLabPanel() {
             aria-label="VelvetVoice Backend URL"
             value={backendUrl}
             onChange={(e) => setBackendUrl(e.target.value)}
-            placeholder="https://velvetvoice-api.onrender.com"
+            placeholder="https://velvetvoice-api-production.up.railway.app"
             style={inputStyle}
             autoComplete="off"
             spellCheck={false}
@@ -507,7 +507,7 @@ export function VoiceLabPanel() {
           </button>
         </div>
         <p className="text-[11px] mt-2" style={{ color: 'var(--color-text-tertiary)' }}>
-          Render free instance ~30–50s me jagta hai. Backend offline/asleep ho to Jarvis automatically Edge Neural TTS / Android TTS par fallback karta hai.
+          Railway server with persistent volume — cloned voices restart ke baad bhi safe rehti hain. Backend offline ho to Jarvis automatically Edge Neural TTS / Android TTS par fallback karta hai.
         </p>
       </div>
 

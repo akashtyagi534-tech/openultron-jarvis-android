@@ -79,8 +79,8 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
           <h3>Upload / Clone Voice</h3>
         </header>
         <p className="mx-hint">
-          Upload any WAV / MP3 / M4A / WebM / OGG / FLAC audio sample (3s–3m). Clones your voice via the live Render
-          VelvetVoice API (velvetvoice-api.onrender.com) and assigns it to Jarvis or any of the 9 agents — including
+          Upload any WAV / MP3 / M4A / WebM / OGG / FLAC audio sample (3s–3m). Clones your voice via the live Railway
+          VelvetVoice API (velvetvoice-api-production.up.railway.app) and assigns it to Jarvis or any of the 9 agents — including
           Hacker and Dilruba. Or attach audio in the bottom bar and say “Yeh voice Dilruba ko set karo”.
         </p>
         <div className="mx-actions">

@@ -57,8 +57,8 @@ afterEach(() => {
 });
 
 describe('VelvetVoice backend + clip validation', () => {
-  it('defaults to the live Render HTTPS backend and allows overriding', () => {
-    expect(DEFAULT_VELVET_BACKEND_URL).toBe('https://velvetvoice-api.onrender.com');
+  it('defaults to the live Railway HTTPS backend and allows overriding', () => {
+    expect(DEFAULT_VELVET_BACKEND_URL).toBe('https://velvetvoice-api-production.up.railway.app');
     expect(getVelvetBackendUrl()).toBe(DEFAULT_VELVET_BACKEND_URL);
     expect(setVelvetBackendUrl('https://custom.example.com/')).toBe('https://custom.example.com');
     expect(getVelvetBackendUrl()).toBe('https://custom.example.com');
