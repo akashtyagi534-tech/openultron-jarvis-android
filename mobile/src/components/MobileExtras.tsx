@@ -5,6 +5,7 @@
  *  - the honest capability list
  */
 import { useEffect, useState } from 'react';
+import { UltronAutomation } from '../plugins/automation';
 import { useLang, bi, LANGS, setLang } from '../lib/i18n';
 import {
   audit,
@@ -110,6 +111,13 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
                 {p.bgRunning ? 'Orb + BG voice: ON' : 'Orb + BG voice: OFF'}
               </button>
             )}
+            <button
+              type="button"
+              className="mx-secondary"
+              onClick={() => void UltronAutomation.openSettings({ what: 'assist' }).catch(() => undefined)}
+            >
+              Set as Default Assistant
+            </button>
             {p.onToggleBgService && !p.accessibilityLive && (
               <p className="mx-hint" role="status">
                 Accessibility service OFF hai — orb dikhega par live screen actions tab tak nahi chalenge. Settings me Ultron On karein.

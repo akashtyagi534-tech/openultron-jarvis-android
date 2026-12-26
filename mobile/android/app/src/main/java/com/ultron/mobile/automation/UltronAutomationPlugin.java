@@ -177,6 +177,11 @@ public class UltronAutomationPlugin extends Plugin {
             } catch (Exception ignored) {
                 i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
             }
+        } else if ("assist".equals(what)) {
+            i = new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS);
+            if (i.resolveActivity(getContext().getPackageManager()) == null) {
+                i = new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
+            }
         } else {
             i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     .setData(android.net.Uri.parse("package:" + getContext().getPackageName()));
@@ -420,6 +425,8 @@ public class UltronAutomationPlugin extends Plugin {
         ret.put("listenMode", JarvisVoiceService.listenMode());
         ret.put("assistantName", JarvisVoiceService.assistantName());
         ret.put("voiceState", JarvisVoiceService.voiceState());
+        ret.put("micAlive", JarvisVoiceService.isRunning() && JarvisVoiceService.lastMicError().isEmpty());
+        ret.put("lastMicError", JarvisVoiceService.lastMicError());
         call.resolve(ret);
     }
 

@@ -83,6 +83,32 @@
                 android:value="floating voice assistant orb" />
         </service>
 
+        <!-- Android Default Digital Assistant trigger (hold Home / Power / Corner Swipe). -->
+        <activity
+            android:name=".automation.AssistTriggerActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.UltronAssistOverlay">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Quick Settings Tile ("Ask J.A.R.V.I.S.") for 1-tap activation from any app. -->
+        <service
+            android:name=".automation.UltronAssistTileService"
+            android:exported="true"
+            android:label="@string/assist_tile_label"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Module A (optional): Custom Keyboard IME for reliable focused-field typing. -->
         <service
             android:name=".automation.JarvisKeyboardIME"

@@ -475,6 +475,20 @@ public class FloatingOrbService extends Service {
                 ring.setColor(Color.argb(150, 170, 176, 190));
                 canvas.drawLine(r * 0.66f, r * 0.66f, r * 1.34f, r * 1.34f, ring);
             }
+            // Live mic-service health dot (green = BG listener alive, amber = mic error, grey = OFF).
+            float d = getResources().getDisplayMetrics().density;
+            boolean micRunning = JarvisVoiceService.isRunning();
+            boolean micErr = !JarvisVoiceService.lastMicError().isEmpty();
+            Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+            dot.setStyle(Paint.Style.FILL);
+            dot.setColor(micRunning
+                    ? (micErr ? Color.rgb(255, 197, 49) : Color.rgb(61, 255, 168))
+                    : Color.rgb(120, 128, 145));
+            canvas.drawCircle(size - 9f * d, size - 9f * d, 5f * d, dot);
+            dot.setStyle(Paint.Style.STROKE);
+            dot.setStrokeWidth(1.4f * d);
+            dot.setColor(Color.argb(220, 8, 12, 20));
+            canvas.drawCircle(size - 9f * d, size - 9f * d, 5f * d, dot);
             // Battery saver: throttle orb redraw to 1 Hz while IDLE, 60ms (~16 fps) while active.
             long nextDelay = "IDLE".equals(st) ? 1000L : 60L;
             postInvalidateDelayed(nextDelay);

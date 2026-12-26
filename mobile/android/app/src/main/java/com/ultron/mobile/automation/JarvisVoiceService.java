@@ -31,6 +31,8 @@ import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -114,6 +116,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private static volatile boolean wakeWord = true;
     private static volatile String lastHeard = "";
     private static volatile String lastPartialSent = "";
+    private static volatile String lastMicError = "";
     private static volatile String assistantName = "Jarvis";
     private static volatile String listenMode = MODE_ON;
     private static volatile boolean shakeEnabled = false;
@@ -150,6 +153,12 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (svc == null) return;
         svc.handler.post(() -> {
             if (svc.stopped) return;
+            if (svc.nativeTts != null) {
+                try {
+                    svc.nativeTts.stop();
+                } catch (Exception ignored) {
+                }
+            }
             svc.stopBargeInMonitor();
             svc.stopQuietGate();
             svc.releaseRecognizer();
@@ -176,6 +185,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
 
     public static String lastHeard() {
         return lastHeard;
+    }
+
+    public static String lastMicError() {
+        return lastMicError == null ? "" : lastMicError;
     }
 
     public static String assistantName() {
@@ -309,6 +322,65 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     private int restartAttempts;
     private long followUpUntil;
     private PowerManager.WakeLock cmdWakeLock;
+    private TextToSpeech nativeTts;
+    private volatile boolean nativeTtsReady = false;
+
+    private void initNativeTts() {
+        if (nativeTts != null) return;
+        try {
+            nativeTts = new TextToSpeech(getApplicationContext(), status -> {
+                if (status == TextToSpeech.SUCCESS && nativeTts != null) {
+                    try {
+                        nativeTts.setLanguage(new Locale("en", "IN"));
+                        nativeTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                            @Override
+                            public void onStart(String utteranceId) {
+                                speaking = true;
+                                setVoiceStateInternal(STATE_SPEAKING);
+                            }
+
+                            @Override
+                            public void onDone(String utteranceId) {
+                                speaking = false;
+                                handler.post(() -> onSpeakingChanged(false));
+                            }
+
+                            @Override
+                            public void onError(String utteranceId) {
+                                speaking = false;
+                                handler.post(() -> onSpeakingChanged(false));
+                            }
+                        });
+                        nativeTtsReady = true;
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Log.w(TAG, "Native TTS init skipped", e);
+        }
+    }
+
+    private void speakNativeFeedback(String text) {
+        if (text == null || text.trim().isEmpty() || !nativeTtsReady || nativeTts == null) return;
+        handler.post(() -> {
+            if (stopped) return;
+            try {
+                speaking = true;
+                stopBargeInMonitor();
+                stopQuietGate();
+                releaseRecognizer();
+                setVoiceStateInternal(STATE_SPEAKING);
+                Bundle params = new Bundle();
+                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                nativeTts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, params,
+                        "ultron-native-" + System.currentTimeMillis());
+            } catch (Exception e) {
+                speaking = false;
+                onSpeakingChanged(false);
+            }
+        });
+    }
 
     // Temporary mute of Android recognizer chime ("tok-tok") during startListening().
     // CRITICAL: NEVER mute STREAM_MUSIC here — muting STREAM_MUSIC causes cut-cut TTS audio!
@@ -436,6 +508,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
     public void onCreate() {
         super.onCreate();
         instance = this;
+        initNativeTts();
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Jarvis voice", NotificationManager.IMPORTANCE_LOW);
@@ -806,22 +879,40 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 int min = AudioRecord.getMinBufferSize(
                         16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
                 int bufSize = Math.max(min, 3200);
-                rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                // Try VOICE_RECOGNITION first; fall back to MIC for OEMs that mute or block it.
+                int source = (gateFailures % 2 == 1)
+                        ? MediaRecorder.AudioSource.MIC
+                        : MediaRecorder.AudioSource.VOICE_RECOGNITION;
+                rec = new AudioRecord(source,
                         16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
                 if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    rec.release();
+                    rec = new AudioRecord(
+                            source == MediaRecorder.AudioSource.MIC
+                                    ? MediaRecorder.AudioSource.VOICE_RECOGNITION
+                                    : MediaRecorder.AudioSource.MIC,
+                            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                }
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    lastMicError = "Mic init failed (busy or blocked by OS)";
                     return;
                 }
                 gateRecord = rec;
                 rec.startRecording();
+                lastMicError = "";
                 gateFailures = 0;
                 short[] buf = new short[800]; // 50 ms at 16 kHz
                 short[] ring = new short[16000]; // rolling 1s buffer for Boss Voiceprint verification
                 int ringPos = 0;
                 int loud = 0;
+                int zeroReads = 0;
                 while (!gateStop && !stopped && !speaking && !pausedForOneShot && !recognizing
                         && !MODE_SHAKE.equals(listenMode)) {
                     int n = rec.read(buf, 0, buf.length);
-                    if (n <= 0) break;
+                    if (n <= 0) {
+                        lastMicError = "Mic read stopped (" + n + ")";
+                        break;
+                    }
                     for (int k = 0; k < n; k++) {
                         ring[ringPos] = buf[k];
                         ringPos = (ringPos + 1) % ring.length;
@@ -829,6 +920,16 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                     double sum = 0;
                     for (int k = 0; k < n; k++) sum += (double) buf[k] * buf[k];
                     double rms = Math.sqrt(sum / n);
+                    if (rms < 1.0) {
+                        zeroReads++;
+                        if (zeroReads >= 40) {
+                            lastMicError = "Mic silent — switching source";
+                            break;
+                        }
+                    } else {
+                        zeroReads = 0;
+                        lastMicError = "";
+                    }
                     // Tuned for normal phone-distance speech over WhatsApp / Instagram (30-50cm).
                     if (rms > 750) {
                         loud++;
@@ -852,6 +953,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Standby AudioRecord VAD gate failed", e);
+                lastMicError = e.getMessage() == null ? "VAD gate error" : e.getMessage();
                 triggered = false;
             } finally {
                 if (rec != null) {
@@ -1150,7 +1252,7 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (cmd.matches(".*\\b(?:aur|and|then|phir|fir|banao|bana|post|upload|script|caption|hook|note)\\b.*")) {
             return false;
         }
-        return cmd.matches(".*\\b(?:back|baith\\s+jao|beg\\s+jao|beck\\s+jao|bech\\s+jao|home|scroll|skrol|scrol|niche|neeche|upar|swipe|left|right|baaye|baayen|daaye|daayen|reel|reels|rell|rells|real|reals|ril|rils|short|shorts|click|clik|tap|dabao|open|kholo|send|sent|sand|sendo|bhejo|bhej\\s+do|ok|okay|okey|confirm|done|allow|dhoondo|dhoondho|dhundho|khojo|search|haathi|hathi|rook|ghoda|knight|oont|bishop|wazir|queen|pyada|pawn|likha)\\b.*")
+        return cmd.matches(".*\\b(?:back|baith\\s+jao|beg\\s+jao|beck\\s+jao|bech\\s+jao|peeche|piche|wapas|home|scroll|skrol|scrol|niche|neeche|upar|swipe|left|right|baaye|baayen|daaye|daayen|reel|reels|rell|rells|real|reals|ril|rils|short|shorts|click|clik|tap|dabao|open|kholo|send|sent|sand|sendo|bhejo|bhej\\s+do|ok|okay|okey|confirm|done|allow|dhoondo|dhoondho|dhundho|khojo|search|haathi|hathi|rook|ghoda|knight|oont|bishop|wazir|queen|pyada|pawn|likha|time|date|battery|torch|flashlight|volume|awaaz|mute|unmute|brightness|alarm|timer|wifi|bluetooth|camera|selfie|call|dial|pause|play|next|previous|navigate|maps|google|youtube|screen|padho)\\b.*")
                 || cmd.contains("बैक") || cmd.contains("बैठ जाओ") || cmd.contains("होम")
                 || cmd.contains("स्क्रॉल") || cmd.contains("नीचे") || cmd.contains("ऊपर")
                 || cmd.contains("लेफ्ट") || cmd.contains("राइट") || cmd.contains("बाएं") || cmd.contains("दाएं")
@@ -1160,7 +1262,10 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
                 || cmd.contains("ओके") || cmd.contains("अलाउ") || cmd.contains("ठीक है")
                 || cmd.contains("ढूंढ") || cmd.contains("खोज") || cmd.contains("लिखा")
                 || cmd.contains("हाथी") || cmd.contains("घोड़ा") || cmd.contains("ऊंट")
-                || cmd.contains("वज़ीर") || cmd.contains("प्यादा");
+                || cmd.contains("वज़ीर") || cmd.contains("प्यादा")
+                || cmd.contains("टाइम") || cmd.contains("तारीख") || cmd.contains("बैटरी")
+                || cmd.contains("टॉर्च") || cmd.contains("आवाज") || cmd.contains("अलार्म")
+                || cmd.contains("टाइमर") || cmd.contains("कैमरा") || cmd.contains("स्क्रीन");
     }
 
     /** Pick the N-best recognition hypothesis most likely to be an actionable command. */
@@ -1330,6 +1435,23 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
             lastHandledNatively = true;
             return true;
         }
+        // 2b. Google Assistant-grade native everyday actions (0ms WebView, 0ms LLM, spoken TTS feedback).
+        final GoogleAssistantActions.ActionResult assistRes = GoogleAssistantActions.execute(this, command);
+        if (assistRes.handled) {
+            lastHandledNatively = true;
+            FloatingOrbService.updateHud(assistantName, assistRes.message, assistRes.ok ? "#22e6ff" : "#ff5a76", true);
+            followUpUntil = System.currentTimeMillis() + ACTIVE_ACTION_FOLLOW_UP_MS;
+            if (assistRes.speak && !assistRes.message.isEmpty()) {
+                speakNativeFeedback(assistRes.message);
+            } else {
+                handler.post(() -> {
+                    setVoiceStateInternal(STATE_IDLE);
+                    if (!stopped && !speaking) restartLater(220L);
+                });
+            }
+            return true;
+        }
+
         if (acc == null && isLikelyPhoneControlAction(command)) {
             lastHandledNatively = true;
             FloatingOrbService.updateHud(
@@ -1516,6 +1638,15 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         abandonFocus();
         unregisterSensor();
         releaseCmdWakeLock();
+        if (nativeTts != null) {
+            try {
+                nativeTts.stop();
+                nativeTts.shutdown();
+            } catch (Exception ignored) {
+            }
+            nativeTts = null;
+            nativeTtsReady = false;
+        }
         setVoiceStateInternal(STATE_IDLE);
         super.onDestroy();
     }

@@ -164,7 +164,7 @@ export type OfflineCommandResult = {
 /** Native modules 1, 2 and 4 (see android/.../automation/UltronAutomationPlugin.java). */
 export interface UltronAutomationPlugin {
   status(): Promise<AutomationStatus>;
-  openSettings(options: { what: 'accessibility' | 'notifications' | 'app' | 'overlay' | 'install' | 'battery' }): Promise<void>;
+  openSettings(options: { what: 'accessibility' | 'notifications' | 'app' | 'overlay' | 'install' | 'battery' | 'assist' }): Promise<void>;
   batteryOptStatus(): Promise<{ ignoring: boolean }>;
   notifications(options?: { limit?: number; pkg?: string }): Promise<{ notifications: NotificationRow[] }>;
   clearNotifications(): Promise<void>;
@@ -208,7 +208,7 @@ export interface UltronAutomationPlugin {
   /** Mute the native listener while TTS speaks (avoids the loop hearing its own voice). */
   setJarvisSpeaking(options: { speaking: boolean }): Promise<void>;
   setVoiceState?(options: { state: 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING' }): Promise<void>;
-  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string; listenMode?: NativeListenMode; assistantName?: string; voiceState?: 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING' }>;
+  jarvisStatus(): Promise<{ running: boolean; wakeWord: boolean; lastHeard: string; listenMode?: NativeListenMode; assistantName?: string; voiceState?: 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING'; micAlive?: boolean; lastMicError?: string }>;
   /** Extend the active hands-free follow-up window (e.g. 15s after opening WhatsApp/apps). */
   extendFollowUp(options?: { durationSec?: number }): Promise<void>;
   scrollDown(): Promise<void>;
