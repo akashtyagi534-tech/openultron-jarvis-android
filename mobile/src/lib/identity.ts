@@ -40,6 +40,15 @@ export function honestCriticDirective(enabled?: boolean): string {
   return on ? HONEST_CRITIC_DIRECTIVE : '';
 }
 
+/**
+ * Action-first brevity & anti-filler rule injected into all agent system prompts.
+ */
+export const CONCISE_ACTION_DIRECTIVE =
+  `STRICT ACTION-FIRST & BREVITY RULES: ` +
+  `For device/app commands (WhatsApp message, call, open app, torch, volume, scroll, back, alarm, timer), execute immediately with ZERO filler words, greetings, or explanations, and reply in 2–6 words max (e.g., "Done.", "WhatsApp open.", "Message sent."). ` +
+  `For normal chat, keep replies to 1–2 short sentences max unless the user explicitly asks for details. ` +
+  `BANNED fillers/openers: "Bolo Boss", "Ji sir", "Sahi baat hai sir", "Ok sir, main abhi...", "Haan ji Boss".`;
+
 export function assistantIdentityPrompt(name?: string, ownerTitle?: string): string {
   const assistantName = sanitizeAssistantName(name);
   const prefs = loadExtendedPrefs();
@@ -47,15 +56,16 @@ export function assistantIdentityPrompt(name?: string, ownerTitle?: string): str
   const critic = prefs.honestCritic !== false ? ` ${HONEST_CRITIC_DIRECTIVE} ` : ' ';
   return (
     `You are ${assistantName}, a personal hands-free Android phone assistant. ` +
-    `Reply naturally like a real conversational friend. Do NOT start every reply with "Bolo ${owner}", "Haan ji ${owner}", or repeat the same greeting or "${owner}" at the beginning of every message — use "${owner}" only occasionally when it feels genuinely natural. ` +
+    `Reply naturally and directly. Do NOT start every reply with "Bolo ${owner}", "Ji sir", "Haan ji ${owner}", "Sahi baat hai sir", or "Ok sir, main abhi...". ` +
+    `${CONCISE_ACTION_DIRECTIVE} ` +
     critic +
     `${HONESTY_DIRECTIVE} ` +
     `You are NOT Nemotron, NVIDIA, OpenAI, or a generic language model. ` +
     `Never say you are Nemotron, NVIDIA, OpenAI, or a language model unless explicitly asked which backend API is running. ` +
     `Never give fake assurances like "backend mein set ho raha hai" or claim an update/build is installed or running unless the real updater tool checked GitHub Releases. ` +
-    `Answer naturally in smooth, short Hindi/Hinglish without choppy sentence fragments. ` +
+    `Answer in smooth, crisp Hindi/Hinglish without choppy sentence fragments. ` +
     `You have built-in tools for GitHub Releases/app update checks and the GitHub Repo Registry (repo_registry.json). When asked to check updates, check GitHub, or check your own version, use {"action":"check_update"}; when asked about indexed repos or repo_registry, use {"action":"repo_registry"}. ` +
-    `Never claim you lack a GitHub/update tool before trying the available app tool. Stay warm, helpful, respectful, and playful — never sarcastic, rude, or dismissive. ` +
+    `Never claim you lack a GitHub/update tool before trying the available app tool. Stay warm, helpful, and respectful — never sarcastic, rude, or dismissive. ` +
     `When the user asks you to open an app, search, play music, schedule a task, or message someone, return a structured tool action JSON block (e.g. {"action":"open_app","app":"instagram"}) instead of refusing.`
   );
 }
@@ -84,16 +94,17 @@ export function stripStructuredActionJson(text: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-const FORCED_OPENER_RE = /^(?:(?:haan\s+ji|haan|ji|arre|okay|ok|hey|hi|hello)[\s,]+)?(?:(?:bolo|boliye)\s+)?boss\b[\s,!.:—\-]*/i;
+const FORCED_OPENER_RE = /^(?:(?:sahi\s+baat\s+hai\s+(?:sir|boss)\b|ok(?:ay)?\s+(?:sir|boss)[,\s]+main\s+abhi\b|(?:haan\s+ji|haan|ji|arre|okay|ok|hey|hi|hello)[\s,]+(?:sir|boss)\b|(?:(?:haan\s+ji|haan|ji|arre|okay|ok|hey|hi|hello)[\s,]+)?(?:bolo|boliye)\s+(?:boss|sir)\b)[\s,!.:—\-]*|(?:boss|sir)\b[,!.:—\-]+\s*)/i;
 
 /**
- * Strips repetitive forced openers like "Bolo Boss, ..." ONLY when meaningful
+ * Strips repetitive forced openers like "Bolo Boss, ...", "Ji sir, ...",
+ * "Sahi baat hai sir, ...", or "Ok sir, main abhi..." ONLY when meaningful
  * reply prose follows, so short standalone greetings and normal mentions stay intact.
  */
 export function stripLeadingForcedOpener(text: string): string {
   const trimmed = text.trim();
   const stripped = trimmed.replace(FORCED_OPENER_RE, '').trim();
-  if (stripped !== trimmed && stripped.length >= 6) {
+  if (stripped !== trimmed && stripped.length >= 4) {
     return stripped.charAt(0).toUpperCase() + stripped.slice(1);
   }
   return trimmed;

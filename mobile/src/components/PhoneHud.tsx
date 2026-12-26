@@ -31,7 +31,14 @@ import { fetchWeather, readCachedWeather, type WeatherInfo } from '../lib/weathe
 import { subscribePipeline, type PipelineEvent } from '../lib/agents/pipeline';
 import { ACTIVE_AGENT_EVENT, getActiveAgentId, getAgent, type AgentDef } from '../lib/agents/registry';
 import { sanitizeAssistantName } from '../lib/voice/fuzzy';
-import { getAutonomousState, stopAutonomousGoal, subscribeAutonomous, type AutonomousState } from '../lib/agents/autonomousRunner';
+import {
+  approveAndResumeAutonomous,
+  getAutonomousState,
+  skipPausedAutonomousStep,
+  stopAutonomousGoal,
+  subscribeAutonomous,
+  type AutonomousState,
+} from '../lib/agents/autonomousRunner';
 import {
   cancelRiskyCountdown,
   getRiskyCountdown,
@@ -315,11 +322,14 @@ export function PhoneHud(p: {
         </span>
       </button>
 
-      {/* Live Autonomous Step Progress Strip (with 1-tap STOP) */}
+      {/* Live Autonomous Step Progress Strip (with active agent badge + 1-tap STOP) */}
       {autoState.running && (
         <div className="ph-confirm" role="status" aria-label="Autonomous goal progress">
           <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
-            <b>Auto {autoState.currentStep}/{autoState.totalSteps}</b>
+            <b>
+              Auto {autoState.currentStep}/{autoState.totalSteps}
+              {autoState.activeAgent ? ` · ${autoState.activeAgent.toUpperCase()}` : ''}
+            </b>
             <small style={{ opacity: 0.85, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {autoState.stepLabel}
             </small>
@@ -327,6 +337,37 @@ export function PhoneHud(p: {
           <button type="button" className="ph-confirm-no" onClick={stopAutonomousGoal}>
             STOP
           </button>
+        </div>
+      )}
+
+      {/* Sentinel Safety Gate — 1-tap Approve / Skip / Stop & Auto-Resume */}
+      {!autoState.running && autoState.pausedForApproval && (
+        <div className="ph-confirm" role="alertdialog" aria-label="Sentinel autonomous approval">
+          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
+            <b>Sentinel Gate{autoState.pausedStepIndex ? ` · Step ${autoState.pausedStepIndex}` : ''}</b>
+            <small style={{ opacity: 0.9, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {autoState.pausedForApproval}
+            </small>
+          </div>
+          <div>
+            <button
+              type="button"
+              className="ph-confirm-yes"
+              onClick={() => void approveAndResumeAutonomous()}
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              className="ph-confirm-no"
+              onClick={() => void skipPausedAutonomousStep()}
+            >
+              Skip
+            </button>
+            <button type="button" className="ph-confirm-no" onClick={stopAutonomousGoal}>
+              Stop
+            </button>
+          </div>
         </div>
       )}
 

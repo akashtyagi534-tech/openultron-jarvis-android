@@ -574,10 +574,18 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'geminiUpgrade', topic };
   }
 
-  // 0a0c. Explicit Autonomous Goal runner ("goal: ..." / "autonomous: ...").
-  const goalMatch = clean.match(/^(?:autonomous(?:\s+goal)?|goal)\s*[:\-]\s*(.+)$/i);
+  // 0a0c. Explicit & natural Autonomous Goal runner ("goal: ...", "autonomous: ...", "mission: ...", "9 agents: ...").
+  const goalMatch = clean.match(
+    /^(?:autonomous(?:\s+goal)?|goal|mission|team\s+goal|auto\s+mode(?:\s+mein)?)\s*[:\-]\s*(.+)$/i,
+  );
   if (goalMatch && goalMatch[1].trim().length >= 5) {
     return { kind: 'autonomousGoal', goal: goalMatch[1].trim() };
+  }
+  const teamMatch = clean.match(
+    /^(?:9\s+agents?|sabhi\s+agents?|all\s+agents?)\s*(?:milkar|se|ko\s+bolo)?\s*[:\-]?\s+(.+)$/i,
+  );
+  if (teamMatch && teamMatch[1].trim().length >= 8) {
+    return { kind: 'autonomousGoal', goal: teamMatch[1].trim() };
   }
 
   // 0a0d. Live Screen & Reel Vision — ONLY for explicit screen/visual prompts

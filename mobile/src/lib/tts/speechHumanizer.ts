@@ -17,17 +17,18 @@ export type HumanizeOptions = {
 
 const TAG_STRIP_RE = /<break\s+[^>]*\/?>|\[(?:sighs?|chuckles?|whispers?|exhales?|laughs?|gasp|breath|pause)\]/gi;
 
-/** Removes ElevenLabs/SSML markup cleanly so Android native TTS never reads tags aloud. */
+/** Removes ElevenLabs/SSML markup and unnecessary leading/mid pauses so TTS speaks immediately. */
 export function stripSpeechTags(text: string): string {
   return text
     .replace(TAG_STRIP_RE, ' ')
-    .replace(/\s*\.\.\.\s*/g, ', ')
-    .replace(/\s*—\s*/g, ', ')
+    .replace(/^[\s,.…—\-:;]+/, '')
+    .replace(/\s*\.\.\.\s*/g, ' ')
+    .replace(/\s*—\s*/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/** Transforms dry text into smooth spoken Hindi/Hinglish without artificial `<break>` pauses. */
+/** Transforms dry text into crisp spoken Hindi/Hinglish with zero artificial pre-speech pauses. */
 export function humanizeSpeech(
   raw: string,
   _agentId: AgentId,
@@ -37,6 +38,9 @@ export function humanizeSpeech(
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(TAG_STRIP_RE, ' ')
     .replace(/[*_#`>~]/g, '')
+    .replace(/^[\s,.…—\-:;]+/, '')
+    .replace(/\s*\.\.\.\s*/g, ' ')
+    .replace(/\s*—\s*/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
