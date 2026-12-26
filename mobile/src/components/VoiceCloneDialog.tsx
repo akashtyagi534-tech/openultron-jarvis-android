@@ -221,7 +221,6 @@ export function VoiceCloneDialog({ onClose }: { onClose: () => void }) {
       name,
       fileName: clip.name,
       consent: true,
-      previewText: VELVET_DEFAULT_TEST_TEXT,
       waitForWarmup: true,
       ...(targetAgent === 'all' ? { assignToAll: true } : { agentId: targetAgent }),
       onProgress: (message) => setNote(message),

@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseCommand } from './commands';
 import {
   DEFAULT_VELVET_BACKEND_URL,
+  VELVET_CLONE_PREVIEW_TEXT,
   VELVET_CLONE_RETRY_DELAYS_MS,
-  VELVET_DEFAULT_TEST_TEXT,
   VELVET_OFFLINE_MSG,
   VELVET_WARMUP_MAX_WAIT_MS,
   clearPendingVoiceClip,
+  encodeMonoWav16,
   getActiveVelvetProfile,
   getPendingVoiceClip,
   getVelvetBackendUrl,
@@ -15,6 +16,7 @@ import {
   isVelvetCircuitOpen,
   loadVelvetActiveState,
   loadVelvetProfiles,
+  pickBestVoiceWindow,
   removeVelvetProfile,
   resetVelvetCircuit,
   resetVelvetVoices,
@@ -139,7 +141,7 @@ describe('VelvetVoice voice command auto-implement', () => {
     expect(calls[0].url).toBe(`${DEFAULT_VELVET_BACKEND_URL}/tts/clone?response_format=json`);
     expect(calls[0].body).toBeInstanceOf(FormData);
     expect(calls[0].body.get('voice_name')).toBe('Mom Voice');
-    expect(calls[0].body.get('text')).toBe(VELVET_DEFAULT_TEST_TEXT);
+    expect(calls[0].body.get('text')).toBe(VELVET_CLONE_PREVIEW_TEXT);
     const upload = calls[0].body.get('reference_audio');
     expect(upload).toBeInstanceOf(Blob);
     expect((upload as File).name).toBe('Mom Voice.wav');
@@ -347,5 +349,18 @@ describe('VelvetVoice voice command auto-implement', () => {
     expect(quick.ok).toBe(false);
     if (!quick.ok) expect(quick.error).toContain(VELVET_OFFLINE_MSG);
     expect(failFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('picks the loudest 4s speech window and encodes a compact mono PCM16 WAV for Render free tier', () => {
+    const sr = 16000;
+    const samples = new Float32Array(sr * 12); // 12s clip: silence first, loud voice at 6s-10s
+    for (let i = sr * 6; i < sr * 10; i++) samples[i] = Math.sin((2 * Math.PI * 220 * i) / sr) * 0.6;
+    const best = pickBestVoiceWindow(samples, sr, 4.0);
+    expect(best.length).toBe(sr * 4);
+    expect(Math.abs(best[100])).toBeGreaterThan(0.01);
+
+    const wav = encodeMonoWav16(best, sr);
+    expect(wav.type).toBe('audio/wav');
+    expect(wav.size).toBe(44 + sr * 4 * 2); // 128,044 bytes exact
   });
 });

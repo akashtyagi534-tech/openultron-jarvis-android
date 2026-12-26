@@ -46,6 +46,11 @@ export const VELVET_CIRCUIT_COOLDOWN_MS = 60_000;
 export const VELVET_FALLBACK_EVENT = 'ultron:velvet-fallback';
 export const VELVET_OFFLINE_MSG = 'Voice server offline — using fast fallback voice';
 export const VELVET_DEFAULT_TEST_TEXT = 'Namaste! Ab main aapki nayi awaaz mein baat kar raha hoon.';
+/** Short preview phrase used during `/tts/clone` so Render free (512 MiB RAM) never OOMs. */
+export const VELVET_CLONE_PREVIEW_TEXT = 'Namaste.';
+/** Client-side trim/transcode target for `/tts/clone` (above 3s min, safe for Render free RAM). */
+export const VELVET_CLONE_MAX_SECONDS = 4.0;
+export const VELVET_CLONE_SAMPLE_RATE = 24000;
 export const VELVET_TEST_SAMPLES: Array<{ label: string; lang: 'hi' | 'hinglish' | 'en'; text: string }> = [
   { label: 'हिंदी', lang: 'hi', text: 'नमस्ते! अब मैं आपकी नई आवाज़ में बात कर रहा हूँ।' },
   { label: 'Hinglish', lang: 'hinglish', text: 'Hello boss! Ye meri nayi voice hai — ab main isi awaaz mein baat karunga.' },
@@ -394,6 +399,109 @@ export async function measureAudioDuration(blob: Blob): Promise<number> {
   return 0;
 }
 
+/** Pick the loudest `windowSamples` slice so leading silence never wastes the 4s clone window. */
+export function pickBestVoiceWindow(samples: Float32Array, sampleRate: number, maxSeconds = VELVET_CLONE_MAX_SECONDS): Float32Array {
+  const maxLen = Math.floor(Math.max(1, maxSeconds) * sampleRate);
+  if (samples.length <= maxLen) return samples;
+  const hop = Math.max(1, Math.floor(sampleRate * 0.5));
+  let bestStart = 0;
+  let bestEnergy = -1;
+  for (let start = 0; start + maxLen <= samples.length; start += hop) {
+    let energy = 0;
+    for (let i = start; i < start + maxLen; i += 8) {
+      const v = samples[i];
+      energy += v * v;
+    }
+    if (energy > bestEnergy) {
+      bestEnergy = energy;
+      bestStart = start;
+    }
+  }
+  return samples.subarray(bestStart, bestStart + maxLen);
+}
+
+/** Linear-interpolation mono resampler (zero deps, works cleanly in Android WebView). */
+function resampleMono(samples: Float32Array, srcRate: number, dstRate: number): Float32Array {
+  if (!samples.length || srcRate === dstRate || srcRate <= 0 || dstRate <= 0) return samples;
+  const ratio = srcRate / dstRate;
+  const outLen = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = samples[Math.min(idx, samples.length - 1)];
+    const b = samples[Math.min(idx + 1, samples.length - 1)];
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+/** Encode mono float samples [-1..1] into a compact PCM16 RIFF/WAVE Blob. */
+export function encodeMonoWav16(samples: Float32Array, sampleRate = VELVET_CLONE_SAMPLE_RATE): Blob {
+  const dataBytes = samples.length * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  let off = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    off += 2;
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/**
+ * Downmix, trim to the loudest 4.0s window, and re-encode as mono 16kHz PCM16 WAV (~128 KB).
+ * Prevents Render free tier (512 MiB RAM) from OOM-crashing with HTTP 502 on 12s+ M4A/MP3 clips.
+ * Falls back transparently to the original Blob when Web Audio decoding is unavailable.
+ */
+export async function prepareCompactCloneBlob(blob: Blob, fileName = ''): Promise<{ blob: Blob; fileName: string; compacted: boolean }> {
+  try {
+    if (typeof window === 'undefined') return { blob, fileName, compacted: false };
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return { blob, fileName, compacted: false };
+    const ctx = new Ctor();
+    try {
+      const buf = await blob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(buf.slice(0));
+      const len = decoded.length;
+      if (!len || !decoded.sampleRate) return { blob, fileName, compacted: false };
+      const mono = new Float32Array(len);
+      const chCount = Math.max(1, decoded.numberOfChannels);
+      for (let ch = 0; ch < chCount; ch++) {
+        const data = decoded.getChannelData(ch);
+        for (let i = 0; i < len; i++) mono[i] += data[i] / chCount;
+      }
+      const trimmed = pickBestVoiceWindow(mono, decoded.sampleRate, VELVET_CLONE_MAX_SECONDS);
+      const resampled = resampleMono(trimmed, decoded.sampleRate, VELVET_CLONE_SAMPLE_RATE);
+      const wav = encodeMonoWav16(resampled, VELVET_CLONE_SAMPLE_RATE);
+      const base = (fileName || 'reference').replace(/\.[^.]+$/, '').trim() || 'reference';
+      return { blob: wav, fileName: `${base}.wav`, compacted: true };
+    } finally {
+      void ctx.close().catch(() => undefined);
+    }
+  } catch {
+    return { blob, fileName, compacted: false };
+  }
+}
+
 export type ClipValidation =
   | { ok: true; durationSeconds: number }
   | { ok: false; error: string; durationSeconds: number };
@@ -706,10 +814,17 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
   if (!blob || blob.size < 256) return { ok: false, error: 'Voice clip is empty — record or upload 3s–3m audio.' };
   if (!opts.consent) return { ok: false, error: `Consent required: "${VELVET_CONSENT_TEXT}"` };
   const name = (opts.name || 'My Voice').trim().slice(0, 80) || 'My Voice';
-  const previewText = (opts.previewText || VELVET_DEFAULT_TEST_TEXT).trim();
+  const previewText = (opts.previewText || VELVET_CLONE_PREVIEW_TEXT).trim();
   const base = (opts.baseUrl || getVelvetBackendUrl()).replace(/\/+$/, '');
   const delays = opts.retryDelaysMs && opts.retryDelaysMs.length ? opts.retryDelaysMs : VELVET_CLONE_RETRY_DELAYS_MS;
   const maxAttempts = Math.max(1, opts.maxAttempts ?? delays.length + 1);
+  // Trim/transcode M4A/MP3/long clips to <=4s 16kHz mono WAV (~128 KB) so Render free (512 MiB) doesn't OOM (502).
+  const compact = await prepareCompactCloneBlob(blob, opts.fileName || name);
+  const uploadBlob = compact.blob;
+  const uploadName = compact.fileName || opts.fileName || name;
+  if (compact.compacted) {
+    opts.onProgress?.('Optimizing clip (4s mono WAV for fast cloning)...');
+  }
   if (opts.waitForWarmup) {
     if (isVelvetCircuitOpen()) {
       opts.onProgress?.(VELVET_OFFLINE_MSG);
@@ -737,7 +852,7 @@ export async function implementVoiceClip(blob: Blob, opts: ImplementVoiceOptions
       form.append('text', previewText);
       form.append('voice_name', name);
       form.append('response_format', 'json');
-      form.append('reference_audio', blob, audioUploadFileName(blob, opts.fileName || name));
+      form.append('reference_audio', uploadBlob, audioUploadFileName(uploadBlob, uploadName));
       const resp = await fetchWithTimeout(
         `${base}/tts/clone?response_format=json`,
         { method: 'POST', body: form },
@@ -1016,7 +1131,7 @@ export async function runVoiceCloneCommand(
     name: label,
     fileName: clip.name,
     consent: true,
-    previewText: VELVET_DEFAULT_TEST_TEXT,
+    previewText: VELVET_CLONE_PREVIEW_TEXT,
     ...(targetAgent ? { agentId: targetAgent } : { assignToAll: true }),
     ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
   });

@@ -379,7 +379,6 @@ export function VoiceLabPanel() {
       name: voiceName.trim() || clip.name || 'My Voice',
       fileName: clip.name,
       consent: true,
-      previewText: VELVET_DEFAULT_TEST_TEXT,
       waitForWarmup: true,
       onProgress: (message) => setStatus(message),
       ...(targetAgent === 'all' ? { assignToAll: true } : { agentId: targetAgent }),
