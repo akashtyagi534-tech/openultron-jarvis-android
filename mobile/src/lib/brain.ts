@@ -15,26 +15,50 @@ export const GEMINI_SAFETY_SETTINGS_BLOCK_NONE = [
   { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
 ] as const;
 
+export const PROVIDER_401_COOLDOWN_MS = 10 * 60_000;
+export const PROVIDER_402_COOLDOWN_MS = 15 * 60_000;
+export const PROVIDER_429_COOLDOWN_MS = 60_000;
 export const PROVIDER_503_COOLDOWN_MS = 45_000;
-const brain503Cooldowns = new Map<string, number>();
+const brainCooldowns = new Map<string, { until: number; reason: string }>();
+
+const BRAIN_BILLING_RE =
+  /\b(?:insufficient_quota|insufficient\s+credits?|out\s+of\s+credits?|billing|quota\s+exceeded|credit\s+balance|payment\s+required)\b/i;
 
 export function clearBrainCooldowns(): void {
-  brain503Cooldowns.clear();
+  brainCooldowns.clear();
 }
 
 function cooldownKey(name: string, key: string): string {
   return `${name}:${key.trim().slice(-8) || 'default'}`;
 }
 
-function isBrain503Cooling(name: string, key: string, now = Date.now()): boolean {
+export function getBrainCooldownReason(name: string, key: string, now = Date.now()): string | null {
   const ck = cooldownKey(name, key);
-  const until = brain503Cooldowns.get(ck);
-  if (!until) return false;
-  if (now >= until) {
-    brain503Cooldowns.delete(ck);
-    return false;
+  const entry = brainCooldowns.get(ck);
+  if (!entry) return null;
+  if (now >= entry.until) {
+    brainCooldowns.delete(ck);
+    return null;
   }
-  return true;
+  return entry.reason;
+}
+
+export function isBrainProviderCooling(name: string, key: string, now = Date.now()): boolean {
+  return getBrainCooldownReason(name, key, now) !== null;
+}
+
+function maybeRecordBrainCooldown(name: string, key: string, errStr: string): void {
+  const now = Date.now();
+  const ck = cooldownKey(name, key);
+  if (/^401\b/.test(errStr)) {
+    brainCooldowns.set(ck, { until: now + PROVIDER_401_COOLDOWN_MS, reason: '401: invalid API key (cooldown)' });
+  } else if (/^402\b/.test(errStr) || BRAIN_BILLING_RE.test(errStr)) {
+    brainCooldowns.set(ck, { until: now + PROVIDER_402_COOLDOWN_MS, reason: '402: insufficient credits (cooldown)' });
+  } else if (/^429\b/.test(errStr)) {
+    brainCooldowns.set(ck, { until: now + PROVIDER_429_COOLDOWN_MS, reason: '429: rate limit (cooldown)' });
+  } else if (/^503\b|\b503\b/.test(errStr)) {
+    brainCooldowns.set(ck, { until: now + PROVIDER_503_COOLDOWN_MS, reason: '503: cooling down after high demand' });
+  }
 }
 
 function prependCustomSystemMessages(messages: Msg[]): Msg[] {
@@ -47,16 +71,23 @@ function prependCustomSystemMessages(messages: Msg[]): Msg[] {
 
 type Msg = { role: string; content: string };
 type Other = { base: string; key: string; model: string };
-export type Provider = 'nvidia' | 'openrouter' | 'google' | 'claude' | 'openai';
+export type Provider = 'groq' | 'nvidia' | 'openrouter' | 'google' | 'claude' | 'openai';
 /** The ones that cost you money. They answer only after you switch one on; 'other' is any AI you or the PC set up by address. */
 export type Paid = 'claude' | 'openai' | 'other';
-export const FREE: Provider[] = ['google', 'openrouter', 'nvidia'];
+export const FREE: Provider[] = ['groq', 'google', 'openrouter', 'nvidia'];
 export type AiKeys = { [p in Provider]?: string } & { other?: Other };
 export type Route = { name: string; url: string; key: string; body: Record<string, unknown> } | { name: 'Gemma' };
 
-// Cloud-first order: Google Gemini -> OpenRouter -> NVIDIA NIM.
+// Cloud-first fast lane: Groq (sub-1s) -> Google Gemini -> OpenRouter -> NVIDIA NIM.
 // Verified against live public /models catalogs (2026-12-26).
 const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; sees: string[]; more: object }> = {
+  groq: {
+    name: 'Groq',
+    base: 'https://api.groq.com/openai/v1',
+    text: ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'],
+    sees: ['llama-3.2-90b-vision-preview'],
+    more: { max_tokens: 1400 },
+  },
   nvidia: {
     name: 'NVIDIA',
     base: 'https://integrate.api.nvidia.com/v1',
@@ -157,9 +188,10 @@ export async function copyPcKeys(address: string, key: string): Promise<void> {
   }
 }
 
-/** "nvapi-…", "sk-or-…", "AQ.…", "AIza…", "sk-ant-api…", "sk-proj-…": whose key it is, so nobody has to choose. */
+/** "gsk_…", "nvapi-…", "sk-or-…", "AQ.…", "AIza…", "sk-ant-api…", "sk-proj-…": whose key it is, so nobody has to choose. */
 export function keyOwner(key: string): Provider | null {
   const k = key.trim();
+  if (/^gsk_\S{20,}$/.test(k)) return 'groq';
   if (/^sk-ant-api\S{20,}$/.test(k)) return 'claude';
   if (/^sk-(proj|svcacct)-\S{20,}$/.test(k)) return 'openai';
   return /^nvapi-\S{20,}$/.test(k) ? 'nvidia' : /^sk-or-\S{20,}$/.test(k) ? 'openrouter' : /^(AQ\.|AIza)\S{20,}$/.test(k) ? 'google' : null;
@@ -342,7 +374,9 @@ export function gemmaArgs(messages: Msg[], image: string | null) {
   };
 }
 
-export const PATIENCE = 7_000; // fast failover when a cloud provider stalls
+export const PATIENCE = 5_000; // hard 5s per-provider timeout so chat never stalls
+export const TOTAL_TURN_TIMEOUT_MS = 8_000; // hard 8s total turn wait cap
+export const MAX_PARALLEL_ROUTES = 3;
 
 // ------------------------------------------- Live Brain (Gemini + Search)
 /**
@@ -488,8 +522,9 @@ async function* answerGroundedGoogle(
   image: string | null,
   signal: AbortSignal,
 ): AsyncGenerator<string> {
-  if (isBrain503Cooling('Google', route.key)) {
-    throw new Error('503: cooling down after high demand');
+  const cooling = getBrainCooldownReason('Google', route.key);
+  if (cooling) {
+    throw new Error(cooling);
   }
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
@@ -551,15 +586,14 @@ async function* answerGroundedGoogle(
         const detail = shortErrDetail(errText);
         lastStatus = detail ? `${r.status}: ${detail}` : String(r.status);
         recordBrainFailure('Google', model, url, r.status, detail || undefined);
-        if (r.status === 503) {
-          brain503Cooldowns.set(cooldownKey('Google', route.key), Date.now() + PROVIDER_503_COOLDOWN_MS);
-        }
         // Retry once WITHOUT google_search grounding if free-tier grounding returns 400 or 429 (not invalid key).
         if (useTools && (r.status === 400 || r.status === 429) && !/api[_\s-]?key/i.test(errText)) {
           continue;
         }
-        // Auth errors: stop immediately — trying more models won't fix a bad key.
-        if (r.status === 401 || r.status === 403 || (r.status === 400 && /api[_\s-]?key/i.test(errText))) {
+        // Record cooldown on 401/402/429/503 so subsequent turns skip this key in 0ms.
+        maybeRecordBrainCooldown('Google', route.key, lastStatus);
+        // Auth/quota/overload errors: stop immediately — trying more models won't fix it.
+        if (r.status === 401 || r.status === 402 || r.status === 403 || r.status === 429 || r.status === 503 || (r.status === 400 && /api[_\s-]?key/i.test(errText))) {
           throw new Error(lastStatus);
         }
         // 404: discover active models once for this key and append any unseen candidates.
@@ -583,10 +617,11 @@ async function* answerGroundedGoogle(
 
 export async function* answer(route: Route, messages: Msg[], image: string | null, signal: AbortSignal): AsyncGenerator<string> {
   if (!('url' in route)) return yield* native('gemma', gemmaArgs(messages, image), signal);
-  // Google = Live Brain: native Gemini 2.5 Flash with Google Search grounding.
+  // Google = Live Brain: native Gemini Flash with Google Search grounding.
   if (route.name === 'Google') return yield* answerGroundedGoogle(route, messages, image, signal);
-  if (isBrain503Cooling(route.name, route.key)) {
-    throw new Error('503: cooling down after high demand');
+  const cooling = getBrainCooldownReason(route.name, route.key);
+  if (cooling) {
+    throw new Error(cooling);
   }
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
@@ -614,16 +649,193 @@ export async function* answer(route: Route, messages: Msg[], image: string | nul
       }
     }
   } catch (e) {
-    const errStr = (e as Error)?.message ?? String(e);
-    if (/^503\b|\b503\b/.test(errStr)) {
-      brain503Cooldowns.set(cooldownKey(route.name, route.key), Date.now() + PROVIDER_503_COOLDOWN_MS);
-    }
-    if (NO_CORS.test(route.url)) {
-      recordBrainFailure(route.name, model, route.url, errStr);
+    if (!signal.aborted) {
+      const errStr = (e as Error)?.message ?? String(e);
+      maybeRecordBrainCooldown(route.name, route.key, errStr);
+      if (NO_CORS.test(route.url)) {
+        recordBrainFailure(route.name, model, route.url, errStr);
+      }
     }
     throw e;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Pick up to `maxParallel` distinct-provider cloud routes for a fastest-wins race wave. */
+function pickRouteWave(list: Extract<Route, { url: string }>[], maxParallel: number): Extract<Route, { url: string }>[] {
+  const wave: Extract<Route, { url: string }>[] = [];
+  const seen = new Set<string>();
+  for (const r of list) {
+    if (wave.length >= maxParallel) break;
+    if (seen.has(r.name)) continue;
+    seen.add(r.name);
+    wave.push(r);
+  }
+  if (wave.length < maxParallel) {
+    const used = new Set(wave);
+    for (const r of list) {
+      if (wave.length >= maxParallel) break;
+      if (used.has(r)) continue;
+      wave.push(r);
+    }
+  }
+  return wave;
+}
+
+export type RaceAnswersOptions = {
+  maxParallel?: number;
+  totalTimeoutMs?: number;
+  buildMessages?: (route: Route) => Msg[];
+  onRouteSelected?: (route: Route) => void;
+  onFailure?: (route: Route, error: unknown) => void;
+};
+
+/**
+ * Parallel fastest-wins stream racer across the top 2–3 healthy cloud routes.
+ * Fires requests simultaneously with per-racer AbortControllers, immediately aborts
+ * slower requests when the very first valid text chunk arrives, enforces an 8s total
+ * turn wait cap, and skips cooled-down keys in 0ms.
+ */
+export async function* raceAnswers(
+  routeList: Route[],
+  messages: Msg[],
+  image: string | null,
+  signal: AbortSignal,
+  opts: RaceAnswersOptions = {},
+): AsyncGenerator<string> {
+  if (!routeList.length) return;
+  const maxParallel = Math.max(1, opts.maxParallel ?? MAX_PARALLEL_ROUTES);
+  const totalTimeoutMs = Math.max(1_000, opts.totalTimeoutMs ?? TOTAL_TURN_TIMEOUT_MS);
+  const deadline = Date.now() + totalTimeoutMs;
+  const buildMsgs = opts.buildMessages ?? (() => messages);
+
+  const cloudAll = routeList.filter((r): r is Extract<Route, { url: string }> => 'url' in r);
+  const gemmaRoute = routeList.find((r) => !('url' in r));
+  const gemmaFirst = !('url' in routeList[0]);
+
+  const tryGemma = async function* (): AsyncGenerator<string, boolean, unknown> {
+    if (!gemmaRoute) return false;
+    try {
+      opts.onRouteSelected?.(gemmaRoute);
+      let any = false;
+      for await (const delta of answer(gemmaRoute, buildMsgs(gemmaRoute), image, signal)) {
+        any = true;
+        yield delta;
+      }
+      if (!any) opts.onFailure?.(gemmaRoute, new Error('empty'));
+      return any;
+    } catch (e) {
+      if (!signal.aborted) opts.onFailure?.(gemmaRoute, e);
+      return false;
+    }
+  };
+
+  if (gemmaFirst) {
+    if (yield* tryGemma()) return;
+  }
+
+  // Skip cooled-down keys in 0ms (report their reason once to callers).
+  const healthyCloud: Extract<Route, { url: string }>[] = [];
+  for (const r of cloudAll) {
+    const cool = getBrainCooldownReason(r.name, r.key);
+    if (cool) opts.onFailure?.(r, new Error(cool));
+    else healthyCloud.push(r);
+  }
+
+  const remaining = new Set(healthyCloud);
+  while (remaining.size > 0 && !signal.aborted) {
+    const leftMs = deadline - Date.now();
+    if (leftMs <= 250) break;
+    const wave = pickRouteWave([...remaining], maxParallel);
+    for (const r of wave) remaining.delete(r);
+
+    const waveCtrl = wave.map((route) => {
+      const ctrl = new AbortController();
+      const onParent = () => ctrl.abort(signal.reason ?? new Error('aborted'));
+      if (signal.aborted) ctrl.abort(signal.reason ?? new Error('aborted'));
+      else signal.addEventListener('abort', onParent, { once: true });
+      const timer = setTimeout(() => ctrl.abort(new Error('slow')), Math.min(PATIENCE, leftMs));
+      return {
+        route,
+        ctrl,
+        clearTimer: () => clearTimeout(timer),
+        cleanup: () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', onParent);
+        },
+        gen: null as AsyncGenerator<string> | null,
+      };
+    });
+
+    type Winner = { idx: number; first: string };
+    let winner: Winner | null = null;
+    try {
+      winner = await new Promise<Winner | null>((resolve) => {
+        let settled = false;
+        let failed = 0;
+        waveCtrl.forEach((wc, idx) => {
+          const gen = answer(wc.route, buildMsgs(wc.route), image, wc.ctrl.signal);
+          wc.gen = gen;
+          (async () => {
+            try {
+              for (;;) {
+                const step = await gen.next();
+                if (step.done) throw new Error('empty');
+                if (!step.value) continue;
+                if (settled) {
+                  void gen.return?.(undefined).catch(() => undefined);
+                  return;
+                }
+                settled = true;
+                // Abort every slower racer immediately on first valid chunk.
+                for (let j = 0; j < waveCtrl.length; j++) {
+                  if (j !== idx) {
+                    waveCtrl[j].ctrl.abort(new Error('lost parallel race'));
+                    void waveCtrl[j].gen?.return?.(undefined).catch(() => undefined);
+                  }
+                }
+                resolve({ idx, first: step.value });
+                return;
+              }
+            } catch (e) {
+              if (!settled && !signal.aborted) {
+                opts.onFailure?.(wc.route, e);
+              }
+              failed += 1;
+              if (!settled && failed === waveCtrl.length) resolve(null);
+            }
+          })();
+        });
+      });
+    } finally {
+      for (const wc of waveCtrl) {
+        if (!winner || wc !== waveCtrl[winner.idx]) wc.cleanup();
+      }
+    }
+
+    if (winner) {
+      const w = waveCtrl[winner.idx];
+      // First chunk arrived — cancel wait timer so long streams finish cleanly while keeping parent abort wired.
+      w.clearTimer();
+      try {
+        opts.onRouteSelected?.(w.route);
+        yield winner.first;
+        if (w.gen) {
+          for await (const delta of w.gen) {
+            if (signal.aborted) break;
+            if (delta) yield delta;
+          }
+        }
+      } finally {
+        w.cleanup();
+      }
+      return;
+    }
+  }
+
+  if (!gemmaFirst && !signal.aborted) {
+    yield* tryGemma();
   }
 }
 
@@ -665,7 +877,7 @@ export function why(name: string, e: unknown): string {
 /** Try a new key with a tiny question. Returns '' when it works, else what to do. */
 export async function tryKey(link: PhoneLink, p: Provider, key: string): Promise<string> {
   const ask = [{ role: 'user', content: 'Say OK.' }];
-  const [route] = routes({ ...link, cloudKey: '', nvidia: '', openrouter: '', google: '', claude: '', openai: '', [p]: key, off: [], paid: FREE.includes(p) ? '' : (p as Paid) }, {}, ask, null, false, { max_tokens: 8 });
+  const [route] = routes({ ...link, cloudKey: '', groq: '', nvidia: '', openrouter: '', google: '', claude: '', openai: '', [p]: key, off: [], paid: FREE.includes(p) ? '' : (p as Paid) }, {}, ask, null, false, { max_tokens: 8 });
   try {
     for await (const _ of answer(route, ask, null, AbortSignal.timeout(25_000))) break;
     return '';

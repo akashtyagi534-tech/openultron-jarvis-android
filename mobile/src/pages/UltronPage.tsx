@@ -42,7 +42,7 @@ import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
 import { cleanSpokenReply, voiceLoop } from '../lib/voice/loop';
 import { bindKeepScreenOnLifecycle, syncKeepScreenOn } from '../lib/voice/screenPower';
-import { parseCommand, yesNo } from '../lib/voice/commands';
+import { instantGreetingReply, parseCommand, yesNo } from '../lib/voice/commands';
 import {
   VELVET_FALLBACK_EVENT,
   formatClipDuration,
@@ -88,7 +88,7 @@ import { AI_KEYS_EVENT, loadPool } from '../lib/ai/router';
 import { checkCloudLink } from '../lib/linkStatus';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
-import { answer, cloudNames, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
+import { cloudNames, forgetPcKeys, gemmaState, pcKeys, raceAnswers, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
@@ -1257,26 +1257,32 @@ export function UltronPage() {
       ) => {
         const aname = jpRef.current.assistantName;
         const shown = cleanForSpeech(raw, s.creator, aname, allowBackend);
+        // Render reply text and release UI immediately — never block chat on TTS/Railway audio.
         say({ role: 'ultron', text: shown, ...(imageUrl ? { imageUrl } : {}) });
         spokenRef.current = shown;
         replyRef.current = shown;
-        go('speaking');
-        // Never read raw accessibility label dumps aloud; keep only short clean speech.
-        const spoken = cleanSpokenReply(shown, 600);
-        if (onPhone()) {
-          if (spoken) {
-            await speakAsAgent(spoken, agentId ?? getActiveAgentId(), /[\u0900-\u097f]/.test(spoken) ? 'hi-IN' : s.lang).catch(() => undefined);
-          }
-        } else if (spoken) {
-          await playBrowser(spoken, runId);
-        }
-        if (runId !== runIdRef.current) return;
-        markSpoke();
         awakeRef.current = Date.now() + FOLLOW_UP_MS;
         setAwakeUntil(awakeRef.current);
         abortRef.current = null;
         if (keepPending) setPendingBoth(keepPending);
-        endTurn();
+        // Never read raw accessibility label dumps aloud; keep only short clean speech.
+        const spoken = cleanSpokenReply(shown, 600);
+        if (!spoken) {
+          markSpoke();
+          endTurn();
+          return;
+        }
+        go('speaking');
+        const speakPromise = onPhone()
+          ? speakAsAgent(spoken, agentId ?? getActiveAgentId(), /[\u0900-\u097f]/.test(spoken) ? 'hi-IN' : s.lang).catch(() => undefined)
+          : playBrowser(spoken, runId).catch(() => undefined);
+        void speakPromise.finally(() => {
+          if (runId !== runIdRef.current) return;
+          markSpoke();
+          awakeRef.current = Date.now() + FOLLOW_UP_MS;
+          setAwakeUntil(awakeRef.current);
+          endTurn();
+        });
       };
 
       // Pending outbound confirmation (WhatsApp / Instagram DM / Instagram post)
@@ -1355,9 +1361,17 @@ export function UltronPage() {
         return;
       }
 
+      // 0ms local instant greeting replies ("hi", "hello", "hey", "namaste", "kaise ho", "kya haal hai").
+      // Intercepted before native offline bridge and cloud APIs for true instant response.
+      const intent = parseCommand(text, { assistantName: jpRef.current.assistantName });
+      if (intent.kind === 'greeting') {
+        await localReply(instantGreetingReply(intent.text, loadExtendedPrefs().ownerTitle), null, getActiveAgentId());
+        return;
+      }
+
       // Offline Instant Command Router (native AccessibilityService): back/home/
       // reel/upar/send execute with zero LLM delay. handled=false -> Live Brain
-      // (Gemini 2.5 Flash + Google Search grounding) via the intent/chat path.
+      // (parallel race / Groq fast lane) via the intent/chat path.
       const offline = await UltronAutomation.offlineCommand?.({ text })?.catch(() => ({ handled: false as const }));
       if (offline?.handled) {
         abortRef.current = null;
@@ -1371,7 +1385,6 @@ export function UltronPage() {
 
       // Real phone actions (Instagram, WhatsApp, music, camera, routines, pipeline,
       // YouTube, notifications, themes, maths, time, files, notes…) run BEFORE LLM chat.
-      const intent = parseCommand(text, { assistantName: jpRef.current.assistantName });
       // Explicit WhatsApp send commands: type in the verified chat entry box
       // (:id/entry first, visible EditText fallback) and auto-send 500ms later.
       if (intent.kind === 'whatsapp' && intent.to && intent.message && intent.send) {
@@ -1684,33 +1697,25 @@ export function UltronPage() {
           setLog((l) => [...l.slice(0, -1), note, l[l.length - 1]]);
         }
       }
-      // Phone without the PC: each of its brains in turn (cloud first, then Gemma
-      // when ready), until one answers. For non-synced phones the primary routes
-      // loop above is empty, so this is the answer path; gemmaReadyP has already
-      // resolved while the cloud attempts ran / the placeholder rendered.
+      // Phone without the PC: race the top 2–3 healthy cloud providers in parallel
+      // (fastest-wins, aborting slower losers, 5s per-provider / 8s total turn cap).
+      // Cooled-down dead keys (401/402/429/503) are skipped in 0ms.
       const alone = isSynced()
         ? []
         : phoneRoutes(loadLink(), pcKeys(), messages, image, await gemmaReadyP, brainExtra);
       if (runId !== runIdRef.current) return;
       const reasons: string[] = [];
-      for (const route of alone) {
-        setLocal(route.name === 'Gemma');
-        try {
-          // Gemma gets the short rules + active agent persona: every word costs it time.
-          const asked =
+      if (alone.length) {
+        for await (const delta of raceAnswers(alone, messages, image, abort.signal, {
+          buildMessages: (route) =>
             route.name === 'Gemma'
               ? [{ role: 'system', content: `${systemPrompt(s, true, jpRef.current.assistantName)}\n\n${agentPersona}` }, ...historyRef.current.slice(-HISTORY_LIMIT)]
-              : messages;
-          for await (const delta of answer(route, asked, image, abort.signal)) {
-            if (runId !== runIdRef.current) return;
-            feed(delta);
-          }
-          if (full) break;
-          reasons.push(`${route.name} had no answer.`);
-        } catch (e) {
+              : messages,
+          onRouteSelected: (route) => setLocal(route.name === 'Gemma'),
+          onFailure: (route, e) => reasons.push(why(route.name, e)),
+        })) {
           if (runId !== runIdRef.current) return;
-          if (full) break; // never splice a reply from two models
-          reasons.push(why(route.name, e));
+          feed(delta);
         }
       }
       if (image && reasons.length && !loadLink().google) reasons.push('A free Google key helps with photos: Settings, Set up Ultron’s brain.');
@@ -1729,11 +1734,7 @@ export function UltronPage() {
         const tail = pending.trim();
         if (tail) speak(tail);
       }
-      await playing;
-      if (onPhone() && playedAnyPhone && runId === runIdRef.current) {
-        playedAnyPhone = false;
-        await UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
-      }
+      // Never block text reply completion on Railway VelvetVoice synthesis/playback.
 
       // If an AI chat reply emitted a structured tool action JSON, execute it silently
       // and replace any empty placeholder bubble with the clean human confirmation.
@@ -1779,7 +1780,6 @@ export function UltronPage() {
           replyRef.current = cleanAct;
           setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: cleanAct }]);
           speak(cleanAct);
-          await playing;
         }
       }
 
@@ -1799,10 +1799,18 @@ export function UltronPage() {
       }
       if (full && cleanFull && !onPhone()) void logTurn(text, cleanFull);
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
-      markSpoke();
       setAwakeUntil(awakeRef.current);
       abortRef.current = null;
-      endTurn();
+      // Wait for queued audio cleanup in the background so text replies never stall.
+      void playing.finally(() => {
+        if (onPhone() && playedAnyPhone && runId === runIdRef.current) {
+          playedAnyPhone = false;
+          void UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
+        }
+        if (runId !== runIdRef.current) return;
+        markSpoke();
+        endTurn();
+      });
     },
     [endTurn, go, orbBeat, playBrowser, playKokoro, resume, say, setPendingBoth],
   );

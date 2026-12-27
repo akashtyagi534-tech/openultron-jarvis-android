@@ -10,6 +10,7 @@ const baseLink: PhoneLink = {
   cloudKey: '',
   cloudModel: 'google/gemini-2.5-flash',
   standalone: false,
+  groq: '',
   nvidia: '',
   openrouter: '',
   google: '',

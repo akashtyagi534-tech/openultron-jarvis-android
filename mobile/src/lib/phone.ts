@@ -23,6 +23,7 @@ export type PhoneLink = {
   cloudKey: string;
   cloudModel: string;
   standalone: boolean; // chosen in Settings: never use the PC
+  groq: string; // ultra-fast free Groq key (gsk_…)
   nvidia: string; // free keys, added in the setup screen (lib/brain.ts)
   openrouter: string;
   google: string;
@@ -42,6 +43,7 @@ const DEFAULTS: PhoneLink = {
   cloudKey: '',
   cloudModel: 'google/gemini-2.5-flash',
   standalone: false,
+  groq: '',
   nvidia: '',
   openrouter: '',
   google: '',
@@ -59,7 +61,7 @@ export const onPhone = (): boolean => isPhone();
 // AI keys and the pairing key are secrets: they live in the Android Keystore-
 // backed store (lib/secure-keys.ts), never in plain localStorage. The map below
 // is hydrated once at startup, so loadLink()/saveLink() can stay synchronous.
-const SECRET_FIELDS = ['key', 'cloudKey', 'nvidia', 'openrouter', 'google', 'claude', 'openai'] as const;
+const SECRET_FIELDS = ['key', 'cloudKey', 'groq', 'nvidia', 'openrouter', 'google', 'claude', 'openai'] as const;
 type SecretField = (typeof SECRET_FIELDS)[number];
 const secretName = (f: SecretField): string => `phone.${f}`;
 const secrets = new Map<string, string>();
@@ -116,13 +118,13 @@ export function loadLink(): PhoneLink {
 }
 
 export function saveLink(l: PhoneLink): void {
-  const changedProviders: Array<{ field: 'google' | 'openrouter' | 'nvidia' | 'openai' | 'claude'; value: string }> = [];
+  const changedProviders: Array<{ field: 'groq' | 'google' | 'openrouter' | 'nvidia' | 'openai' | 'claude'; value: string }> = [];
   for (const f of SECRET_FIELDS) {
     const v = l[f] ?? '';
     if ((secrets.get(f) ?? '') !== v) {
       secrets.set(f, v);
       void SecureKeys.set({ key: secretName(f), value: v }).catch(() => undefined);
-      if (f === 'google' || f === 'openrouter' || f === 'nvidia' || f === 'openai' || f === 'claude') {
+      if (f === 'groq' || f === 'google' || f === 'openrouter' || f === 'nvidia' || f === 'openai' || f === 'claude') {
         changedProviders.push({ field: f, value: v });
       }
     }
@@ -143,6 +145,7 @@ export function saveLink(l: PhoneLink): void {
       .catch(() => undefined);
     void import('./brain')
       .then((brainMod) => {
+        brainMod.clearBrainCooldowns();
         brainMod.clearGeminiModelCache();
         brainMod.clearLastBrainFailure();
       })

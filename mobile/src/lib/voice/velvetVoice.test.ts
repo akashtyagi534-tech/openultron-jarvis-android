@@ -5,6 +5,7 @@ import {
   VELVET_CLONE_PREVIEW_TEXT,
   VELVET_CLONE_RETRY_DELAYS_MS,
   VELVET_OFFLINE_MSG,
+  VELVET_SPEAK_TIMEOUT_MS,
   VELVET_WARMUP_MAX_WAIT_MS,
   clearPendingVoiceClip,
   encodeMonoWav16,
@@ -380,5 +381,37 @@ describe('VelvetVoice voice command auto-implement', () => {
     // Second call for the same missing profile fails instantly without hitting Render again.
     await expect(velvetSpeak('Hello again', 'gone-1')).rejects.toThrow(/404|missing/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out velvetSpeak at 3.5s and trips circuit breaker for instant native TTS fallback', async () => {
+    expect(VELVET_SPEAK_TIMEOUT_MS).toBe(3500);
+    vi.useFakeTimers();
+    try {
+      const slowFetch = vi.fn(
+        async (_url: string, init?: RequestInit) =>
+          await new Promise<Response>((_res, rej) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('The operation was aborted.');
+              err.name = 'AbortError';
+              rej(err);
+            });
+          }),
+      ) as unknown as typeof fetch;
+      globalThis.fetch = slowFetch;
+
+      const p = velvetSpeak('Namaste Boss', 'slow-voice');
+      const handled = p.catch((e) => e as Error);
+      await vi.advanceTimersByTimeAsync(3500);
+      const err = await handled;
+      expect(err).toBeInstanceOf(Error);
+      expect(isVelvetCircuitOpen()).toBe(true);
+      expect(slowFetch).toHaveBeenCalledTimes(1);
+
+      // Next speak skips Railway in 0ms without invoking fetch.
+      await expect(velvetSpeak('Second try', 'slow-voice')).rejects.toThrow(/Fallback TTS|offline/i);
+      expect(slowFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -90,8 +90,9 @@ export type VelvetPendingClip = {
 
 const HEALTH_TIMEOUT_MS = 5000;
 const CLONE_TIMEOUT_MS = 45000;
-/** Render free CPU synthesis often takes 4–7s; allow it to finish while keeping 502/404 fast-fail. */
-const SPEAK_TIMEOUT_MS = 8000;
+/** Fast 3.5s synthesis cap so slow/cold-starting Railway audio falls back immediately to native TTS. */
+export const VELVET_SPEAK_TIMEOUT_MS = 3500;
+const SPEAK_TIMEOUT_MS = VELVET_SPEAK_TIMEOUT_MS;
 
 let circuitOpenUntil = 0;
 let lastCircuitReason = VELVET_OFFLINE_MSG;

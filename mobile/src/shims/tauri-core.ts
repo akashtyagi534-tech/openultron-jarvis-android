@@ -306,6 +306,7 @@ function abortAi(): void {
 }
 
 const KEY_PAGES: Record<string, string> = {
+  groq: 'https://console.groq.com/keys',
   nvidia: 'https://build.nvidia.com/models',
   openrouter: 'https://openrouter.ai/keys',
   google: 'https://aistudio.google.com/apikey',

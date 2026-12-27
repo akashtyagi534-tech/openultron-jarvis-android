@@ -28,7 +28,7 @@ import { researchUpgrades } from './research';
 import { runDailyContentPipeline, loadContentPipelineConfig } from '../social/contentPipeline';
 import { runIgSkill } from '../social/igSkills';
 import { checkProjectProgress, delegateToProjectApp } from './projectDelegator';
-import { APP_LABELS, type Intent } from '../voice/commands';
+import { APP_LABELS, instantGreetingReply, type Intent } from '../voice/commands';
 import { executeLocalAction } from '../voice/localActions';
 import { releaseJsWakeLock } from '../voice/screenPower';
 import { sanitizeAssistantName } from '../voice/fuzzy';
@@ -1527,9 +1527,7 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
     }
     case 'greeting': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
-      const isNamaste = /namaste|namaskar|नमस्ते/i.test(intent.text);
-      const hello = isNamaste ? 'Namaste' : /morning/i.test(intent.text) ? 'Good morning' : /afternoon/i.test(intent.text) ? 'Good afternoon' : /evening/i.test(intent.text) ? 'Good evening' : 'Hello';
-      return { text: `${hello}, ${owner}. Bolo.`, agent: activeAgent };
+      return { text: instantGreetingReply(intent.text, owner), agent: activeAgent };
     }
     case 'findPhone': {
       const res = await actionEngine.findMyPhone();

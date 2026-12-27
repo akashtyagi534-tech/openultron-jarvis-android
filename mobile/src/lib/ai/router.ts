@@ -208,10 +208,12 @@ function recordDiagnostic(entry: PoolKey, model: string, url: string, status: nu
   return diag;
 }
 
-/** Put keys with exhausted credits (402/quota), deprecated models (410), or rate limits (429) on temporary cooldown so healthy providers answer immediately. */
+/** Put keys with invalid auth (401), exhausted credits (402/quota), deprecated models (410), rate limits (429), or overload (503) on cooldown so healthy providers answer in 0ms. */
 function maybeCooldownKey(entry: PoolKey, status: number | undefined, reason: string): void {
   const now = Date.now();
-  if (status === 402 || BILLING_OR_CREDITS_RE.test(reason)) {
+  if (status === 401) {
+    providerCooldowns.set(entry.id, { until: now + 10 * 60_000, reason: 'invalid API key (401)' });
+  } else if (status === 402 || BILLING_OR_CREDITS_RE.test(reason)) {
     providerCooldowns.set(entry.id, { until: now + 15 * 60_000, reason: 'insufficient credits' });
   } else if (status === 410) {
     providerCooldowns.set(entry.id, { until: now + 10 * 60_000, reason: 'model deprecated (410 Gone)' });
@@ -220,6 +222,16 @@ function maybeCooldownKey(entry: PoolKey, status: number | undefined, reason: st
   } else if (status === 429 || RATE_LIMIT_RE.test(reason)) {
     providerCooldowns.set(entry.id, { until: now + 60_000, reason: 'rate limit / limit reached' });
   }
+}
+
+export function getKeyCooldownReason(id: string, now = Date.now()): string | null {
+  const cd = providerCooldowns.get(id);
+  if (!cd) return null;
+  if (now >= cd.until) {
+    providerCooldowns.delete(id);
+    return null;
+  }
+  return cd.reason;
 }
 
 export function isKeyOnCooldown(id: string, now = Date.now()): boolean {
@@ -272,7 +284,9 @@ function formatProviderError(diag: ProviderDiagnostic): string {
 const POOL = 'ai.keypool';
 const PRIORITY_KEY = 'jarvis.ai.providerPriority.v1';
 export const AI_KEYS_EVENT = 'ultron:ai-keys';
-export const DEFAULT_PROVIDER_TIMEOUT_MS = 7_000;
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 5_000;
+export const TOTAL_TURN_TIMEOUT_MS = 8_000;
+export const MAX_PARALLEL_RACE = 3;
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -300,6 +314,30 @@ export function assertSecureEndpoint(rawUrl: string, allowLocalHttp = true): str
   throw new Error(`Insecure endpoint blocked (${u.protocol}//${u.hostname}). External APIs must use HTTPS.`);
 }
 
+function createTimedAbort(
+  timeoutMs: number,
+  parent?: AbortSignal,
+): { signal: AbortSignal; abort: (reason?: unknown) => void; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const onParentAbort = () => ctrl.abort(parent?.reason ?? new Error('aborted'));
+  if (parent) {
+    if (parent.aborted) ctrl.abort(parent.reason ?? new Error('aborted'));
+    else parent.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = globalThis.setTimeout(
+    () => ctrl.abort(new Error(`Timeout after ${Math.max(1_000, timeoutMs)}ms`)),
+    Math.max(1_000, timeoutMs),
+  );
+  return {
+    signal: ctrl.signal,
+    abort: (reason?: unknown) => ctrl.abort(reason),
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      if (parent) parent.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
 function makeTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
   try {
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
@@ -309,6 +347,97 @@ function makeTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
     /* fallback below */
   }
   return undefined;
+}
+
+/** Pick up to `maxParallel` candidates, preferring distinct providers first. */
+function pickRaceWave(candidates: PoolKey[], maxParallel = MAX_PARALLEL_RACE): PoolKey[] {
+  const wave: PoolKey[] = [];
+  const seenProviders = new Set<Provider>();
+  for (const entry of candidates) {
+    if (wave.length >= maxParallel) break;
+    if (seenProviders.has(entry.provider)) continue;
+    seenProviders.add(entry.provider);
+    wave.push(entry);
+  }
+  if (wave.length < maxParallel) {
+    const picked = new Set(wave.map((k) => k.id));
+    for (const entry of candidates) {
+      if (wave.length >= maxParallel) break;
+      if (picked.has(entry.id)) continue;
+      wave.push(entry);
+    }
+  }
+  return wave;
+}
+
+/**
+ * Fire up to `maxParallel` requests in parallel using per-request AbortControllers.
+ * Resolves with the very first valid response and immediately aborts slower losers.
+ * Moves to the next wave only if every racer in the current wave failed and turn time remains.
+ */
+async function raceCandidates<T>(
+  candidates: PoolKey[],
+  runOne: (entry: PoolKey, signal: AbortSignal, timeoutMs: number) => Promise<T>,
+  opts: { perProviderTimeoutMs?: number; totalTimeoutMs?: number; maxParallel?: number } = {},
+): Promise<{ entry: PoolKey; value: T }> {
+  const perProviderMs = Math.max(1_000, opts.perProviderTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
+  const totalMs = Math.max(perProviderMs, opts.totalTimeoutMs ?? TOTAL_TURN_TIMEOUT_MS);
+  const maxParallel = Math.max(1, opts.maxParallel ?? MAX_PARALLEL_RACE);
+  const deadline = Date.now() + totalMs;
+  const remaining = new Set(candidates);
+  const errors: string[] = [];
+
+  while (remaining.size > 0) {
+    const leftMs = deadline - Date.now();
+    if (leftMs <= 250) {
+      errors.push(`Turn timed out after ${totalMs}ms.`);
+      break;
+    }
+    const wave = pickRaceWave([...remaining], maxParallel);
+    for (const e of wave) remaining.delete(e);
+    const waveTimeoutMs = Math.min(perProviderMs, leftMs);
+    const controllers = wave.map((entry) => ({
+      entry,
+      timed: createTimedAbort(waveTimeoutMs),
+    }));
+
+    try {
+      const winner = await new Promise<{ entry: PoolKey; value: T }>((resolve, reject) => {
+        let settled = false;
+        let failedCount = 0;
+        const waveErrors: string[] = new Array(controllers.length);
+        controllers.forEach(({ entry, timed }, idx) => {
+          Promise.resolve()
+            .then(() => runOne(entry, timed.signal, waveTimeoutMs))
+            .then(
+              (value) => {
+                if (settled) return;
+                settled = true;
+                for (let j = 0; j < controllers.length; j++) {
+                  if (j !== idx) controllers[j].timed.abort(new Error('lost parallel race'));
+                }
+                resolve({ entry, value });
+              },
+              (err) => {
+                if (settled) return;
+                waveErrors[idx] = msg(err);
+                failedCount += 1;
+                if (failedCount === controllers.length) {
+                  reject(new Error(waveErrors.filter(Boolean).join('\n')));
+                }
+              },
+            );
+        });
+      });
+      return winner;
+    } catch (e) {
+      const text = msg(e);
+      if (text) errors.push(...text.split('\n').filter(Boolean));
+    } finally {
+      for (const c of controllers) c.timed.cleanup();
+    }
+  }
+  throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
 }
 
 export const keyId = (provider: Provider, key: string): string => `${provider}:${key.slice(-6)}`;
@@ -437,6 +566,8 @@ type CallOpts = {
   routingMode?: RoutingMode;
   tag?: 'verify' | 'compare';
   timeoutMs?: number;
+  totalTimeoutMs?: number;
+  signal?: AbortSignal;
 };
 
 async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Promise<{ text: string; model: string; latencyMs: number; inputTokens: number; outputTokens: number; estCostUsd: number }> {
@@ -448,7 +579,8 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
     routingMode: opts.routingMode,
     prompt,
   });
-  const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
+  const timed = createTimedAbort(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS, opts.signal);
+  const signal = timed.signal;
   const started = Date.now();
   const effectiveSystem = applyCustomSystemPrompt(opts.system);
   const inTokFallback = estimateTokens(`${effectiveSystem ?? ''}\n${prompt}`);
@@ -553,7 +685,7 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
         lastErrMsg = data.error?.message || String(res.status);
         const canTryNextModel =
           i + 1 < fallbacks.length &&
-          (res.status === 404 || res.status === 410 || (entry.provider === 'openrouter' && res.status === 429));
+          (res.status === 404 || res.status === 410);
         if (!canTryNextModel) break;
       }
       if (lastErrMsg) {
@@ -581,6 +713,10 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
     });
     return { text, model, latencyMs, inputTokens, outputTokens, estCostUsd };
   } catch (e) {
+    // If aborted because a faster parallel racer already won, stay silent (no diagnostic or cooldown).
+    if (opts.signal?.aborted) {
+      throw e;
+    }
     const reason = msg(e);
     const diag = recordDiagnostic(entry, model, endpointUrl, lastStatus, reason);
     maybeCooldownKey(entry, lastStatus, reason);
@@ -596,6 +732,8 @@ async function callProvider(entry: PoolKey, prompt: string, opts: CallOpts): Pro
       error: formatProviderError(diag).slice(0, 120),
     });
     throw new Error(formatProviderError(diag));
+  } finally {
+    timed.cleanup();
   }
 }
 
@@ -713,10 +851,11 @@ type GeminiNativeResponse = {
 export async function callGeminiGrounded(
   entry: PoolKey,
   prompt: string,
-  opts: { system?: string; timeoutMs?: number; model?: string } = {},
+  opts: { system?: string; timeoutMs?: number; model?: string; signal?: AbortSignal } = {},
 ): Promise<GeminiGroundedResult> {
   const secureBase = assertSecureEndpoint(GEMINI_NATIVE_BASE, false);
-  const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
+  const timed = createTimedAbort(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS, opts.signal);
+  const signal = timed.signal;
   const started = Date.now();
   const system = applyCustomSystemPrompt(liveSystemInstruction(opts.system)) ?? liveSystemInstruction(opts.system);
   const inTokFallback = estimateTokens(`${system}\n${prompt}`);
@@ -811,6 +950,7 @@ export async function callGeminiGrounded(
     }
     throw lastErr;
   } catch (e) {
+    if (opts.signal?.aborted) throw e;
     const reason = msg(e);
     const diag = recordDiagnostic(entry, lastModel, lastUrl, lastStatus, reason);
     maybeCooldownKey(entry, lastStatus, reason);
@@ -826,6 +966,8 @@ export async function callGeminiGrounded(
       error: formatProviderError(diag).slice(0, 120),
     });
     throw new Error(formatProviderError(diag));
+  } finally {
+    timed.cleanup();
   }
 }
 
@@ -854,9 +996,12 @@ export async function askLiveBrain(
   if (!opts.image && !loadExtendedPrefs().preferOpenRouter) {
     const geminiKeys = cloudFirstOrder(pool).filter((k) => k.provider === 'gemini');
     const activeGemini = geminiKeys.filter((k) => !isKeyOnCooldown(k.id));
-    for (const entry of activeGemini.length ? activeGemini : geminiKeys) {
+    for (const entry of activeGemini) {
       try {
-        const r = await callGeminiGrounded(entry, userQuery, opts);
+        const r = await callGeminiGrounded(entry, userQuery, {
+          ...opts,
+          timeoutMs: Math.min(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_PROVIDER_TIMEOUT_MS),
+        });
         return {
           text: r.text,
           via: `Gemini ${r.model} + Google Search`,
@@ -883,10 +1028,10 @@ export async function askLiveBrain(
 }
 
 const CLOUD_FIRST_PRIORITY: Record<Provider, number> = {
-  gemini: 0,
-  openrouter: 1,
-  nvidia: 2,
-  groq: 3,
+  groq: 0,
+  gemini: 1,
+  openrouter: 2,
+  nvidia: 3,
   deepseek: 4,
   openai: 5,
   anthropic: 6,
@@ -942,7 +1087,7 @@ export function saveProviderPriority(order: Provider[]): Provider[] {
   return clean;
 }
 
-/** Ordered candidate list honoring user-configured priority (defaults to Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek -> OpenAI -> Anthropic -> HF). */
+/** Ordered candidate list honoring user-configured priority (defaults to Groq -> Gemini -> OpenRouter -> NVIDIA -> DeepSeek -> OpenAI -> Anthropic -> HF). */
 export function cloudFirstOrder(pool: PoolKey[], failed: Set<string> = new Set()): PoolKey[] {
   const order = loadProviderPriority();
   const effectiveOrder = loadExtendedPrefs().preferOpenRouter
@@ -1019,10 +1164,17 @@ export async function checkAllProvidersHealth(timeoutMs = 8_000): Promise<Provid
     .filter((v): v is ProviderHealthResult => !!v);
 }
 
+function cooledDownError(allCandidates: PoolKey[]): Error {
+  const summary = allCandidates
+    .map((k) => `${PROVIDERS[k.provider].name}: ${getKeyCooldownReason(k.id) ?? 'cooldown'}`)
+    .join('; ');
+  return new Error(`Saari AI keys abhi cooldown par hain (0ms skip): ${summary}`);
+}
+
 /**
- * Streaming Cloud-First helper (`stream: true` SSE delta chunks) for OpenAI-compatible
- * providers, with automatic fallback to non-streaming `callProvider()` if streaming is
- * unsupported or errors.
+ * Streaming Cloud-First helper (`stream: true` SSE delta chunks) using parallel
+ * fastest-wins racing across the top 2–3 healthy configured providers.
+ * The first provider returning valid content wins immediately and slower losers abort.
  */
 export async function streamRoutedCloudFirst(
   prompt: string,
@@ -1031,35 +1183,50 @@ export async function streamRoutedCloudFirst(
 ): Promise<{ text: string; via: string }> {
   const pool = await loadPool();
   if (!pool.length) {
-    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq / DeepSeek / OpenAI / Claude / HF keys add karo.');
+    throw new Error('Key pool khali hai. Settings me Groq / Gemini / OpenRouter / NVIDIA / DeepSeek / OpenAI / Claude / HF keys add karo.');
   }
-  const failed = new Set<string>();
-  const errors: string[] = [];
-  const allCandidates = cloudFirstOrder(pool, failed);
+  const allCandidates = cloudFirstOrder(pool);
   const healthyCandidates = allCandidates.filter((k) => !isKeyOnCooldown(k.id));
-  const order = healthyCandidates.length ? healthyCandidates : allCandidates;
-  for (const entry of order) {
+  if (!healthyCandidates.length) throw cooledDownError(allCandidates);
+
+  const openStreamCandidate = async (
+    entry: PoolKey,
+    raceSignal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<{
+    entry: PoolKey;
+    model: string;
+    complexity: TaskComplexity;
+    started: number;
+    firstText: string;
+    reader?: ReadableStreamDefaultReader<Uint8Array>;
+    decoder?: TextDecoder;
+    pendingBuf?: string;
+    cleanup: () => void;
+  }> => {
     const info = PROVIDERS[entry.provider];
-    let streamUrl = '';
-    let streamModel = '';
+    const started = Date.now();
+    if (info.protocol === 'anthropic') {
+      const r = await callProvider(entry, prompt, { ...opts, signal: raceSignal, timeoutMs });
+      return {
+        entry,
+        model: r.model,
+        complexity: classifyTaskComplexity(prompt),
+        started,
+        firstText: r.text,
+        cleanup: () => undefined,
+      };
+    }
+    const base = assertSecureEndpoint(info.base, false);
+    const { model, complexity } = selectModelForProvider(entry, {
+      image: opts.image,
+      model: opts.model,
+      routingMode: opts.routingMode,
+      prompt,
+    });
+    const streamUrl = `${base}/chat/completions`;
     let streamStatus: number | undefined;
     try {
-      if (info.protocol === 'anthropic') {
-        const r = await callProvider(entry, prompt, opts);
-        onChunk(r.text);
-        return { text: r.text, via: `${info.name} (…${entry.key.slice(-4)})` };
-      }
-      const base = assertSecureEndpoint(info.base, false);
-      const { model, complexity } = selectModelForProvider(entry, {
-        image: opts.image,
-        model: opts.model,
-        routingMode: opts.routingMode,
-        prompt,
-      });
-      streamUrl = `${base}/chat/completions`;
-      streamModel = model;
-      const signal = makeTimeoutSignal(opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS);
-      const started = Date.now();
       const content = opts.image
         ? [
             { type: 'text', text: prompt },
@@ -1084,7 +1251,7 @@ export async function streamRoutedCloudFirst(
           max_tokens: 1400,
           stream: true,
         }),
-        ...(signal ? { signal } : {}),
+        signal: raceSignal,
       });
       streamStatus = res.status;
       if (!res.ok) {
@@ -1094,18 +1261,77 @@ export async function streamRoutedCloudFirst(
       }
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       if (!res.body || !ctype.includes('text/event-stream')) {
-        const r = await callProvider(entry, prompt, opts);
-        onChunk(r.text);
-        return { text: r.text, via: `${info.name} (…${entry.key.slice(-4)})` };
+        const r = await callProvider(entry, prompt, { ...opts, signal: raceSignal, timeoutMs });
+        return {
+          entry,
+          model: r.model,
+          complexity,
+          started,
+          firstText: r.text,
+          cleanup: () => undefined,
+        };
       }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
-      let full = '';
-      while (true) {
+      let firstText = '';
+      while (!firstText) {
         const { value, done } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string } }> };
+            const delta = parsed.choices?.[0]?.delta?.content ?? '';
+            if (delta) firstText += delta;
+          } catch {
+            /* skip partial/heartbeat SSE frame */
+          }
+        }
+      }
+      if (!firstText) throw new Error('Stream returned empty response.');
+      return {
+        entry,
+        model,
+        complexity,
+        started,
+        firstText,
+        reader,
+        decoder,
+        pendingBuf: buf,
+        cleanup: () => {
+          void reader.cancel().catch(() => undefined);
+        },
+      };
+    } catch (e) {
+      if (raceSignal.aborted) throw e;
+      const diag = recordDiagnostic(entry, model, streamUrl, streamStatus, msg(e));
+      maybeCooldownKey(entry, streamStatus, msg(e));
+      throw new Error(formatProviderError(diag));
+    }
+  };
+
+  const { entry, value } = await raceCandidates(healthyCandidates, openStreamCandidate, {
+    perProviderTimeoutMs: opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS,
+    totalTimeoutMs: opts.totalTimeoutMs ?? TOTAL_TURN_TIMEOUT_MS,
+  });
+
+  const info = PROVIDERS[entry.provider];
+  let full = value.firstText;
+  onChunk(value.firstText);
+  if (value.reader && value.decoder) {
+    let buf = value.pendingBuf ?? '';
+    try {
+      while (true) {
+        const { value: chunkVal, done } = await value.reader.read();
+        if (done) break;
+        buf += value.decoder.decode(chunkVal, { stream: true });
         let nl: number;
         while ((nl = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, nl).trim();
@@ -1125,37 +1351,31 @@ export async function streamRoutedCloudFirst(
           }
         }
       }
-      if (!full.trim()) throw new Error('Stream returned empty response.');
-      const inTok = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
-      const outTok = estimateTokens(full);
-      recordModelCall({
-        provider: entry.provider,
-        model,
-        complexity: opts.tag ?? (opts.image ? 'vision' : complexity),
-        latencyMs: Math.max(0, Date.now() - started),
-        inputTokens: inTok,
-        outputTokens: outTok,
-        estCostUsd: Number(((inTok / 1_000_000) * info.inputCostPer1M + (outTok / 1_000_000) * info.outputCostPer1M).toFixed(6)),
-        ok: true,
-      });
-      return { text: full.trim(), via: `${info.name} (…${entry.key.slice(-4)})` };
-    } catch (e) {
-      failed.add(entry.id);
-      if (streamUrl) {
-        const diag = recordDiagnostic(entry, streamModel, streamUrl, streamStatus, msg(e));
-        maybeCooldownKey(entry, streamStatus, msg(e));
-        errors.push(formatProviderError(diag));
-      } else {
-        errors.push(`${info.name}: ${msg(e)}`);
-      }
+    } catch {
+      /* keep already-received text cleanly */
+    } finally {
+      value.cleanup();
     }
   }
-  throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
+  const inTok = estimateTokens(`${opts.system ?? ''}\n${prompt}`);
+  const outTok = estimateTokens(full);
+  recordModelCall({
+    provider: entry.provider,
+    model: value.model,
+    complexity: opts.tag ?? (opts.image ? 'vision' : value.complexity),
+    latencyMs: Math.max(0, Date.now() - value.started),
+    inputTokens: inTok,
+    outputTokens: outTok,
+    estCostUsd: Number(((inTok / 1_000_000) * info.inputCostPer1M + (outTok / 1_000_000) * info.outputCostPer1M).toFixed(6)),
+    ok: true,
+  });
+  return { text: full.trim(), via: `${info.name} (…${entry.key.slice(-4)})` };
 }
 
 /**
- * Cloud-First router: always tries Gemini -> OpenRouter first for best answer
- * quality, failing over automatically across all configured providers.
+ * Cloud-First router: races the top 2–3 healthy configured providers in parallel
+ * (default priority: Groq -> Gemini -> OpenRouter -> NVIDIA -> ...), returning the
+ * very first valid response and immediately aborting slower requests.
  */
 export async function askRoutedCloudFirst(
   prompt: string,
@@ -1163,28 +1383,25 @@ export async function askRoutedCloudFirst(
 ): Promise<{ text: string; via: string }> {
   const pool = await loadPool();
   if (!pool.length) {
-    throw new Error('Key pool khali hai. Settings me Gemini / OpenRouter / NVIDIA / Groq / OpenAI / Claude / HF keys add karo.');
+    throw new Error('Key pool khali hai. Settings me Groq / Gemini / OpenRouter / NVIDIA / OpenAI / Claude / HF keys add karo.');
   }
-  const failed = new Set<string>();
-  const errors: string[] = [];
-  const allCandidates = cloudFirstOrder(pool, failed);
+  const allCandidates = cloudFirstOrder(pool);
   const healthyCandidates = allCandidates.filter((k) => !isKeyOnCooldown(k.id));
-  const order = healthyCandidates.length ? healthyCandidates : allCandidates;
-  for (const entry of order) {
-    try {
-      const r = await callProvider(entry, prompt, opts);
-      return { text: r.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
-    } catch (e) {
-      failed.add(entry.id);
-      errors.push(msg(e));
-    }
-  }
-  throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
+  if (!healthyCandidates.length) throw cooledDownError(allCandidates);
+  const { entry, value } = await raceCandidates(
+    healthyCandidates,
+    (cand, signal, timeoutMs) => callProvider(cand, prompt, { ...opts, signal, timeoutMs }),
+    {
+      perProviderTimeoutMs: opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS,
+      totalTimeoutMs: opts.totalTimeoutMs ?? TOTAL_TURN_TIMEOUT_MS,
+    },
+  );
+  return { text: value.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
 }
 
 /**
- * Ask the pool. Every key is tried once; the first good answer wins.
- * Throws only when every key failed, with each provider's reason.
+ * Ask the pool using parallel fastest-wins racing across the top 2–3 healthy keys.
+ * Skips cooled-down dead keys in 0ms; throws when every healthy key fails.
  */
 export async function askRouted(
   prompt: string,
@@ -1192,24 +1409,21 @@ export async function askRouted(
 ): Promise<{ text: string; via: string }> {
   const pool = await loadPool();
   if (!pool.length) {
-    throw new Error('Key pool khali hai. Settings me Gemini / Groq / DeepSeek / OpenRouter / OpenAI / Claude / HF keys add karo.');
+    throw new Error('Key pool khali hai. Settings me Groq / Gemini / DeepSeek / OpenRouter / OpenAI / Claude / HF keys add karo.');
   }
-  const failed = new Set<string>();
-  const errors: string[] = [];
-  const allCandidates = rotation(pool, failed);
+  const allCandidates = rotation(pool);
   const healthyCandidates = allCandidates.filter((k) => !isKeyOnCooldown(k.id));
-  const order = healthyCandidates.length ? healthyCandidates : allCandidates;
-  for (const entry of order) {
-    try {
-      const r = await callProvider(entry, prompt, opts);
-      cursor = pool.findIndex((k) => k.id === entry.id) + 1;
-      return { text: r.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
-    } catch (e) {
-      failed.add(entry.id);
-      errors.push(msg(e));
-    }
-  }
-  throw new Error(`Saari AI keys fail ho gayi:\n${errors.join('\n')}`);
+  if (!healthyCandidates.length) throw cooledDownError(allCandidates);
+  const { entry, value } = await raceCandidates(
+    healthyCandidates,
+    (cand, signal, timeoutMs) => callProvider(cand, prompt, { ...opts, signal, timeoutMs }),
+    {
+      perProviderTimeoutMs: opts.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS,
+      totalTimeoutMs: opts.totalTimeoutMs ?? TOTAL_TURN_TIMEOUT_MS,
+    },
+  );
+  cursor = pool.findIndex((k) => k.id === entry.id) + 1;
+  return { text: value.text, via: `${PROVIDERS[entry.provider].name} (…${entry.key.slice(-4)})` };
 }
 
 export type ModelCompareResult = {

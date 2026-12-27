@@ -28,6 +28,7 @@ import {
   selectModelForProvider,
   streamRoutedCloudFirst,
   syncSingleProviderKeyToPool,
+  TOTAL_TURN_TIMEOUT_MS,
   type PoolKey,
 } from './router';
 import { saveExtendedPrefs } from '../jarvis-prefs';
@@ -100,14 +101,14 @@ describe('rotation', () => {
     expect(rotation(keys, new Set(keys.map((k) => k.id)))).toEqual([]);
   });
 
-  it('orders cloud-first candidates Gemini -> OpenRouter -> NVIDIA -> Groq -> DeepSeek', () => {
+  it('orders cloud-first candidates Groq -> Gemini -> OpenRouter -> NVIDIA', () => {
     const mixed = normalizePool([
-      { provider: 'groq', key: 'groq-k-111111' },
       { provider: 'nvidia', key: 'nv-k-222222' },
       { provider: 'openrouter', key: 'or-k-333333' },
       { provider: 'gemini', key: 'gem-k-444444' },
+      { provider: 'groq', key: 'groq-k-111111' },
     ]);
-    expect(cloudFirstOrder(mixed).map((k) => k.provider)).toEqual(['gemini', 'openrouter', 'nvidia', 'groq']);
+    expect(cloudFirstOrder(mixed).map((k) => k.provider)).toEqual(['groq', 'gemini', 'openrouter', 'nvidia']);
   });
 });
 
@@ -134,33 +135,43 @@ describe('askRouted', () => {
     await expect(askRouted('hi')).rejects.toThrow(/pool khali/i);
   });
 
-  it('fails over to the next provider when a key errors, and rotates on the next call', async () => {
+  it('races providers in parallel (fastest-wins), aborts slower requests, and cools down dead keys immediately', async () => {
     await savePool(pool());
-    const calls: Array<{ url: string; auth: string; body: { model: string } }> = [];
+    const abortedAuths: string[] = [];
+    const startedAuths: string[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string, init: { headers: Record<string, string>; body: string }) => {
-        calls.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
-        if (init.headers.Authorization.includes('gem-key-111111')) {
-          return { ok: false, status: 429, json: async () => ({ error: { message: 'rate limited' } }) };
+      vi.fn(async (_url: string, init: { headers: Record<string, string>; body: string; signal?: AbortSignal }) => {
+        const auth = init.headers.Authorization;
+        startedAuths.push(auth);
+        if (auth.includes('gem-key-111111')) {
+          return await new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              abortedAuths.push(auth);
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
         }
-        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Namaste from Ultron' } }] }) };
+        if (auth.includes('ds-key-333333')) {
+          return { ok: false, status: 401, json: async () => ({ error: { message: 'invalid key' } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Fast Groq reply' } }] }) };
       }),
     );
 
     const first = await askRouted('hello', { system: 'be brief' });
-    expect(first.text).toBe('Namaste from Ultron');
+    expect(first.text).toBe('Fast Groq reply');
     expect(first.via).toMatch(/Groq/);
-    expect(calls.map((c) => c.auth)).toEqual(['Bearer gem-key-111111', 'Bearer groq-key-222222']);
-    expect(calls[0].url).toContain('generativelanguage.googleapis.com');
-    expect(calls[1].body.model).toBeDefined();
+    expect(startedAuths).toContain('Bearer gem-key-111111');
+    expect(startedAuths).toContain('Bearer groq-key-222222');
+    expect(abortedAuths).toContain('Bearer gem-key-111111'); // slower racer aborted immediately
+    expect(isKeyOnCooldown(pool()[2].id)).toBe(true); // 401 immediately cooled down
 
-    // Cursor advanced past the successful key: next call starts with DeepSeek.
-    calls.length = 0;
+    // Next call skips the 401 DeepSeek key in 0ms!
+    startedAuths.length = 0;
     const second = await askRouted('hello again');
-    expect(second.via).toMatch(/DeepSeek/);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].auth).toBe('Bearer ds-key-333333');
+    expect(second.text).toBe('Fast Groq reply');
+    expect(startedAuths).not.toContain('Bearer ds-key-333333');
   });
 
   it('reports every provider error when all keys fail', async () => {
@@ -364,7 +375,7 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(res.grounded).toBe(false);
     expect(res.text).toBe('Fallback answer.');
     expect(res.sources).toEqual([]);
-    expect(res.via).toContain('Gemini');
+    expect(res.via).toMatch(/Groq/); // Groq fast lane wins parallel cloud-first fallback!
     expect(calls[0]).toContain(':generateContent');
     // Grounding 400 triggers one no-tools retry on generateContent before falling back to /chat/completions.
     expect(calls[1]).toContain(':generateContent');
@@ -405,6 +416,8 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
         if (url.includes('api.openai.com')) {
           return { ok: false, status: 429, json: async () => ({ error: { message: 'You exceeded your current quota (insufficient_quota)' } }) };
         }
+        // Delay healthy HF slightly so parallel OpenAI 429 finishes first and records its diagnostic too.
+        await new Promise((r) => setTimeout(r, 20));
         return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Healthy HF reply.' } }] }) };
       }),
     );
@@ -414,7 +427,7 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(first.via).toMatch(/Hugging Face/);
 
     const diags = getProviderDiagnostics();
-    expect(diags.map((d) => d.status)).toEqual([429, 410, 400, 404]);
+    expect(diags.map((d) => d.status).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([400, 404, 410, 429]);
     expect(diags.find((d) => d.provider === 'gemini')?.model).toBe('gemini-3.5-flash-lite');
     expect(diags.find((d) => d.provider === 'openrouter')?.url).toBe('https://openrouter.ai/api/v1/chat/completions');
     expect(diags.find((d) => d.provider === 'nvidia')?.status).toBe(410);
@@ -491,8 +504,9 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(health.error).toContain('API key not valid');
   });
 
-  it('applies 7s default timeout, 503 cooldown, custom system prompt, Gemini BLOCK_NONE, and OpenRouter preset priority', async () => {
-    expect(DEFAULT_PROVIDER_TIMEOUT_MS).toBe(7_000);
+  it('applies 5s default timeout, 8s turn cap, 503/401/402/429 cooldowns, custom system prompt, Gemini BLOCK_NONE, and OpenRouter preset priority', async () => {
+    expect(DEFAULT_PROVIDER_TIMEOUT_MS).toBe(5_000);
+    expect(TOTAL_TURN_TIMEOUT_MS).toBe(8_000);
     saveExtendedPrefs({
       customSystemPrompt: 'Direct mode active.',
       openRouterModel: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
@@ -536,5 +550,27 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(isKeyOnCooldown(pool[0].id)).toBe(true); // 503 triggers short cooldown
 
     saveExtendedPrefs({ customSystemPrompt: '', openRouterModel: '', preferOpenRouter: false });
+  });
+
+  it('skips all cooled-down keys (401/402/429/503) in 0ms without calling fetch', async () => {
+    const keys = normalizePool([
+      { provider: 'groq', key: 'gsk-dead-111111' },
+      { provider: 'openai', key: 'sk-nocred-222222' },
+    ]);
+    await savePool(keys);
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: false,
+      status: url.includes('groq') ? 401 : 402,
+      json: async () => ({ error: { message: url.includes('groq') ? 'invalid key' : 'no credits' } }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(askRoutedCloudFirst('Hi')).rejects.toThrow(/fail ho gayi/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(isKeyOnCooldown(keys[0].id)).toBe(true);
+    expect(isKeyOnCooldown(keys[1].id)).toBe(true);
+
+    // Second call skips both dead keys in 0ms (zero fetch calls).
+    await expect(askRoutedCloudFirst('Hi again')).rejects.toThrow(/cooldown/i);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

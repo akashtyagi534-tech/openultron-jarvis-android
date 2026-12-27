@@ -1492,17 +1492,34 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   const search = clean.match(/(?:search\s+(?:on\s+)?google(?:\s+for)?|(?:search|google|dhundo|khojo|dhoondo)\s*(?:karo|kar do|karke)?)\s*[:\-]?\s*(.+)$/i);
   if (search && search[1].trim()) return { kind: 'search', query: search[1].trim() };
 
-  // 9.5. Instant zero-LLM greeting replies ("hello", "hi", "namaste", etc.).
-  if (
-    /^(?:hi+|hello+|helo+|hlo+|helli+|hey+|yo+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening)|नमस्ते|हैलो|हेलो|हाय)[\s!.?,]*$/i.test(
-      clean,
-    )
-  ) {
+  // 9.5. Instant zero-LLM greeting replies ("hello", "hi", "namaste", "kaise ho", "kya haal hai").
+  if (isInstantGreetingText(clean)) {
     return { kind: 'greeting', text: clean };
   }
 
   // 10. Everything else is a normal question.
   return { kind: 'chat', text: clean };
+}
+
+const INSTANT_GREETING_RE =
+  /^(?:(?:hi+|hello+|helo+|hlo+|helli+|hey+|yo+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening)|नमस्ते|हैलो|हेलो|हाय)(?:[\s,]+(?:kaise\s+ho|kese\s+ho|kaise\s+hain|kya\s+haal(?:\s+hai)?|kya\s+hal(?:\s+hai)?|how\s+are\s+you|how\s+r\s+u|sab\s+theek(?:\s+hai)?|कैसे\s+हो|क्या\s+हाल(?:\s+है)?))?|kaise\s+ho|kese\s+ho|kaise\s+hain|kya\s+haal(?:\s+hai)?|kya\s+hal(?:\s+hai)?|how\s+are\s+you|how\s+r\s+u|sab\s+theek(?:\s+hai)?|कैसे\s+हो|क्या\s+हाल(?:\s+है)?)[\s!.?,]*$/i;
+
+/** True when the cleaned phrase is a simple greeting that should answer locally in 0ms. */
+export function isInstantGreetingText(text: string): boolean {
+  return INSTANT_GREETING_RE.test(text.trim());
+}
+
+/** 0ms local reply text for simple greetings (English, Hinglish, and Hindi). */
+export function instantGreetingReply(raw: string, ownerTitle = 'Boss'): string {
+  const owner = ownerTitle.trim() || 'Boss';
+  if (/kaise\s+ho|kese\s+ho|kaise\s+hain|kya\s+haa?l|how\s+are\s+you|how\s+r\s+u|sab\s+theek|कैसे\s+हो|क्या\s+हाल/i.test(raw)) {
+    return `Badhiya hoon, ${owner}. Bolo.`;
+  }
+  if (/namaste|namaskar|नमस्ते/i.test(raw)) return `Namaste, ${owner}. Bolo.`;
+  if (/morning/i.test(raw)) return `Good morning, ${owner}. Bolo.`;
+  if (/afternoon/i.test(raw)) return `Good afternoon, ${owner}. Bolo.`;
+  if (/evening/i.test(raw)) return `Good evening, ${owner}. Bolo.`;
+  return `Hello, ${owner}. Bolo.`;
 }
 
 /** Parse Hindi/Hinglish/English ordinal row indices into 0-based rowIndex (`teesri`/`3rd` -> `2`). */

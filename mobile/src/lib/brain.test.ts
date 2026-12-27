@@ -6,10 +6,12 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, clearBrainCooldowns, clearGeminiModelCache, clearLastBrainFailure, copyPcKeys, GEMINI_SAFETY_SETTINGS_BLOCK_NONE, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, PATIENCE, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, clearBrainCooldowns, clearGeminiModelCache, clearLastBrainFailure, copyPcKeys, GEMINI_SAFETY_SETTINGS_BLOCK_NONE, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, isBrainProviderCooling, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, PATIENCE, pcKeys, raceAnswers, routes, sseText, TOTAL_TURN_TIMEOUT_MS, tryKey, warmGemma, why, type Route } from './brain';
+import { instantGreetingReply, isInstantGreetingText, parseCommand } from './voice/commands';
 import { loadLink } from './phone';
 import { saveExtendedPrefs } from './jarvis-prefs';
 
+const GK = `gsk_${'g'.repeat(40)}`;
 const NV = `nvapi-${'a'.repeat(40)}`;
 const OR = `sk-or-v1-${'b'.repeat(40)}`;
 const GO = `AQ.${'c'.repeat(40)}`;
@@ -36,6 +38,7 @@ beforeEach(() => {
   native.reply = () => undefined;
   clearGeminiModelCache();
   clearLastBrainFailure();
+  clearBrainCooldowns();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -57,7 +60,7 @@ describe('which brain answers', () => {
   });
 });
 
-it.each([[NV, 'nvidia'], [` ${OR}\n`, 'openrouter'], [GO, 'google'], [`AIza${'d'.repeat(35)}`, 'google'], [CL, 'claude'], [OA, 'openai'], [`sk-ant-admin01-${'e'.repeat(40)}`, null], ['sk-proj-123', null], ['hello', null], ['', null]])('knows whose key it is: %s', (k, want) =>
+it.each([[GK, 'groq'], [NV, 'nvidia'], [` ${OR}\n`, 'openrouter'], [GO, 'google'], [`AIza${'d'.repeat(35)}`, 'google'], [CL, 'claude'], [OA, 'openai'], [`sk-ant-admin01-${'e'.repeat(40)}`, null], ['sk-proj-123', null], ['hello', null], ['', null]])('knows whose key it is: %s', (k, want) =>
   expect(keyOwner(k)).toBe(want),
 );
 
@@ -99,6 +102,8 @@ describe('answers', () => {
   it('a refused key and a stop both end it', async () => {
     native.reply = (c) => { if (c.endsWith('|cloud')) throw '401'; };
     await expect(all(nvidia())).rejects.toThrow('401');
+    expect(isBrainProviderCooling('NVIDIA', NV)).toBe(true);
+    clearBrainCooldowns();
     native.reply = () => undefined; // never answers
     const c = new AbortController();
     const waiting = all(nvidia(), c.signal);
@@ -363,9 +368,58 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(why('OpenRouter', new Error('429: free-models-per-day exceeded'))).not.toMatch(/limit is used up/i);
   });
 
-  it('uses 7s timeout, 503 cooldown, BLOCK_NONE safety settings, custom system prompt, and OpenRouter preset priority', async () => {
-    expect(PATIENCE).toBe(7_000);
+  it('uses 5s timeout, 8s turn cap, Groq fast lane, parallel race, 401/402/429/503 cooldown, 0ms greetings, BLOCK_NONE safety settings, custom system prompt, and OpenRouter preset priority', async () => {
+    expect(PATIENCE).toBe(5_000);
+    expect(TOTAL_TURN_TIMEOUT_MS).toBe(8_000);
     clearBrainCooldowns();
+
+    // 0ms local instant greeting replies (English + Hinglish).
+    for (const phrase of ['hi', 'hello', 'hey', 'namaste', 'kaise ho', 'kya haal hai']) {
+      expect(isInstantGreetingText(phrase), phrase).toBe(true);
+      expect(parseCommand(phrase).kind, phrase).toBe('greeting');
+    }
+    expect(instantGreetingReply('kaise ho', 'Boss')).toMatch(/Badhiya hoon/i);
+    expect(instantGreetingReply('namaste', 'Boss')).toMatch(/Namaste/i);
+
+    // Groq is prioritized first when configured.
+    const groqList = routes({ ...link, groq: GK, google: GO, openrouter: OR }, {}, ask, null, false);
+    expect(groqList[0].name).toBe('Groq');
+    expect('body' in groqList[0] && groqList[0].body.model).toBe('llama-3.1-8b-instant');
+
+    // Parallel fastest-wins race: Groq responds fast, slower OpenRouter gets aborted immediately.
+    const abortedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { signal?: AbortSignal }) => {
+        if (url.includes('openrouter.ai')) {
+          return await new Promise<Response>((_res, rej) => {
+            init?.signal?.addEventListener('abort', () => {
+              abortedUrls.push(url);
+              rej(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        if (url.includes('generativelanguage.googleapis.com')) {
+          return new Response('invalid key', { status: 401 });
+        }
+        return new Response(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'Fast Groq win!' } }] })}\n\ndata: [DONE]\n\n`,
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }),
+    );
+    const raceOut: string[] = [];
+    const winners: string[] = [];
+    for await (const d of raceAnswers(groqList, ask, null, new AbortController().signal, {
+      onRouteSelected: (r) => winners.push(r.name),
+    })) {
+      raceOut.push(d);
+    }
+    expect(raceOut.join('')).toBe('Fast Groq win!');
+    expect(winners).toEqual(['Groq']);
+    expect(abortedUrls.some((u) => u.includes('openrouter.ai'))).toBe(true);
+    expect(isBrainProviderCooling('Google', GO)).toBe(true); // 401 immediately cooled down
+
     saveExtendedPrefs({
       customSystemPrompt: 'Always answer directly in Hinglish.',
       openRouterModel: 'cognitivecomputations/dolphin-mistral-24b-venice-edition',
@@ -383,6 +437,7 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     expect(gemBody.safetySettings).toEqual(GEMINI_SAFETY_SETTINGS_BLOCK_NONE);
     expect((gemBody.systemInstruction as { parts: Array<{ text: string }> }).parts[0].text.startsWith('Always answer directly in Hinglish.')).toBe(true);
 
+    clearBrainCooldowns();
     const gOnly = routes({ ...link, google: GO }, {}, ask, null, false)[0];
     vi.stubGlobal('fetch', vi.fn(async () => new Response('high demand', { status: 503 })));
     await expect(all(gOnly)).rejects.toThrow('503');

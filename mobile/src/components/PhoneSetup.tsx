@@ -5,16 +5,17 @@ import type { PhoneLink } from '../lib/phone';
 import { openJarvis } from '../lib/jarvis-nav';
 
 export type SetupStep = 'start' | 'key';
-const NAMES: Record<Provider, string> = { openrouter: 'OpenRouter', nvidia: 'NVIDIA', google: 'Google Gemini', claude: 'Claude', openai: 'OpenAI' };
-const BRAINS: (Provider | 'other')[] = ['openrouter', 'nvidia', 'google', 'claude', 'openai', 'other'];
+const NAMES: Record<Provider, string> = { groq: 'Groq (Fastest)', openrouter: 'OpenRouter', nvidia: 'NVIDIA', google: 'Google Gemini', claude: 'Claude', openai: 'OpenAI' };
+const BRAINS: (Provider | 'other')[] = ['groq', 'google', 'openrouter', 'nvidia', 'claude', 'openai', 'other'];
 const SIGN_IN: Record<Provider, string> = {
+  groq: 'Free plan, sub-1s replies (no card needed).',
   openrouter: 'Free plan, no card needed.',
   nvidia: 'Free plan; may ask for phone number.',
   google: 'Free plan, great with Camera & Screen Vision.',
   claude: 'Paid Anthropic API.',
   openai: 'Paid OpenAI API.',
 };
-const MAKE: Record<Provider, string> = { openrouter: 'Create Key', nvidia: 'Generate API Key', google: 'Create API key', claude: 'Create Key', openai: 'Create new secret key' };
+const MAKE: Record<Provider, string> = { groq: 'Create API Key', openrouter: 'Create Key', nvidia: 'Generate API Key', google: 'Create API key', claude: 'Create Key', openai: 'Create new secret key' };
 
 /** Standalone Android-only setup: AI provider keys + ElevenLabs multi-voice setup. */
 export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: SetupStep) => void; onSave: (l: PhoneLink) => void; onScan?: () => void; onClose: () => void }) {
@@ -33,7 +34,7 @@ export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: Se
           <p>100% standalone Android assistant. Add a free AI key to start — all 9 natural Edge Neural voices are built in and free.</p>
           <button className="pu-way" onClick={() => setStep('key')}>
             {clouds.length ? <Check size={26} aria-hidden /> : <KeyRound size={26} aria-hidden />}
-            <span><b>AI Brain Keys</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : 'Free from OpenRouter, NVIDIA, or Google Gemini (plus Vision).'}</small></span>
+            <span><b>AI Brain Keys</b><small>{clouds.length ? `Ready: ${clouds.join(', ')}` : 'Free from Groq (fastest), Google Gemini, OpenRouter, or NVIDIA.'}</small></span>
           </button>
           <button className="pu-way" onClick={() => { p.onClose(); openJarvis('agents'); }}>
             <Mic size={26} aria-hidden />
@@ -61,7 +62,7 @@ function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => 
     const k = raw.trim();
     const owner = keyOwner(k);
     setKey(k);
-    if (!owner) return setNote('That isn’t an AI key. Keys start like this: OpenRouter sk-or-, NVIDIA nvapi-, Google AQ. or AIza, Claude sk-ant-api, OpenAI sk-proj-.');
+    if (!owner) return setNote('That isn’t an AI key. Keys start like this: Groq gsk_, OpenRouter sk-or-, NVIDIA nvapi-, Google AQ. or AIza, Claude sk-ant-api, OpenAI sk-proj-.');
     setBusy(true);
     setNote('Checking…');
     const problem = await tryKey(link, owner, k);
