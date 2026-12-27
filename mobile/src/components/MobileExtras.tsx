@@ -37,6 +37,7 @@ import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 import { PortalDeviceControlCard } from './PortalDeviceControlCard';
 import { RemoteBridgeCard } from './RemoteBridgeCard';
 import { AiControlCard } from './AiControlCard';
+import { UltraFeatureHub } from './UltraFeatureHub';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
 import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
@@ -185,6 +186,9 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
       <PortalDeviceControlCard />
       <RemoteBridgeCard />
       <AiControlCard />
+      <section className="mx-sec" aria-label="JARVIS ULTRA Feature & Permission Hub">
+        <UltraFeatureHub />
+      </section>
       <LanguageField />
       <UpdatePanel />
       <CapabilityPanel />

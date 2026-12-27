@@ -78,6 +78,15 @@ export type Intent =
   | { kind: 'youtube'; query: string }
   | { kind: 'screen'; ask: string }
   | { kind: 'localScreenshot' }
+  | { kind: 'screenRecord' }
+  | { kind: 'findPhone' }
+  | { kind: 'navigate'; destination: string }
+  | { kind: 'dailyReport' }
+  | { kind: 'createResume' }
+  | { kind: 'analyzePdf'; query?: string }
+  | { kind: 'hiringPoster'; role?: string }
+  | { kind: 'setBrainMode'; mode: 'cloud' | 'privacy' }
+  | { kind: 'executeRoutine'; query?: string }
   | { kind: 'greeting'; text: string }
   | { kind: 'upgrade'; topic: string }
   | { kind: 'search'; query: string }
@@ -237,7 +246,13 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   // to the right command while ordinary words and contact names stay intact.
   const clean = autocorrectTranscriptText(stripWake(raw, assistantName));
   const low = clean.toLowerCase();
-  if (!clean) return { kind: 'chat', text: '' };
+  if (!clean) {
+    // Handle wake-only greeting like "Hello Jarvis" / "Hey Jarvis" / "Namaste Jarvis".
+    if (/^(?:hi+|hello+|helo+|hlo+|hey+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening))\b/i.test(raw.trim())) {
+      return { kind: 'greeting', text: raw.trim() };
+    }
+    return { kind: 'chat', text: '' };
+  }
 
   // -1. Passcode-prefixed Paired-Device Remote Command Bridge ("password 1432 ...").
   // Runs before local/app routers so remote tasks are forwarded instead of executed locally.
@@ -1005,9 +1020,62 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'systemStatus' };
   }
 
-  // 0a2. Proactive Morning Briefing ("Good morning", "morning briefing", "subah ka update").
-  if (/(morning\s+briefing|good\s+morning|subah\s+ka\s+update|subah\s+ke\s+message|aaj\s+ka\s+briefing|सुबह\s+का\s+अपडेट)/.test(low)) {
+  // 0a2. Proactive Morning/Daily Briefing ("Good morning", "morning briefing", "give me daily briefing").
+  if (/(morning\s+briefing|daily\s+briefing|good\s+morning|subah\s+ka\s+update|subah\s+ke\s+message|aaj\s+ka\s+briefing|सुबह\s+का\s+अपडेट)/.test(low)) {
     return { kind: 'morningBriefing' };
+  }
+
+  // 0a2b. Module 21 JARVIS ULTRA built-in OS commands (placed BEFORE media `pause/resume`
+  // so "create my resume" never collides with media resume!).
+  if (/\b(?:find\s+(?:my\s+)?phone|mera\s+phone\s+(?:dhoond|dhoondo|dhundo|kahan|kaha)|ring\s+my\s+phone|phone\s+kahan\s+hai)\b/i.test(low)) {
+    return { kind: 'findPhone' };
+  }
+  const navMatch = clean.match(/\b(?:navigate\s+to|directions?\s+to|route\s+to|take\s+me\s+to|chalo|rasta\s+dikhao)\s+(.+)$/i);
+  if (navMatch && navMatch[1].trim()) {
+    return { kind: 'navigate', destination: cleanText(navMatch[1]) };
+  }
+  if (/\b(?:make|create|generate|banao|bana\s*do|show|dikhao)\s+(?:my\s+|a\s+|today'?s\s+)?daily\s+report\b|\bdaily\s+report\s+(?:banao|bana\s*do|generate|create|dikhao)\b/i.test(low)) {
+    return { kind: 'dailyReport' };
+  }
+  if (/\b(?:create|make|generate|build|draft|write|banao|bana\s*do)\s+(?:my\s+|a\s+|new\s+)?(?:resume|cv|biodata)\b|\b(?:resume|cv|biodata)\s+(?:banao|bana\s*do|create|make)\b/i.test(low)) {
+    return { kind: 'createResume' };
+  }
+  const pdfMatch = low.match(/\b(?:analy[sz]e|read|summari[sz]e|padho|samjho)\s+(?:this\s+|the\s+|my\s+)?(?:pdf|document|doc)(?:\s+(.+))?$/i);
+  if (pdfMatch) {
+    const q = pdfMatch[1] ? cleanText(pdfMatch[1]) : undefined;
+    return { kind: 'analyzePdf', ...(q ? { query: q } : {}) };
+  }
+  if (/\b(?:start|begin|enable|open|chalu\s+karo|shuru\s+karo)\s+(?:a\s+)?screen\s+record(?:ing|er)?\b|\brecord\s+(?:my\s+)?screen\b|\bscreen\s+record\s*(?:karo|kar\s*do|start)\b/i.test(low)) {
+    return { kind: 'screenRecord' };
+  }
+  const posterMatch = clean.match(/\b(?:make|create|generate|design|banao|bana\s*do)\s+(?:a\s+|an\s+|my\s+)?(?:hiring|recruitment|job)\s+poster(?:\s+(?:for|of)\s+(.+))?$/i);
+  if (posterMatch) {
+    const role = posterMatch[1] ? cleanText(posterMatch[1]) : undefined;
+    return { kind: 'hiringPoster', ...(role ? { role } : {}) };
+  }
+  if (/\b(?:start|enable|switch\s+to|turn\s+on|go)\s+offline(?:\s+mode)?\b|\boffline\s+mode\s+(?:on|start|chalu|karo)\b/i.test(low)) {
+    return { kind: 'setBrainMode', mode: 'privacy' };
+  }
+  if (/\b(?:start|enable|switch\s+to|turn\s+on|go)\s+online(?:\s+mode)?\b|\bonline\s+mode\s+(?:on|start|chalu|karo)\b/i.test(low)) {
+    return { kind: 'setBrainMode', mode: 'cloud' };
+  }
+  const routineRunMatch = clean.match(/\b(?:execute|run|start|chalao)\s+(?:my\s+|the\s+|saved\s+)?routine(?:\s+(.+))?$/i);
+  if (routineRunMatch) {
+    const query = routineRunMatch[1] ? cleanText(routineRunMatch[1]) : undefined;
+    return { kind: 'executeRoutine', ...(query ? { query } : {}) };
+  }
+  const sendMsgMatch = clean.match(/^send\s+(?:a\s+)?(?:message|msg|whatsapp)\s+to\s+([a-zA-Z\u0900-\u097f0-9._-]+(?:\s+[a-zA-Z\u0900-\u097f0-9._-]+){0,2}?)(?:\s*[:,-]\s*|\s+)(\S.+)$/i);
+  if (sendMsgMatch) {
+    return {
+      kind: 'whatsapp',
+      to: cleanText(sendMsgMatch[1]),
+      message: cleanText(sendMsgMatch[2]),
+      send: true,
+    };
+  }
+  const sendMsgDraftMatch = clean.match(/^send\s+(?:a\s+)?(?:message|msg)\s+to\s+(.+)$/i);
+  if (sendMsgDraftMatch && sendMsgDraftMatch[1].trim()) {
+    return { kind: 'whatsapp', to: cleanText(sendMsgDraftMatch[1]), message: '', send: false };
   }
 
   // 0a3. Native hardware controls: volume, media, wifi/bluetooth/display/sound, alarm.
@@ -1367,8 +1435,8 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   // 5. Remember a rule.
   const mem = clean.match(/(?:hamesha\s+)?(?:ye\s+)?yaad\s+(?:rakhna|rakho|rakh|rkhna)\s*[:\-]?\s*(.+)$/i);
   if (mem && mem[1].trim()) return { kind: 'remember', body: mem[1].trim() };
-  const rem = clean.match(/remember\s*[:\-]?\s*(.+)$/i);
-  if (rem && rem[1].trim()) return { kind: 'remember', body: rem[1].trim() };
+  const rem = clean.match(/remember(?:\s+(?:this|that))?\s*[:\-]?\s*(.+)$/i);
+  if (rem && rem[1].trim()) return { kind: 'remember', body: cleanText(rem[1]) };
 
   // 6. Screen / local screenshot capture.
   if (
@@ -1378,9 +1446,12 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   ) {
     return { kind: 'localScreenshot' };
   }
-  if (/(screen|स्क्रीन|screenshot)/.test(low) && /(dekho|padho|kya|batao|kaun|hai)/.test(low)) {
+  if (
+    /(?:screen|स्क्रीन|screenshot)/.test(low) &&
+    (/(dekho|padho|kya|batao|kaun|hai)/.test(low) || /\bwhat(?:'s|\s+is)\s+(?:on\s+)?(?:my\s+)?screen\b/i.test(low))
+  ) {
     const ask = clean
-      .replace(/\b(screen|screenshot|dekho|padho|batao|kaun|kya|hai|par|pe|me)\b/gi, ' ')
+      .replace(/\b(screen|screenshot|dekho|padho|batao|kaun|kya|hai|par|pe|me|what(?:'s|\s+is)|on|my)\b/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     return { kind: 'screen', ask };
@@ -1418,7 +1489,7 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
   }
 
   // 9. Web search.
-  const search = clean.match(/(?:search|google|dhundo|khojo|dhoondo)\s*(?:karo|kar do|karke)?\s*[:\-]?\s*(.+)$/i);
+  const search = clean.match(/(?:search\s+(?:on\s+)?google(?:\s+for)?|(?:search|google|dhundo|khojo|dhoondo)\s*(?:karo|kar do|karke)?)\s*[:\-]?\s*(.+)$/i);
   if (search && search[1].trim()) return { kind: 'search', query: search[1].trim() };
 
   // 9.5. Instant zero-LLM greeting replies ("hello", "hi", "namaste", etc.).

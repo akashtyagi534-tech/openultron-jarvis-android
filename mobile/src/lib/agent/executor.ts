@@ -57,6 +57,7 @@ import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
 import { executeFastScreenCommand } from './visionGrounding';
 import { loadRemoteBridgeConfig, sendRemoteCommand } from '../remote/remoteBridge';
+import { actionEngine, brainEngine } from '../ultra';
 import {
   consumePendingAntigravityPrompt,
   scanIdeasAndBuildPrompt,
@@ -1529,6 +1530,47 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       const isNamaste = /namaste|namaskar|नमस्ते/i.test(intent.text);
       const hello = isNamaste ? 'Namaste' : /morning/i.test(intent.text) ? 'Good morning' : /afternoon/i.test(intent.text) ? 'Good afternoon' : /evening/i.test(intent.text) ? 'Good evening' : 'Hello';
       return { text: `${hello}, ${owner}. Bolo.`, agent: activeAgent };
+    }
+    case 'findPhone': {
+      const res = await actionEngine.findMyPhone();
+      return { text: res.text, agent: 'sentinel' };
+    }
+    case 'navigate': {
+      const res = await actionEngine.navigateToPlace(intent.destination);
+      return { text: res.text, agent: 'spidey' };
+    }
+    case 'dailyReport': {
+      const res = await actionEngine.generateDailyReport();
+      return { text: res.text, agent: 'biz' };
+    }
+    case 'createResume': {
+      const res = await actionEngine.generateResumeDraft();
+      return { text: res.text, agent: 'biz' };
+    }
+    case 'analyzePdf': {
+      const res = await actionEngine.analyzeLatestPdf(intent.query);
+      return { text: res.text, agent: 'hacker' };
+    }
+    case 'screenRecord': {
+      const res = await actionEngine.startScreenRecordingAssist();
+      return { text: res.text, agent: 'vision' };
+    }
+    case 'hiringPoster': {
+      const res = await actionEngine.generateHiringPosterDraft(intent.role);
+      return { text: res.text, agent: 'biz' };
+    }
+    case 'setBrainMode': {
+      const next = brainEngine.setMode(intent.mode);
+      return {
+        text: next === 'privacy'
+          ? 'Offline mode ON. Local commands & offline brain active.'
+          : 'Online mode ON. Cloud AI & live search active.',
+        agent: activeAgent,
+      };
+    }
+    case 'executeRoutine': {
+      const res = await actionEngine.executeSavedRoutine(intent.query);
+      return { text: res.text, agent: activeAgent };
     }
     case 'screen': {
       const r = await readScreen().catch(() => null);
