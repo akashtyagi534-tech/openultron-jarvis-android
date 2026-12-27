@@ -32,6 +32,7 @@ import {
   type RemoteDevice,
 } from './remoteBridge';
 import { RemoteStreamViewer } from '../../components/RemoteStreamViewer';
+import { RemoteBridgeCard } from '../../components/RemoteBridgeCard';
 import { parseCommand } from '../voice/commands';
 import { ChatLineContent } from '../../components/PhoneHud';
 import { saveExtendedPrefs } from '../jarvis-prefs';
@@ -658,5 +659,36 @@ describe('live camera & audio intercom', () => {
   it('renders nothing in RemoteStreamViewer when no stream is active', () => {
     clearRemoteStreamFlags({ camera: true, mic: true });
     expect(renderToStaticMarkup(createElement(RemoteStreamViewer))).toBe('');
+  });
+
+  it('renders transparent single-tap master control in RemoteBridgeCard with granular checkboxes inside details', () => {
+    const offHtml = renderToStaticMarkup(createElement(RemoteBridgeCard));
+    expect(offHtml).toContain('Remote Paired Devices');
+    expect(offHtml).toContain('Enable All &amp; Register');
+    expect(offHtml).toContain('Enables Remote Bridge, Screenshot, GPS, Tasks, Live Camera &amp; Audio Intercom');
+    const detailsStart = offHtml.indexOf('<details');
+    expect(detailsStart).toBeGreaterThan(-1);
+    const detailsHtml = offHtml.slice(detailsStart);
+    expect(detailsHtml).toContain('Enable Remote Bridge');
+    expect(detailsHtml).toContain('Allow Live Camera');
+    expect(detailsHtml).toContain('Allow Audio Intercom');
+    expect(detailsHtml).toContain('Save Custom Settings');
+
+    const activeCfg = applyNewPasscode(
+      {
+        ...defaultRemoteBridgeConfig(),
+        enabled: true,
+        allowScreenshot: true,
+        allowLocation: true,
+        allowTasks: true,
+        allowCamera: true,
+        allowMic: true,
+      },
+      '5566',
+    );
+    memoryStore.set(REMOTE_BRIDGE_STORAGE_KEY, JSON.stringify(activeCfg));
+    const onHtml = renderToStaticMarkup(createElement(RemoteBridgeCard));
+    expect(onHtml).toContain('Disable Remote Bridge');
+    expect(onHtml).toContain('Active: Screenshot · GPS · Tasks · Live Camera · Audio Intercom');
   });
 });

@@ -157,6 +157,7 @@ export function MobileAdvancedExtras(p: Omit<MobileExtrasProps, 'compactMainOnly
         </div>
       </section>
       <OnboardingChecklist />
+      <AlwaysReadyPermissionsCard />
       <SecurityAndSyncSettings />
       <PortalDeviceControlCard />
       <AiControlCard />
@@ -189,7 +190,7 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
           </button>
         </div>
       </section>
-      <AlwaysReadyPermissionsCard />
+      <AlwaysReadyPermissionsCard hideWhenReady />
       <RemoteBridgeCard />
       <UpdatePanel />
       <LanguageField />
@@ -199,12 +200,13 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
 }
 
 // ----------------------------------------------------- always-ready permissions
-function AlwaysReadyPermissionsCard() {
+function AlwaysReadyPermissionsCard({ hideWhenReady = false }: { hideWhenReady?: boolean }) {
   const [status, setStatus] = useState<{
+    checked: boolean;
     accessibility: boolean;
     overlay: boolean;
     batteryUnrestricted: boolean;
-  }>({ accessibility: false, overlay: false, batteryUnrestricted: false });
+  }>({ checked: false, accessibility: false, overlay: false, batteryUnrestricted: false });
 
   const refresh = () => {
     void Promise.all([
@@ -213,6 +215,7 @@ function AlwaysReadyPermissionsCard() {
       UltronAutomation.batteryOptStatus().catch(() => ({ ignoring: false })),
     ]).then(([st, orb, bat]) => {
       setStatus({
+        checked: true,
         accessibility: !!st.accessibility,
         overlay: !!orb.permission,
         batteryUnrestricted: !!bat.ignoring,
@@ -227,6 +230,7 @@ function AlwaysReadyPermissionsCard() {
   }, []);
 
   const allOk = status.accessibility && status.overlay && status.batteryUnrestricted;
+  if (hideWhenReady && (!status.checked || allOk)) return null;
 
   return (
     <section className="mx-sec" aria-label="Always-Ready Permissions">

@@ -65,6 +65,61 @@ export function RemoteBridgeCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleEnableAll = async () => {
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      let next: RemoteBridgeConfig = {
+        ...cfg,
+        enabled: true,
+        allowScreenshot: true,
+        allowLocation: true,
+        allowTasks: true,
+        allowCamera: true,
+        allowMic: true,
+      };
+      if (passInput.trim()) {
+        next = applyNewPasscode(next, passInput);
+        setPassInput('');
+      }
+      if (!next.passcodeHash) {
+        throw new Error('Set a passcode (4+ chars) before enabling Remote Bridge.');
+      }
+      next = saveRemoteBridgeConfig(next);
+      setCfg(next);
+      await syncNativeRemoteBridge(next);
+      if (next.passcodeSalt) {
+        await registerDeviceOnRelay(next);
+        setNotice('Remote Bridge active — Screenshot, GPS, Tasks, Live Camera & Audio Intercom enabled and registered.');
+      } else {
+        setNotice('Remote Bridge enabled locally.');
+      }
+      await refreshStatusAndDevices(next.relayUrl);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisable = async () => {
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      const next = saveRemoteBridgeConfig({ ...cfg, enabled: false });
+      setCfg(next);
+      await syncNativeRemoteBridge(next);
+      setNotice('Remote Bridge disabled and active streams stopped.');
+      await refreshStatusAndDevices(next.relayUrl);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSave = async () => {
     setBusy(true);
     setNotice('');
@@ -83,7 +138,7 @@ export function RemoteBridgeCard() {
       await syncNativeRemoteBridge(next);
       if (next.passcodeSalt) {
         await registerDeviceOnRelay(next);
-        setNotice('Saved and registered on relay.');
+        setNotice('Custom settings saved and registered on relay.');
       } else {
         setNotice('Saved locally.');
       }
@@ -168,6 +223,13 @@ export function RemoteBridgeCard() {
 
   const isOn = cfg.enabled && !!cfg.passcodeHash;
   const isStreamingNow = Boolean(nativeStatus?.cameraStreaming || nativeStatus?.micStreaming);
+  const enabledCapLabels = [
+    cfg.allowScreenshot ? 'Screenshot' : '',
+    cfg.allowLocation ? 'GPS' : '',
+    cfg.allowTasks ? 'Tasks' : '',
+    cfg.allowCamera ? 'Live Camera' : '',
+    cfg.allowMic ? 'Audio Intercom' : '',
+  ].filter(Boolean);
 
   return (
     <section className="mx-sec" aria-label="Remote Paired Devices">
@@ -176,7 +238,7 @@ export function RemoteBridgeCard() {
         <span className={`mx-badge ${isOn ? 'mx-ok' : 'mx-off'}`}>{isOn ? 'Active' : 'OFF'}</span>
       </header>
       <p className="mx-hint">
-        Opt-in paired-device bridge using your own passcode (hashed locally). Only capabilities you turn ON below — camera, microphone, screenshot, location, or safe remote tasks — are shared, with a visible notification and Stop button during live streaming.
+        Opt-in paired-device bridge using your own passcode (hashed locally). Only capabilities you approve — camera, microphone, screenshot, GPS location, and safe remote tasks — are shared, with a visible notification and Stop button during live streaming.
       </p>
 
       <div className="mx-card" style={{ gap: 10, padding: 14 }}>
@@ -200,57 +262,6 @@ export function RemoteBridgeCard() {
               autoComplete="new-password"
               style={{ height: 38, padding: '0 10px', borderRadius: 10, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit', fontSize: 13 }}
             />
-          </label>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '7px 10px', fontSize: 12.5 }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={cfg.enabled}
-              onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
-            />
-            <span>Enable Remote Bridge</span>
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={cfg.allowScreenshot}
-              onChange={(e) => setCfg({ ...cfg, allowScreenshot: e.target.checked })}
-            />
-            <span>Allow Screenshot</span>
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={cfg.allowLocation}
-              onChange={(e) => setCfg({ ...cfg, allowLocation: e.target.checked })}
-            />
-            <span>Allow GPS Location</span>
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={cfg.allowTasks}
-              onChange={(e) => setCfg({ ...cfg, allowTasks: e.target.checked })}
-            />
-            <span>Allow Safe Tasks</span>
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={cfg.allowCamera}
-              onChange={(e) => setCfg({ ...cfg, allowCamera: e.target.checked })}
-            />
-            <span>Allow Live Camera</span>
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <input
-              type="checkbox"
-              checked={cfg.allowMic}
-              onChange={(e) => setCfg({ ...cfg, allowMic: e.target.checked })}
-            />
-            <span>Allow Audio Intercom</span>
           </label>
         </div>
 
@@ -290,22 +301,29 @@ export function RemoteBridgeCard() {
           </div>
         )}
 
-        {cfg.enabled && !cfg.passcodeHash && passInput.trim().length < 4 && (
-          <p className="mx-error" role="alert" style={{ fontSize: 12.5, padding: '8px 10px' }}>
-            Enter a 4+ character passcode and tap Save &amp; Register to start listening.
-          </p>
-        )}
-
         <div className="mx-actions">
-          <button type="button" className="mx-primary" style={{ minHeight: 42, fontSize: 14 }} disabled={busy} onClick={() => void handleSave()}>
-            {busy ? 'Saving…' : 'Save & Register'}
-          </button>
-          {cfg.passcodeHash && (
-            <button type="button" className="mx-secondary" style={{ minHeight: 42, fontSize: 13 }} onClick={() => void handleClearPasscode()}>
-              Clear Passcode
+          {isOn ? (
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ minHeight: 42, fontSize: 14, borderColor: 'rgba(255, 93, 93, 0.55)', color: '#ffb3ad' }}
+              disabled={busy}
+              onClick={() => void handleDisable()}
+            >
+              {busy ? 'Disabling…' : 'Disable Remote Bridge'}
+            </button>
+          ) : (
+            <button type="button" className="mx-primary" style={{ minHeight: 42, fontSize: 14 }} disabled={busy} onClick={() => void handleEnableAll()}>
+              {busy ? 'Enabling…' : 'Enable All & Register'}
             </button>
           )}
         </div>
+
+        <p className="mx-hint" style={{ fontSize: 12, marginTop: -2 }}>
+          {isOn
+            ? `Active: ${enabledCapLabels.length ? enabledCapLabels.join(' · ') : 'Bridge listener only (all capabilities OFF)'}`
+            : 'Enables Remote Bridge, Screenshot, GPS, Tasks, Live Camera & Audio Intercom'}
+        </p>
 
         {notice && <p className="mx-note" style={{ fontSize: 12.5 }}>{notice}</p>}
         {error && <p className="mx-error" style={{ fontSize: 12.5, padding: '8px 10px' }}>{error}</p>}
@@ -314,6 +332,74 @@ export function RemoteBridgeCard() {
           <summary style={{ fontSize: 13.5, minHeight: 38 }}>
             Device ID, Permissions &amp; Paired Devices ({devices.length})
           </summary>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '7px 10px', fontSize: 12.5 }}>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit' }}>
+              <input
+                type="checkbox"
+                checked={cfg.enabled}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
+              />
+              <span>Enable Remote Bridge</span>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit' }}>
+              <input
+                type="checkbox"
+                checked={cfg.allowScreenshot}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, allowScreenshot: e.target.checked })}
+              />
+              <span>Allow Screenshot</span>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit' }}>
+              <input
+                type="checkbox"
+                checked={cfg.allowLocation}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, allowLocation: e.target.checked })}
+              />
+              <span>Allow GPS Location</span>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit' }}>
+              <input
+                type="checkbox"
+                checked={cfg.allowTasks}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, allowTasks: e.target.checked })}
+              />
+              <span>Allow Safe Tasks</span>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit' }}>
+              <input
+                type="checkbox"
+                checked={cfg.allowCamera}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, allowCamera: e.target.checked })}
+              />
+              <span>Allow Live Camera</span>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit' }}>
+              <input
+                type="checkbox"
+                checked={cfg.allowMic}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, allowMic: e.target.checked })}
+              />
+              <span>Allow Audio Intercom</span>
+            </label>
+          </div>
+
+          <div className="mx-actions">
+            <button type="button" className="mx-secondary" style={{ minHeight: 38, fontSize: 12.5 }} disabled={busy} onClick={() => void handleSave()}>
+              {busy ? 'Saving…' : 'Save Custom Settings'}
+            </button>
+            {cfg.passcodeHash && (
+              <button type="button" className="mx-secondary" style={{ minHeight: 38, fontSize: 12.5 }} onClick={() => void handleClearPasscode()}>
+                Clear Passcode
+              </button>
+            )}
+          </div>
 
           <div className="mx-row">
             <span style={{ fontSize: 12, wordBreak: 'break-all' }}>
