@@ -45,6 +45,10 @@ export type RemoteDevice = {
   passcodeSalt: string;
   capabilities: RemoteCapabilities;
   lastSeen?: number;
+  batteryPct?: number | null;
+  charging?: boolean;
+  networkType?: string;
+  telemetryUpdatedAt?: number;
 };
 
 export type RemoteBridgeConfig = {
@@ -59,6 +63,7 @@ export type RemoteBridgeConfig = {
   allowTasks: boolean;
   allowCamera: boolean;
   allowMic: boolean;
+  restartOnBoot: boolean;
   defaultTargetDeviceId: string;
   lastResultAt: number;
 };
@@ -363,6 +368,7 @@ export function defaultRemoteBridgeConfig(): RemoteBridgeConfig {
     allowTasks: false,
     allowCamera: false,
     allowMic: false,
+    restartOnBoot: false,
     defaultTargetDeviceId: '',
     lastResultAt: 0,
   };
@@ -394,6 +400,7 @@ export function loadRemoteBridgeConfig(): RemoteBridgeConfig {
       allowTasks: parsed.allowTasks === true,
       allowCamera: parsed.allowCamera === true,
       allowMic: parsed.allowMic === true,
+      restartOnBoot: parsed.restartOnBoot === true,
       defaultTargetDeviceId: typeof parsed.defaultTargetDeviceId === 'string' ? parsed.defaultTargetDeviceId.trim() : '',
       lastResultAt: typeof parsed.lastResultAt === 'number' && Number.isFinite(parsed.lastResultAt) ? parsed.lastResultAt : 0,
     };
@@ -453,6 +460,7 @@ export async function syncNativeRemoteBridge(cfg: RemoteBridgeConfig): Promise<{
       allowTasks: cfg.allowTasks,
       allowCamera: cfg.allowCamera,
       allowMic: cfg.allowMic,
+      restartOnBoot: cfg.restartOnBoot,
     });
   } catch {
     return { ok: false, running: false };

@@ -30,6 +30,8 @@ export interface ApkInstallerPlugin {
   download(options: { url: string; expectedSha256?: string }): Promise<DownloadResult>;
   /** Opens Android's installer for an APK already in the app's cache. */
   install(options: { path: string }): Promise<void>;
+  /** Opens Android's user-confirmed PackageInstaller.Session flow for an APK already in app cache. */
+  installWithSession?(options: { path: string }): Promise<{ ok: boolean; sessionId?: number }>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (event: DownloadProgressEvent) => void,

@@ -18,6 +18,7 @@ export type RemoteBridgeNativeConfig = {
   allowTasks?: boolean;
   allowCamera?: boolean;
   allowMic?: boolean;
+  restartOnBoot?: boolean;
 };
 
 export type RemoteBridgeNativeStatus = {
@@ -33,6 +34,7 @@ export type RemoteBridgeNativeStatus = {
   cameraLens?: string;
   cameraController?: string;
   micController?: string;
+  restartOnBoot?: boolean;
   deviceModel?: string;
 };
 

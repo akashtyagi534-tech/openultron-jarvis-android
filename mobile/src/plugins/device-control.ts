@@ -71,7 +71,8 @@ export type SystemSettingsTarget =
   | 'accessibility'
   | 'location'
   | 'developer'
-  | 'appInfo';
+  | 'appInfo'
+  | 'autoStart';
 
 export type InstalledAppSummary = {
   name: string;

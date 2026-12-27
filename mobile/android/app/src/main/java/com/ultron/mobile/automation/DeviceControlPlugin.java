@@ -324,6 +324,15 @@ public class DeviceControlPlugin extends Plugin {
                     i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                             .setData(Uri.parse("package:" + target));
                     break;
+                case "autoStart": {
+                    boolean opened = tryOpenVendorAutoStart(getContext());
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("what", "autoStart");
+                    ret.put("fallback", !opened);
+                    call.resolve(ret);
+                    return;
+                }
                 default:
                     i = new Intent(Settings.ACTION_SETTINGS);
                     break;
@@ -345,6 +354,37 @@ public class DeviceControlPlugin extends Plugin {
                 call.reject("Settings open failed: " + e2.getMessage());
             }
         }
+    }
+
+    private static boolean tryOpenVendorAutoStart(android.content.Context ctx) {
+        String[][] candidates = new String[][]{
+                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
+                {"com.letv.android.letvsafe", "com.letv.android.letvsafe.AutobootManageActivity"},
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"},
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"},
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+        };
+        for (String[] pair : candidates) {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new android.content.ComponentName(pair[0], pair[1]));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(ctx.getPackageManager()) != null) {
+                    ctx.startActivity(intent);
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:" + ctx.getPackageName()))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(fallback);
+        return false;
     }
 
     /**

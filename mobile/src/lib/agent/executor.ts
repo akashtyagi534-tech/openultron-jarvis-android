@@ -216,6 +216,7 @@ const SETTINGS_LABELS: Record<SystemSettingsTarget, string> = {
   location: 'Location Settings',
   developer: 'Developer Options',
   appInfo: 'App Info Settings',
+  autoStart: 'AutoStart Settings',
 };
 
 /**

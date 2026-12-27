@@ -8,7 +8,8 @@ import android.util.Log;
 
 /**
  * Restarts RemoteBridgeService after device reboot ONLY when the device owner
- * has already explicitly enabled it and configured their own passcode hash.
+ * has explicitly enabled the bridge, opted into "Restart after reboot", and
+ * configured their own passcode hash.
  */
 public class RemoteBridgeBootReceiver extends BroadcastReceiver {
 
@@ -19,9 +20,10 @@ public class RemoteBridgeBootReceiver extends BroadcastReceiver {
         if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
         SharedPreferences sp = RemoteBridgeService.prefs(context);
         boolean enabled = sp.getBoolean("enabled", false);
+        boolean restartOnBoot = sp.getBoolean("restart_on_boot", false);
         String passcodeHash = sp.getString("passcode_hash", "").trim();
-        if (!enabled || passcodeHash.isEmpty()) {
-            Log.i(TAG, "Skipping RemoteBridgeService restart: not opted in or passcode not set.");
+        if (!enabled || !restartOnBoot || passcodeHash.isEmpty()) {
+            Log.i(TAG, "Skipping RemoteBridgeService restart: disabled, restartOnBoot OFF, or passcode not set.");
             return;
         }
         try {

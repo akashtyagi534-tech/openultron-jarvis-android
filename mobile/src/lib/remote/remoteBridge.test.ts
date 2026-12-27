@@ -37,6 +37,7 @@ import {
 import { RemoteStreamViewer } from '../../components/RemoteStreamViewer';
 import { RemoteBridgeCard } from '../../components/RemoteBridgeCard';
 import { PairedTargetController } from '../../components/PairedTargetController';
+import { SetupGateModal } from '../../components/SetupGateModal';
 import { parseCommand } from '../voice/commands';
 import { ChatLineContent } from '../../components/PhoneHud';
 import { saveExtendedPrefs } from '../jarvis-prefs';
@@ -894,5 +895,81 @@ describe('fleet batch jobs & controller report', () => {
     expect(html).toContain('Total 1 · Done 1 · Pending 0 · Failed 0');
     expect(html).toContain('Screenshot captured.');
     expect(html).toContain('Maps Link');
+  });
+
+  it('defaults restartOnBoot to false, renders telemetry badges, and renders skippable SetupGateModal', () => {
+    const def = defaultRemoteBridgeConfig();
+    expect(def.restartOnBoot).toBe(false);
+    expect(def.enabled).toBe(false);
+    expect(def.allowCamera).toBe(false);
+    expect(def.allowMic).toBe(false);
+
+    const cardHtml = renderToStaticMarkup(createElement(RemoteBridgeCard));
+    expect(cardHtml).toContain('Remote Paired Devices');
+    expect(cardHtml).toContain('Restart after reboot');
+
+    const ctrlHtml = renderToStaticMarkup(
+      createElement(PairedTargetController, {
+        initialDevices: [
+          {
+            deviceId: 'jarvis-t1',
+            name: 'Redmi Note 13',
+            passcodeSalt: 'salt1',
+            capabilities: { screenshot: true, location: true, tasks: true, camera: true, mic: true },
+            lastSeen: Date.now(),
+            batteryPct: 84,
+            charging: true,
+            networkType: 'wifi',
+          },
+          {
+            deviceId: 'jarvis-t2',
+            name: 'Vivo V29',
+            passcodeSalt: 'salt2',
+            capabilities: { screenshot: true, location: true, tasks: true, camera: true, mic: true },
+            lastSeen: Date.now() - 10_000,
+            batteryPct: 42,
+            charging: false,
+            networkType: 'mobile',
+          },
+        ],
+      }),
+    );
+    expect(ctrlHtml).toContain('84%⚡');
+    expect(ctrlHtml).toContain('Wi-Fi');
+    expect(ctrlHtml).toContain('42%');
+    expect(ctrlHtml).toContain('Mobile');
+
+    const gateHtml = renderToStaticMarkup(
+      createElement(SetupGateModal, {
+        forceOpen: true,
+        initialStatus: {
+          checked: true,
+          accessibility: false,
+          overlay: false,
+          batteryUnrestricted: false,
+          sdkInt: 34,
+        },
+      }),
+    );
+    expect(gateHtml).toContain('Optional Permission Setup');
+    expect(gateHtml).toContain('Skip / Later');
+    expect(gateHtml).toContain('Android 13+ Restricted Settings');
+    expect(gateHtml).toContain('Open App Info');
+    expect(gateHtml).toContain('Allow AutoStart (optional)');
+    expect(gateHtml).toContain('Remote Paired Devices');
+
+    const doneGateHtml = renderToStaticMarkup(
+      createElement(SetupGateModal, {
+        forceOpen: true,
+        initialStatus: {
+          checked: true,
+          accessibility: true,
+          overlay: true,
+          batteryUnrestricted: true,
+          sdkInt: 34,
+        },
+      }),
+    );
+    expect(doneGateHtml).toBe('');
   });
 });

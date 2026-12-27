@@ -35,6 +35,7 @@ import {
 import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileAdvancedExtras, MobileExtras } from '../components/MobileExtras';
 import { GitHubRepoRegistryDialog, OPEN_REPO_DIALOG_EVENT } from '../components/GitHubRepoRegistryDialog';
+import { SetupGateModal } from '../components/SetupGateModal';
 import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
 import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
@@ -2948,6 +2949,7 @@ export function UltronPage() {
       </>
       )}
 
+      {onPhone() && !setup && !scan && <SetupGateModal />}
       {repoDialog && <GitHubRepoRegistryDialog onClose={() => setRepoDialog(false)} />}
 
       {actions && (

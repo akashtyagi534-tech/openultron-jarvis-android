@@ -27,6 +27,15 @@ const BATCH_POLL_MS = 2500;
 const MAX_BATCH_POLLS = 14;
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+function formatNetworkLabel(net?: string): string {
+  const low = (net || '').trim().toLowerCase();
+  if (low === 'wifi') return 'Wi-Fi';
+  if (low === 'mobile') return 'Mobile';
+  if (low === 'ethernet') return 'Ethernet';
+  if (low === 'offline') return 'Offline';
+  return low ? low.toUpperCase() : '';
+}
+
 function formatLastSeen(ts?: number): string {
   if (!ts) return 'Offline';
   const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -322,6 +331,8 @@ export function PairedTargetController({
                   </b>
                   <small style={{ fontSize: 10.5, opacity: 0.78 }}>
                     {online ? '● Online' : '○ Idle'} · {formatLastSeen(d.lastSeen)}
+                    {typeof d.batteryPct === 'number' ? ` · ${d.batteryPct}%${d.charging ? '⚡' : ''}` : ''}
+                    {formatNetworkLabel(d.networkType) ? ` · ${formatNetworkLabel(d.networkType)}` : ''}
                   </small>
                 </div>
                 {isTarget ? (

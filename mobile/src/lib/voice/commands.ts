@@ -160,7 +160,8 @@ export type Intent =
         | 'apps'
         | 'accessibility'
         | 'location'
-        | 'developer';
+        | 'developer'
+        | 'autoStart';
     }
   | { kind: 'igSkill'; skill: IgSkillId; input: string }
   | { kind: 'file'; action: 'list' | 'open' | 'details' | 'compress' | 'delete' | 'undo'; name?: string }

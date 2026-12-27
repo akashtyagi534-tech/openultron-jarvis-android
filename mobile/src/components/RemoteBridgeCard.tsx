@@ -411,6 +411,15 @@ export function RemoteBridgeCard() {
               />
               <span>Allow Audio Intercom</span>
             </label>
+            <label style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 7, color: 'inherit', gridColumn: '1 / -1' }}>
+              <input
+                type="checkbox"
+                checked={cfg.restartOnBoot}
+                style={{ width: 16, height: 16 }}
+                onChange={(e) => setCfg({ ...cfg, restartOnBoot: e.target.checked })}
+              />
+              <span>Restart after reboot (keeps visible notification &amp; Stop button)</span>
+            </label>
           </div>
 
           <div className="mx-actions">
@@ -508,7 +517,10 @@ export function RemoteBridgeCard() {
                           ))}
                       </div>
                       <p style={{ fontSize: 11.5 }}>
-                        {d.deviceId} · Shot: {d.capabilities.screenshot ? 'ON' : 'OFF'} · GPS:{' '}
+                        {d.deviceId}
+                        {typeof d.batteryPct === 'number' ? ` · ${d.batteryPct}%${d.charging ? '⚡' : ''}` : ''}
+                        {d.networkType ? ` · ${d.networkType.toUpperCase()}` : ''} · Shot:{' '}
+                        {d.capabilities.screenshot ? 'ON' : 'OFF'} · GPS:{' '}
                         {d.capabilities.location ? 'ON' : 'OFF'} · Tasks: {d.capabilities.tasks ? 'ON' : 'OFF'} · Cam:{' '}
                         {d.capabilities.camera ? 'ON' : 'OFF'} · Mic: {d.capabilities.mic ? 'ON' : 'OFF'}
                       </p>

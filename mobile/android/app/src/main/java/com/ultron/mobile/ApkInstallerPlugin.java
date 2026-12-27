@@ -1,8 +1,10 @@
 package com.ultron.mobile;
 
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -18,8 +20,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -247,6 +251,85 @@ public class ApkInstallerPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Could not open the installer.", e);
         }
+    }
+
+    /**
+     * Optional PackageInstaller.Session-based installer helper.
+     * Always triggers Android's standard user-confirmation prompt via
+     * ApkInstallResultReceiver (STATUS_PENDING_USER_ACTION -> startActivity).
+     */
+    @PluginMethod
+    public void installWithSession(PluginCall call) {
+        String path = call.getString("path");
+        if (path == null) {
+            call.reject("No APK path given.");
+            return;
+        }
+        worker.execute(() -> {
+            PackageInstaller.Session session = null;
+            try {
+                Context ctx = getContext();
+                File file = new File(path);
+                String cache = ctx.getCacheDir().getCanonicalPath();
+                if (!file.getCanonicalPath().startsWith(cache + File.separator)) {
+                    call.reject("The update file must be in the app's cache.");
+                    return;
+                }
+                if (!file.exists() || file.length() == 0) {
+                    call.reject("The update file is missing.");
+                    return;
+                }
+                PackageManager pm = ctx.getPackageManager();
+                PackageInfo archive = pm.getPackageArchiveInfo(file.getAbsolutePath(), 0);
+                if (archive == null || !ctx.getPackageName().equals(archive.packageName)) {
+                    call.reject("The update file is not a valid package for Ultron.");
+                    return;
+                }
+                if (!pm.canRequestPackageInstalls()) {
+                    openUnknownSourcesSettings();
+                    call.reject(
+                            "Allow \"Install unknown apps\" for Ultron, then tap Install Now.",
+                            "NEEDS_PERMISSION"
+                    );
+                    return;
+                }
+
+                PackageInstaller installer = pm.getPackageInstaller();
+                PackageInstaller.SessionParams params =
+                        new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(ctx.getPackageName());
+                int sessionId = installer.createSession(params);
+                session = installer.openSession(sessionId);
+
+                try (InputStream in = new BufferedInputStream(new FileInputStream(file));
+                     OutputStream out = session.openWrite("ultron-update.apk", 0, file.length())) {
+                    byte[] buf = new byte[BUFFER_SIZE];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    session.fsync(out);
+                }
+
+                Intent statusIntent = new Intent(ctx, ApkInstallResultReceiver.class);
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                        | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
+                PendingIntent pi = PendingIntent.getBroadcast(ctx, sessionId, statusIntent, flags);
+                session.commit(pi.getIntentSender());
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("sessionId", sessionId);
+                call.resolve(ret);
+            } catch (Exception e) {
+                if (session != null) {
+                    try {
+                        session.abandon();
+                    } catch (Exception ignored) {
+                    }
+                }
+                call.reject(e.getMessage() == null ? "Session installer failed." : e.getMessage(), e);
+            }
+        });
     }
 
     private void openUnknownSourcesSettings() {

@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
@@ -27,6 +28,10 @@ import android.media.AudioRecord;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaRecorder;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -203,6 +208,8 @@ public class RemoteBridgeService extends Service {
     private ScheduledExecutorService scheduler;
     private ExecutorService worker;
     private ExecutorService streamUploadExecutor;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int alertSeq = 0;
 
@@ -241,6 +248,74 @@ public class RemoteBridgeService extends Service {
         worker = Executors.newSingleThreadExecutor();
         scheduler = Executors.newSingleThreadScheduledExecutor();
         streamUploadExecutor = Executors.newFixedThreadPool(2);
+        registerNetworkCallback();
+    }
+
+    private void registerNetworkCallback() {
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(@NonNull Network network) {
+                    if (!running || scheduler == null || scheduler.isShutdown()) return;
+                    scheduler.execute(() -> {
+                        try {
+                            pollOnce();
+                        } catch (Exception e) {
+                            Log.w(TAG, "Reconnect poll error: " + e.getMessage());
+                        }
+                    });
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception e) {
+            Log.w(TAG, "NetworkCallback registration failed: " + e.getMessage());
+        }
+    }
+
+    private String readNetworkType() {
+        try {
+            ConnectivityManager cm = connectivityManager != null
+                    ? connectivityManager
+                    : (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "unknown";
+            Network active = cm.getActiveNetwork();
+            if (active == null) return "offline";
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return "offline";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "wifi";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "mobile";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "ethernet";
+            return "other";
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+    private int readBatteryPct() {
+        try {
+            Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat == null) return -1;
+            int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (level < 0 || scale <= 0) return -1;
+            return Math.max(0, Math.min(100, Math.round((level * 100f) / scale)));
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private boolean isCharging() {
+        try {
+            Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat == null) return false;
+            int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            return status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @Override
@@ -299,9 +374,18 @@ public class RemoteBridgeService extends Service {
         if (relayUrl.isEmpty() || deviceId.isEmpty() || localHash.isEmpty()) return;
 
         String encodedId = URLEncoder.encode(deviceId, "UTF-8");
-        String body = httpGet(relayUrl + "/relay/poll?deviceId=" + encodedId, 8000);
+        int batteryPct = readBatteryPct();
+        boolean charging = isCharging();
+        String networkType = readNetworkType();
+        StringBuilder qs = new StringBuilder("deviceId=").append(encodedId)
+                .append("&charging=").append(charging ? "true" : "false")
+                .append("&networkType=").append(URLEncoder.encode(networkType, "UTF-8"));
+        if (batteryPct >= 0) {
+            qs.append("&batteryPct=").append(batteryPct);
+        }
+        String body = httpGet(relayUrl + "/relay/poll?" + qs, 8000);
         if (body == null || body.isEmpty()) {
-            body = httpGet(relayUrl + "/relay/commands/poll?deviceId=" + encodedId, 8000);
+            body = httpGet(relayUrl + "/relay/commands/poll?" + qs, 8000);
         }
         if (body == null || body.isEmpty()) return;
 
@@ -1417,7 +1501,7 @@ public class RemoteBridgeService extends Service {
         NotificationChannel main = new NotificationChannel(CHANNEL_ID, "Remote Paired-Device Bridge", NotificationManager.IMPORTANCE_LOW);
         main.setDescription("Shown while paired-device remote requests are turned on.");
         nm.createNotificationChannel(main);
-        NotificationChannel stream = new NotificationChannel(STREAM_CHANNEL_ID, "Live Camera & Audio Intercom", NotificationManager.IMPORTANCE_DEFAULT);
+        NotificationChannel stream = new NotificationChannel(STREAM_CHANNEL_ID, "Live Camera & Audio Intercom", NotificationManager.IMPORTANCE_HIGH);
         stream.setDescription("Shown unmistakably whenever your camera or microphone is being shared with a paired device.");
         stream.setSound(null, null);
         nm.createNotificationChannel(stream);
@@ -1527,6 +1611,13 @@ public class RemoteBridgeService extends Service {
         running = false;
         stopCameraStream(false);
         stopMicStream(false);
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+            networkCallback = null;
+        }
         if (instance == this) instance = null;
         if (scheduler != null) scheduler.shutdownNow();
         if (worker != null) worker.shutdownNow();

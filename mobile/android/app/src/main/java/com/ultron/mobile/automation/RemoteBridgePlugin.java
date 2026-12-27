@@ -84,6 +84,7 @@ public class RemoteBridgePlugin extends Plugin {
             if (data.has("allowTasks") && !data.isNull("allowTasks")) ed.putBoolean("allow_tasks", Boolean.TRUE.equals(call.getBoolean("allowTasks", false)));
             if (data.has("allowCamera") && !data.isNull("allowCamera")) ed.putBoolean("allow_camera", Boolean.TRUE.equals(call.getBoolean("allowCamera", false)));
             if (data.has("allowMic") && !data.isNull("allowMic")) ed.putBoolean("allow_mic", Boolean.TRUE.equals(call.getBoolean("allowMic", false)));
+            if (data.has("restartOnBoot") && !data.isNull("restartOnBoot")) ed.putBoolean("restart_on_boot", Boolean.TRUE.equals(call.getBoolean("restartOnBoot", false)));
         }
         ed.apply();
 
@@ -136,6 +137,7 @@ public class RemoteBridgePlugin extends Plugin {
         ret.put("cameraLens", RemoteBridgeService.getActiveCameraLens());
         ret.put("cameraController", RemoteBridgeService.getCameraControllerName());
         ret.put("micController", RemoteBridgeService.getMicControllerName());
+        ret.put("restartOnBoot", sp.getBoolean("restart_on_boot", false));
         ret.put("deviceModel", resolveDeviceModel());
         call.resolve(ret);
     }
