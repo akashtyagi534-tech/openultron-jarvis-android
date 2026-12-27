@@ -1629,6 +1629,11 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       if (!intent.text) return { text: `Bolo ${loadExtendedPrefs().ownerTitle || 'Boss'}.`, agent: activeAgent };
       const grounded = answerGroundedToolFollowUp(intent.text);
       if (grounded) return { text: grounded, agent: activeAgent };
+      if (brainEngine.isMultiStepGoal(intent.text)) {
+        deps.onStatus?.('Planning & executing multi-step goal…');
+        const goalRun = await brainEngine.executeGoalPlan(intent.text);
+        return { text: goalRun.report, agent: activeAgent };
+      }
       const aname = loadJarvisSettings().assistantName;
       let cleanText = '';
       let action = null;

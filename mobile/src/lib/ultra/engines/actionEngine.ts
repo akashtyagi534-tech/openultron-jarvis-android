@@ -15,7 +15,17 @@ import {
   monthlyExpenseTotal,
   todayIsoDate,
 } from '../../personal/assistantStore';
-import { listRoutines } from '../../routines/scheduler';
+import { listRoutines, saveRoutine } from '../../routines/scheduler';
+import { remember, recall } from '../../memory/brain';
+import {
+  buildGoogleMapsUrl,
+  fetchBatchReport,
+  listBatchJobs,
+  listPairedDevices,
+  loadRemoteBridgeConfig,
+  startFleetBatchJob,
+  type BatchAction,
+} from '../../remote/remoteBridge';
 
 const PLACES_KEY = 'jarvis.ultra.places.v1';
 
@@ -260,6 +270,275 @@ export async function executeSavedRoutine(query?: string): Promise<{ text: strin
   return { text: `Executing routine: ${hit.label || hit.command}` };
 }
 
+function parseScheduleTimeFromText(text: string): { hour: number; minute: number } {
+  const m = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(?:am|pm|baje)?\b/i);
+  if (!m) return { hour: 9, minute: 0 };
+  let hour = Math.max(0, Math.min(23, Number(m[1])));
+  const minute = m[2] ? Math.max(0, Math.min(59, Number(m[2]))) : 0;
+  if (/\bpm\b/i.test(m[0]) && hour < 12) hour += 12;
+  if (/\bam\b/i.test(m[0]) && hour === 12) hour = 0;
+  return { hour, minute };
+}
+
+/** Builds a concrete daily task plan, saves it offline, and schedules a daily routine. */
+export async function scheduleDailyPlanTask(goal: string): Promise<{
+  text: string;
+  fileName: string;
+  routineId: string;
+  scheduleTime: string;
+}> {
+  const date = todayIsoDate();
+  const { hour, minute } = parseScheduleTimeFromText(goal);
+  const hh = String(hour).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
+  const scheduleTime = `${hh}:${mm}`;
+  const openTodos = loadTodos().filter((t) => !t.done);
+  const planLines = [
+    `Daily Action Plan — ${date} (Scheduled ${scheduleTime})`,
+    `Goal: ${goal.trim()}`,
+    '',
+    ...(openTodos.length
+      ? openTodos.slice(0, 8).map((t, i) => `${i + 1}. [ ] ${t.text}`)
+      : ['1. [ ] Review priority goals & messages', '2. [ ] Run device/fleet check', '3. [ ] Wrap up daily summary']),
+  ];
+  const fileName = `daily-plan-${date}.txt`;
+  await saveOfflineText(fileName, planLines.join('\n')).catch(() => undefined);
+  const routine = await saveRoutine({
+    label: `Daily Plan (${scheduleTime})`,
+    command: 'daily report',
+    hour,
+    minute,
+    recurrence: 'daily',
+    enabled: true,
+  });
+  return {
+    fileName,
+    routineId: routine.id,
+    scheduleTime,
+    text: `Plan saved (${fileName}) & scheduled daily at ${scheduleTime} (${openTodos.length} pending tasks).`,
+  };
+}
+
+export type GoalActionStepInput = {
+  kind:
+    | 'fleet_batch'
+    | 'fleet_report'
+    | 'daily_report'
+    | 'schedule_plan'
+    | 'find_phone'
+    | 'navigate'
+    | 'open_app'
+    | 'memory_save'
+    | 'memory_recall'
+    | 'routine'
+    | 'pdf_analyze'
+    | 'hiring_poster'
+    | 'resume'
+    | 'info_lookup'
+    | 'draft_message'
+    | 'generic_step';
+  title: string;
+  input: string;
+};
+
+export type GoalActionContext = {
+  goal: string;
+  prevOutputs: string[];
+  passcode?: string;
+  relayUrl?: string;
+  lastBatchJobId?: string;
+  setLastBatchJobId?: (jobId: string) => void;
+};
+
+const KNOWN_OPEN_APPS: Record<string, Parameters<typeof UltronAutomation.openApp>[0]['app']> = {
+  whatsapp: 'whatsapp',
+  youtube: 'youtube',
+  gmail: 'gmail',
+  instagram: 'instagram',
+  gemini: 'gemini',
+  chatgpt: 'chatgpt',
+  antigem: 'antigem',
+};
+
+function inferBatchAction(text: string): BatchAction {
+  const low = text.toLowerCase();
+  if (/location|gps|kaha|kahan/.test(low)) return 'location';
+  if (/camera\s+off/.test(low)) return 'camera_off';
+  if (/camera|cam/.test(low)) return 'camera_on';
+  if (/mic\s+off/.test(low)) return 'mic_off';
+  if (/mic|audio/.test(low)) return 'mic_on';
+  if (/screenshot|screen\s*shot|photo|pic/.test(low)) return 'screenshot';
+  return 'task';
+}
+
+export async function runGoalAction(
+  step: GoalActionStepInput,
+  ctx: GoalActionContext,
+): Promise<{ ok: boolean; text: string }> {
+  try {
+    switch (step.kind) {
+      case 'fleet_batch': {
+        const cfg = loadRemoteBridgeConfig();
+        const relayUrl = (ctx.relayUrl || cfg.relayUrl).trim();
+        const action = inferBatchAction(`${step.input} ${ctx.goal}`);
+        const devices = await listPairedDevices(relayUrl).catch(() => []);
+        const others = devices.filter((d) => d.deviceId !== cfg.deviceId);
+        if (!others.length) {
+          return {
+            ok: false,
+            text: 'No other paired devices registered on relay. Enable Remote Paired Devices on target phones first.',
+          };
+        }
+        const wantsSchedule = /\b(?:3(?::00)?\s*(?:am|baje)|daily|roz|schedule)\b/i.test(ctx.goal);
+        if (wantsSchedule) {
+          const started = await startFleetBatchJob(
+            {
+              action,
+              targetIds: 'all',
+              scheduledAt: 'daily:03:00',
+              devices,
+            },
+            { ...cfg, relayUrl },
+          );
+          ctx.setLastBatchJobId?.(started.jobId);
+          return {
+            ok: true,
+            text: `Scheduled fleet ${action} job ${started.jobId} for daily 03:00 IST (${started.total} devices; requires signed controller dispatch when due).`,
+          };
+        }
+        const pin = (ctx.passcode || '').trim();
+        if (pin.length < 4) {
+          return {
+            ok: false,
+            text: `${others.length} paired device(s) found (${others.map((d) => d.name).join(', ')}). Open Fleet Controller and enter the target passcode to dispatch signed ${action} batch.`,
+          };
+        }
+        const started = await startFleetBatchJob(
+          {
+            action,
+            passcode: pin,
+            targetIds: 'all',
+            devices,
+            ...(action === 'task' ? { payload: { remoteTask: ctx.goal } } : {}),
+          },
+          { ...cfg, relayUrl },
+        );
+        ctx.setLastBatchJobId?.(started.jobId);
+        return {
+          ok: true,
+          text: `Fleet batch ${started.jobId} dispatched (${action} → ${started.total} devices, ${started.pending} pending).`,
+        };
+      }
+      case 'fleet_report': {
+        const cfg = loadRemoteBridgeConfig();
+        const relayUrl = (ctx.relayUrl || cfg.relayUrl).trim();
+        let jobId = ctx.lastBatchJobId || '';
+        if (!jobId) {
+          const jobs = await listBatchJobs(relayUrl, fetch, 5).catch(() => []);
+          jobId = jobs[0]?.jobId ?? '';
+        }
+        if (!jobId) {
+          return {
+            ok: false,
+            text: 'No fleet batch job found yet to report on.',
+          };
+        }
+        const report = await fetchBatchReport(relayUrl, jobId);
+        const rows = report.devices.map((d) => {
+          const loc = d.location ? ` · ${buildGoogleMapsUrl(d.location.latitude, d.location.longitude)}` : '';
+          return `${d.deviceName}: ${d.status}${d.statusText ? ` (${d.statusText})` : ''}${loc}`;
+        });
+        return {
+          ok: true,
+          text: `Batch ${report.jobId} [${report.status}] — total ${report.total}, done ${report.completed}, pending ${report.pending}, failed ${report.failed}${rows.length ? `\n${rows.join('\n')}` : ''}`,
+        };
+      }
+      case 'daily_report': {
+        const res = await generateDailyReport();
+        return { ok: true, text: res.text };
+      }
+      case 'schedule_plan': {
+        const res = await scheduleDailyPlanTask(ctx.goal);
+        return { ok: true, text: res.text };
+      }
+      case 'find_phone': {
+        const res = await findMyPhone();
+        return { ok: res.alerted, text: res.text };
+      }
+      case 'navigate': {
+        const dest = step.input.replace(/\b(?:navigate|route|directions?|maps?|jao|le\s*chalo|to|pe|par)\b/gi, ' ').trim() || 'office';
+        const res = await navigateToPlace(dest);
+        return { ok: true, text: res.text };
+      }
+      case 'open_app': {
+        const low = step.input.toLowerCase();
+        const matched = Object.keys(KNOWN_OPEN_APPS).find((k) => low.includes(k));
+        if (!matched) return { ok: false, text: `App not recognized in "${step.input}".` };
+        await UltronAutomation.openApp({ app: KNOWN_OPEN_APPS[matched] });
+        return { ok: true, text: `Opened ${matched}.` };
+      }
+      case 'memory_save': {
+        const summary = ctx.prevOutputs.length
+          ? `${ctx.goal} -> ${ctx.prevOutputs.join(' | ').slice(0, 420)}`
+          : step.input || ctx.goal;
+        await remember({ kind: 'rule', title: ctx.goal.slice(0, 80), body: summary }).catch(() => undefined);
+        return { ok: true, text: 'Saved execution summary to memory.' };
+      }
+      case 'memory_recall': {
+        const hits = await recall(step.input || ctx.goal).catch(() => []);
+        return {
+          ok: hits.length > 0,
+          text: hits.length
+            ? `Found ${hits.length} memory match(es): ${hits.slice(0, 2).map((h) => h.title).join('; ')}`
+            : 'No matching memory entries found.',
+        };
+      }
+      case 'routine': {
+        const res = await executeSavedRoutine(step.input);
+        return { ok: !res.text.includes('nahi mila'), text: res.text };
+      }
+      case 'pdf_analyze': {
+        const res = await analyzeLatestPdf(step.input);
+        return { ok: !res.text.includes('nahi mila'), text: res.text };
+      }
+      case 'hiring_poster': {
+        const res = await generateHiringPosterDraft(step.input || 'Security Guard');
+        return { ok: true, text: res.text };
+      }
+      case 'resume': {
+        const res = await generateResumeDraft();
+        return { ok: true, text: res.text };
+      }
+      case 'draft_message': {
+        const fileName = `draft-${todayIsoDate()}.txt`;
+        await saveOfflineText(fileName, step.input || ctx.goal).catch(() => undefined);
+        return {
+          ok: true,
+          text: `Draft saved (${fileName}). Outbound sending paused for Sentinel confirmation.`,
+        };
+      }
+      case 'info_lookup':
+      case 'generic_step': {
+        const hits = await recall(step.input || ctx.goal).catch(() => []);
+        if (hits.length) {
+          return {
+            ok: true,
+            text: `Matched local context: ${hits[0].title} — ${hits[0].body.slice(0, 140)}`,
+          };
+        }
+        const fileName = `task-note-${todayIsoDate()}.txt`;
+        await saveOfflineText(fileName, `${step.title}\n${step.input || ctx.goal}`).catch(() => undefined);
+        return {
+          ok: true,
+          text: `Captured action note for "${step.input || step.title}" (${fileName}).`,
+        };
+      }
+    }
+  } catch (e) {
+    return { ok: false, text: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export const actionEngine = {
   id: 'action' as const,
   name: 'Action Engine',
@@ -271,4 +550,6 @@ export const actionEngine = {
   generateHiringPosterDraft,
   startScreenRecordingAssist,
   executeSavedRoutine,
+  scheduleDailyPlanTask,
+  runGoalAction,
 };

@@ -88,6 +88,75 @@ export type SignedRemoteCommand = {
   micAction?: RemoteMicAction;
   streamKeyHash?: string;
   remoteTask: string;
+  batchJobId?: string;
+};
+
+export type BatchAction =
+  | 'screenshot'
+  | 'location'
+  | 'task'
+  | 'camera_on'
+  | 'camera_off'
+  | 'mic_on'
+  | 'mic_off';
+
+export type BatchDeviceReport = {
+  deviceId: string;
+  deviceName: string;
+  commandId?: string | null;
+  status: 'pending' | 'completed' | 'failed' | 'awaiting_auth';
+  ok: boolean;
+  statusText: string;
+  location?: RemoteLocation | null;
+  imageBase64?: string | null;
+  completedAt: number;
+};
+
+export type BatchJobStartResponse = {
+  ok: boolean;
+  jobId: string;
+  action: BatchAction | string;
+  status: string;
+  scheduledAt?: string | null;
+  nextRunAtMs?: number | null;
+  commandIds: string[];
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
+};
+
+export type BatchJobReport = {
+  ok: boolean;
+  jobId: string;
+  action: string;
+  status: string;
+  scheduledAt?: string | null;
+  timezone?: string;
+  recurringDaily?: boolean;
+  nextRunAtMs?: number | null;
+  lastTriggeredAt?: number | null;
+  createdAt?: number;
+  updatedAt?: number;
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
+  devices: BatchDeviceReport[];
+};
+
+export type BatchJobSummary = {
+  jobId: string;
+  action: string;
+  status: string;
+  scheduledAt?: string | null;
+  recurringDaily?: boolean;
+  nextRunAtMs?: number | null;
+  createdAt?: number;
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
 };
 
 export type RemoteStreamFrame = {
@@ -521,6 +590,7 @@ export function signCommandPayload(opts: {
   cameraAction?: RemoteCameraAction;
   micAction?: RemoteMicAction;
   remoteTask: string;
+  batchJobId?: string;
   commandId?: string;
   nonce?: string;
   timestamp?: number;
@@ -534,6 +604,7 @@ export function signCommandPayload(opts: {
   const authSignature = sha256Hex(`${proofHash}:${commandId}:${timestamp}:${nonce}`);
   const needsStreamKey = cameraAction === 'front' || cameraAction === 'back' || micAction === 'on';
   const streamKeyHash = needsStreamKey ? sha256Hex(deriveStreamKey(proofHash, commandId)) : '';
+  const batchJobId = opts.batchJobId?.trim() || '';
   return {
     commandId,
     targetDeviceId: opts.targetDevice.deviceId,
@@ -548,6 +619,7 @@ export function signCommandPayload(opts: {
     ...(micAction ? { micAction } : {}),
     ...(streamKeyHash ? { streamKeyHash } : {}),
     remoteTask: opts.remoteTask.trim(),
+    ...(batchJobId ? { batchJobId } : {}),
   };
 }
 
@@ -738,6 +810,157 @@ export async function pollRemoteResults(
   if (!res.ok) return [];
   const json = (await res.json()) as { results?: RemoteCompletedEntry[] };
   return Array.isArray(json.results) ? json.results : [];
+}
+
+// --------------------------------------------------- fleet batch job helpers
+
+function mapBatchActionFields(
+  action: BatchAction,
+  payload?: Record<string, unknown>,
+): {
+  screenshot: boolean;
+  location: boolean;
+  cameraAction?: RemoteCameraAction;
+  micAction?: RemoteMicAction;
+  remoteTask: string;
+} {
+  switch (action) {
+    case 'screenshot':
+      return { screenshot: true, location: false, remoteTask: '' };
+    case 'location':
+      return { screenshot: false, location: true, remoteTask: '' };
+    case 'camera_on':
+      return {
+        screenshot: false,
+        location: false,
+        cameraAction: payload?.lens === 'front' ? 'front' : 'back',
+        remoteTask: '',
+      };
+    case 'camera_off':
+      return { screenshot: false, location: false, cameraAction: 'off', remoteTask: '' };
+    case 'mic_on':
+      return { screenshot: false, location: false, micAction: 'on', remoteTask: '' };
+    case 'mic_off':
+      return { screenshot: false, location: false, micAction: 'off', remoteTask: '' };
+    case 'task':
+      return {
+        screenshot: false,
+        location: false,
+        remoteTask: String(payload?.remoteTask ?? payload?.task ?? '').trim(),
+      };
+  }
+}
+
+/**
+ * Starts or schedules a Fleet Batch job across paired devices on the Railway relay.
+ * - For immediate runs, signs one `SignedRemoteCommand` per target using the in-memory
+ *   passcode (never persisted, never transmitted in plaintext) and tags each command
+ *   with `batchJobId`.
+ * - For scheduled runs (`scheduledAt`, e.g. `"daily:03:00"` IST), never sends plaintext
+ *   passcodes or pre-signed replayable commands; targets are marked scheduled until
+ *   the controller dispatches with target authentication when due.
+ */
+export async function startFleetBatchJob(
+  opts: {
+    action: BatchAction;
+    passcode?: string;
+    targetIds?: 'all' | string[];
+    payload?: Record<string, unknown>;
+    scheduledAt?: string;
+    devices?: RemoteDevice[];
+    jobId?: string;
+  },
+  cfg: RemoteBridgeConfig = loadRemoteBridgeConfig(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<BatchJobStartResponse> {
+  const scheduledAt = opts.scheduledAt?.trim() || '';
+  const isScheduled = Boolean(scheduledAt);
+  const pin = (opts.passcode ?? '').trim();
+  if (!isScheduled && pin.length < 4) {
+    throw new Error('Enter the target device passcode (4+ chars) to dispatch a fleet batch job.');
+  }
+
+  const allDevices = opts.devices ?? (await listPairedDevices(cfg.relayUrl, fetchImpl));
+  const targetIds = opts.targetIds ?? 'all';
+  const targets =
+    targetIds === 'all'
+      ? allDevices.filter((d) => d.deviceId !== cfg.deviceId)
+      : targetIds
+          .map((tid) => allDevices.find((d) => d.deviceId === tid))
+          .filter((d): d is RemoteDevice => Boolean(d));
+
+  if (!targets.length) {
+    throw new Error('No paired target devices found for fleet batch job.');
+  }
+
+  const jobId = opts.jobId?.trim() || `batch-${randomHex(6)}`;
+  const actionFields = mapBatchActionFields(opts.action, opts.payload);
+  const signedCommands: SignedRemoteCommand[] = isScheduled
+    ? []
+    : targets.map((targetDevice) =>
+        signCommandPayload({
+          targetDevice,
+          controllerDeviceId: cfg.deviceId,
+          controllerName: cfg.deviceName,
+          passcode: pin,
+          screenshot: actionFields.screenshot,
+          location: actionFields.location,
+          ...(actionFields.cameraAction ? { cameraAction: actionFields.cameraAction } : {}),
+          ...(actionFields.micAction ? { micAction: actionFields.micAction } : {}),
+          remoteTask: actionFields.remoteTask,
+          batchJobId: jobId,
+        }),
+      );
+
+  const url = `${cleanRelayUrl(cfg.relayUrl)}/relay/batch/start`;
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jobId,
+      action: opts.action,
+      payload: opts.payload ?? {},
+      targetIds: targetIds === 'all' ? 'all' : targets.map((t) => t.deviceId),
+      ...(scheduledAt ? { scheduledAt } : {}),
+      controllerDeviceId: cfg.deviceId,
+      controllerName: cfg.deviceName,
+      signedCommands,
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`Batch start failed (HTTP ${res.status})${txt ? `: ${txt.slice(0, 140)}` : ''}`);
+  }
+  const json = (await res.json()) as BatchJobStartResponse;
+  return json;
+}
+
+export async function fetchBatchReport(
+  relayUrl: string,
+  jobId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<BatchJobReport> {
+  const url = `${cleanRelayUrl(relayUrl)}/relay/batch/report/${encodeURIComponent(jobId.trim())}`;
+  const res = await fetchImpl(url, { method: 'GET' });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`Batch report fetch failed (HTTP ${res.status})${txt ? `: ${txt.slice(0, 120)}` : ''}`);
+  }
+  return (await res.json()) as BatchJobReport;
+}
+
+export async function listBatchJobs(
+  relayUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  limit = 20,
+): Promise<BatchJobSummary[]> {
+  const url = `${cleanRelayUrl(relayUrl)}/relay/batch/jobs?limit=${encodeURIComponent(String(Math.max(1, Math.min(50, Math.floor(limit)))))}`;
+  const res = await fetchImpl(url, { method: 'GET' });
+  if (!res.ok) {
+    throw new Error(`Batch job list failed (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as { jobs?: BatchJobSummary[] };
+  return Array.isArray(json.jobs) ? json.jobs : [];
 }
 
 // ------------------------------------------------ live stream relay helpers

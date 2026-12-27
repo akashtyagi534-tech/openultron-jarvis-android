@@ -1,5 +1,20 @@
 export { voiceEngine, type VoiceEngineSnapshot } from './engines/voiceEngine';
-export { brainEngine, type BrainEngineSnapshot } from './engines/brainEngine';
+export {
+  brainEngine,
+  clearTaskEngineReport,
+  executeGoalPlan,
+  getTaskEngineState,
+  isMultiStepGoal,
+  planGoalSteps,
+  stopTaskEngine,
+  subscribeTaskEngine,
+  type BrainEngineSnapshot,
+  type ExecuteGoalPlanDeps,
+  type GoalPlanStep,
+  type GoalStepKind,
+  type TaskEnginePhase,
+  type TaskEngineState,
+} from './engines/brainEngine';
 export {
   actionEngine,
   analyzeLatestPdf,
@@ -10,8 +25,12 @@ export {
   generateResumeDraft,
   loadSavedPlaces,
   navigateToPlace,
+  runGoalAction,
   saveSavedPlaces,
+  scheduleDailyPlanTask,
   startScreenRecordingAssist,
+  type GoalActionContext,
+  type GoalActionStepInput,
   type SavedPlaces,
 } from './engines/actionEngine';
 export {

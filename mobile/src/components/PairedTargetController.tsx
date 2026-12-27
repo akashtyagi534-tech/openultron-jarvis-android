@@ -1,16 +1,21 @@
-import { useEffect, useState } from 'react';
-import { Camera, MapPin, Mic, RefreshCw, Smartphone, Square, Video } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Camera, Clock, Layers, MapPin, Mic, RefreshCw, Smartphone, Square, Video } from 'lucide-react';
 import {
+  buildGoogleMapsUrl,
   clearRemoteStreamFlags,
+  fetchBatchReport,
   listPairedDevices,
   loadRemoteBridgeConfig,
+  normalizeImageDataUrl,
   saveRemoteBridgeConfig,
   sendRemoteCommand,
+  startFleetBatchJob,
   startRemoteCameraSession,
   startRemoteMicSession,
   stopActiveRemoteStreams,
   subscribeRemoteStream,
   type ActiveRemoteStreamSession,
+  type BatchJobReport,
   type RemoteBridgeConfig,
   type RemoteCameraAction,
   type RemoteDevice,
@@ -18,6 +23,8 @@ import {
 } from '../lib/remote/remoteBridge';
 
 const ONLINE_WINDOW_MS = 2 * 60_000;
+const BATCH_POLL_MS = 2500;
+const MAX_BATCH_POLLS = 14;
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 function formatLastSeen(ts?: number): string {
@@ -30,17 +37,19 @@ function formatLastSeen(ts?: number): string {
 }
 
 /**
- * Compact Paired Target Controller panel.
+ * Compact Fleet Bot & Paired Target Controller panel.
  * Requires the owner to enter the target device's passcode in memory (never
  * stored in localStorage and never defaulted to a hardcoded shared PIN).
  */
 export type PairedTargetControllerProps = {
   initialDevices?: RemoteDevice[];
+  initialBatchReport?: BatchJobReport | null;
   onSelectTarget?: (deviceId: string) => void;
 };
 
 export function PairedTargetController({
   initialDevices,
+  initialBatchReport,
   onSelectTarget,
 }: PairedTargetControllerProps) {
   const [cfg, setCfg] = useState<RemoteBridgeConfig>(loadRemoteBridgeConfig);
@@ -50,8 +59,18 @@ export function PairedTargetController({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [activeStream, setActiveStream] = useState<ActiveRemoteStreamSession | null>(null);
+  const [batchReport, setBatchReport] = useState<BatchJobReport | null>(initialBatchReport ?? null);
+  const pollTimerRef = useRef<number | null>(null);
 
   useEffect(() => subscribeRemoteStream(setActiveStream), []);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(pollTimerRef.current);
+      }
+    };
+  }, []);
 
   const refresh = async (relayUrl = cfg.relayUrl) => {
     setBusy(true);
@@ -85,6 +104,36 @@ export function PairedTargetController({
     const hit = targets.find((d) => d.deviceId === deviceId);
     setNotice(hit ? `Active target: ${hit.name}` : 'Active target updated.');
     setError('');
+  };
+
+  const pollBatchUntilDone = (relayUrl: string, jobId: string, attempt = 0) => {
+    if (typeof window === 'undefined') return;
+    if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = window.setTimeout(async () => {
+      try {
+        const rep = await fetchBatchReport(relayUrl, jobId);
+        setBatchReport(rep);
+        if (rep.pending > 0 && rep.status === 'running' && attempt + 1 < MAX_BATCH_POLLS) {
+          pollBatchUntilDone(relayUrl, jobId, attempt + 1);
+        }
+      } catch {
+        // keep last snapshot
+      }
+    }, BATCH_POLL_MS);
+  };
+
+  const refreshBatchReport = async (jobId = batchReport?.jobId) => {
+    if (!jobId) return;
+    setBusy(true);
+    try {
+      const rep = await fetchBatchReport(cfg.relayUrl, jobId);
+      setBatchReport(rep);
+      setError('');
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const dispatchAction = async (opts: {
@@ -152,6 +201,60 @@ export function PairedTargetController({
     }
   };
 
+  const handleRunBatchAll = async () => {
+    setError('');
+    setNotice('');
+    if (!targets.length) {
+      setError('No paired target devices found for fleet batch.');
+      return;
+    }
+    const pin = passcode.trim();
+    if (pin.length < 4) {
+      setError('Enter the target device passcode (4+ chars) to run batch on all devices.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const curCfg = loadRemoteBridgeConfig();
+      const started = await startFleetBatchJob(
+        { action: 'screenshot', passcode: pin, targetIds: 'all', devices },
+        curCfg,
+      );
+      const rep = await fetchBatchReport(curCfg.relayUrl, started.jobId).catch(() => null);
+      if (rep) setBatchReport(rep);
+      setNotice(`Batch ${started.jobId} queued for ${started.total} device(s).`);
+      if (started.pending > 0) pollBatchUntilDone(curCfg.relayUrl, started.jobId);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSchedule0300 = async () => {
+    setError('');
+    setNotice('');
+    if (!targets.length) {
+      setError('No paired target devices found to schedule.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const curCfg = loadRemoteBridgeConfig();
+      const started = await startFleetBatchJob(
+        { action: 'screenshot', targetIds: 'all', scheduledAt: 'daily:03:00', devices },
+        curCfg,
+      );
+      const rep = await fetchBatchReport(curCfg.relayUrl, started.jobId).catch(() => null);
+      if (rep) setBatchReport(rep);
+      setNotice(`Scheduled daily 03:00 IST (${started.jobId}). Owner passcode dispatch required when due.`);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleStopAll = async () => {
     setBusy(true);
     try {
@@ -164,7 +267,7 @@ export function PairedTargetController({
 
   return (
     <section
-      aria-label="Paired Target Controller"
+      aria-label="Fleet Bot & Controller Panel"
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -177,7 +280,7 @@ export function PairedTargetController({
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <b style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-          <Smartphone size={14} aria-hidden /> Paired Target Controller
+          <Smartphone size={14} aria-hidden /> Fleet Bot &amp; Controller Panel
         </b>
         <button
           type="button"
@@ -309,6 +412,99 @@ export function PairedTargetController({
           <Mic size={12} aria-hidden /> {activeStream?.micActive ? 'Mic Off' : 'Audio Intercom'}
         </button>
       </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+        <button
+          type="button"
+          className="mx-primary"
+          style={{ minHeight: 34, fontSize: 11.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
+          disabled={busy || !targets.length}
+          onClick={() => void handleRunBatchAll()}
+        >
+          <Layers size={12} aria-hidden /> Run Batch on All
+        </button>
+        <button
+          type="button"
+          className="mx-secondary"
+          style={{ minHeight: 34, fontSize: 11.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
+          disabled={busy || !targets.length}
+          onClick={() => void handleSchedule0300()}
+        >
+          <Clock size={12} aria-hidden /> Schedule 03:00 IST
+        </button>
+      </div>
+
+      {batchReport && (
+        <div
+          aria-label="Batch Report"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: 9,
+            borderRadius: 10,
+            background: 'rgba(0,0,0,0.34)',
+            border: '1px solid rgba(34,230,255,0.28)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <b style={{ fontSize: 11.5 }}>Batch Report · {batchReport.jobId}</b>
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ minHeight: 24, padding: '0 7px', fontSize: 10 }}
+              disabled={busy}
+              onClick={() => void refreshBatchReport(batchReport.jobId)}
+            >
+              Refresh
+            </button>
+          </div>
+          <small style={{ fontSize: 10.5, opacity: 0.85 }}>
+            Status: {batchReport.status} · Total {batchReport.total} · Done {batchReport.completed} · Pending {batchReport.pending} · Failed {batchReport.failed}
+          </small>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 6 }}>
+            {batchReport.devices.map((d) => {
+              const thumb = normalizeImageDataUrl(d.imageBase64);
+              return (
+                <div
+                  key={d.deviceId}
+                  style={{
+                    padding: 6,
+                    borderRadius: 8,
+                    background: 'rgba(255,255,255,0.04)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                    fontSize: 10.5,
+                  }}
+                >
+                  <b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.deviceName}</b>
+                  <span style={{ opacity: 0.82 }}>{d.status}</span>
+                  {d.statusText && <small style={{ fontSize: 10, opacity: 0.72 }}>{d.statusText}</small>}
+                  {thumb && (
+                    <img
+                      src={thumb}
+                      alt={`Batch screenshot from ${d.deviceName}`}
+                      style={{ width: '100%', maxHeight: 72, objectFit: 'cover', borderRadius: 6 }}
+                    />
+                  )}
+                  {d.location && (
+                    <a
+                      href={buildGoogleMapsUrl(d.location.latitude, d.location.longitude)}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: '#22e6ff', fontSize: 10 }}
+                    >
+                      Maps Link
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {activeStream && (activeStream.cameraActive || activeStream.micActive) && (
         <button

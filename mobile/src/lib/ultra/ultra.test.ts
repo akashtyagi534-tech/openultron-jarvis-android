@@ -7,10 +7,15 @@ import {
   ULTRA_MODULES,
   actionEngine,
   brainEngine,
+  executeGoalPlan,
+  isMultiStepGoal,
   isUltraModuleEnabled,
+  planGoalSteps,
   setUltraModuleEnabled,
   voiceEngine,
 } from './index';
+import { getPersonaPrompt } from '../agents/personaConfig';
+import { AutonomousTaskCard } from '../../components/AutonomousTaskCard';
 import { parseCommand } from '../voice/commands';
 import { UltraFeatureHub } from '../../components/UltraFeatureHub';
 
@@ -89,5 +94,48 @@ describe('JARVIS ULTRA — 3 Engines, 6 Specialized Agents, 21 Modules & 20 Core
     expect(html).toContain('Action Engine');
     expect(html).toContain('21. Built-in Core Voice Command Registry (20 Commands)');
     expect(html).not.toMatch(/virtual\s+world/i);
+  });
+
+  it('plans & executes multi-step Hindi/Hinglish/English goals and upgrades pro operator prompts', async () => {
+    expect(isMultiStepGoal('Sabhi devices ka screenshot lo aur report banao')).toBe(true);
+    expect(isMultiStepGoal('Mera daily task plan karke schedule karo')).toBe(true);
+    expect(isMultiStepGoal('Open WhatsApp and check memory')).toBe(true);
+    expect(isMultiStepGoal('hello')).toBe(false);
+
+    const fleetSteps = planGoalSteps('Sabhi devices ka screenshot lo aur report banao');
+    expect(fleetSteps.map((s) => s.kind)).toEqual(['fleet_batch', 'fleet_report', 'memory_save']);
+
+    const dailySteps = planGoalSteps('Mera daily task plan karke schedule karo');
+    expect(dailySteps.map((s) => s.kind)).toEqual(['daily_report', 'schedule_plan', 'memory_save']);
+
+    // Run end-to-end with deterministic step executor (including a resilient step failure).
+    const res = await executeGoalPlan('Open WhatsApp and check memory', {
+      runStep: async (step) => {
+        if (step.index === 1) return { ok: true, text: 'Opened WhatsApp.' };
+        return { ok: false, text: 'No matching memory.' };
+      },
+    });
+    expect(res.ok).toBe(false);
+    expect(res.state.phase).toBe('done');
+    expect(res.state.summaryCounts).toEqual({ done: 1, failed: 1, skipped: 0 });
+    expect(res.report).toContain('Task Report — 1/2 done, 1 failed');
+    expect(res.report).toContain('[DONE]');
+    expect(res.report).toContain('[FAILED]');
+
+    // Verify daily plan & schedule action writes routine + offline note cleanly.
+    const fullDaily = await executeGoalPlan('Mera daily task plan karke schedule karo');
+    expect(fullDaily.ok).toBe(true);
+    expect(fullDaily.state.steps.every((s) => s.status === 'done')).toBe(true);
+    expect(fullDaily.report).toContain('Task Report — 3/3 done');
+
+    // AutonomousTaskCard SSR rendering.
+    const cardHtml = renderToStaticMarkup(createElement(AutonomousTaskCard, { initialState: fullDaily.state }));
+    expect(cardHtml).toContain('Task Report');
+    expect(cardHtml).toContain('3 done');
+
+    // Action-first operator prompts for Jarvis, Hacker, Biz.
+    expect(getPersonaPrompt('jarvis')).toMatch(/Action-First/i);
+    expect(getPersonaPrompt('hacker')).toMatch(/Action-First/i);
+    expect(getPersonaPrompt('biz')).toMatch(/Action-First/i);
   });
 });

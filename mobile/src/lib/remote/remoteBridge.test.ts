@@ -11,11 +11,13 @@ import {
   clearRemoteStreamFlags,
   defaultRemoteBridgeConfig,
   deriveStreamKey,
+  fetchBatchReport,
   fetchLatestStreamAudio,
   fetchLatestStreamFrame,
   getActiveRemoteStream,
   handleIncomingRemoteTask,
   hashPasscode,
+  listBatchJobs,
   loadRemoteBridgeConfig,
   normalizeAudioDataUrl,
   normalizeImageDataUrl,
@@ -25,6 +27,7 @@ import {
   sendRemoteCommand,
   sha256Hex,
   signCommandPayload,
+  startFleetBatchJob,
   startRemoteCameraSession,
   startRemoteMicSession,
   stopActiveRemoteStreams,
@@ -730,7 +733,7 @@ describe('live camera & audio intercom', () => {
         ],
       }),
     );
-    expect(html).toContain('Paired Target Controller');
+    expect(html).toContain('Fleet Bot &amp; Controller Panel');
     expect(html).toContain('Redmi Note 13');
     expect(html).toContain('Active Target');
     expect(html).toContain('Vivo V29');
@@ -739,7 +742,157 @@ describe('live camera & audio intercom', () => {
     expect(html).toContain('Live Camera');
     expect(html).toContain('Audio Intercom');
     expect(html).toContain('GPS');
+    expect(html).toContain('Run Batch on All');
+    expect(html).toContain('Schedule 03:00 IST');
     expect(html).toContain('in-memory only');
     expect(html).not.toContain('1432');
+  });
+});
+
+describe('fleet batch jobs & controller report', () => {
+  it('signs per-device commands with batchJobId and never sends plaintext passcodes', async () => {
+    const devA: RemoteDevice = {
+      deviceId: 'jarvis-a',
+      name: 'Redmi A',
+      passcodeSalt: 'salta',
+      capabilities: { screenshot: true, location: true, tasks: true },
+    };
+    const devB: RemoteDevice = {
+      deviceId: 'jarvis-b',
+      name: 'Vivo B',
+      passcodeSalt: 'saltb',
+      capabilities: { screenshot: true, location: true, tasks: true },
+    };
+    const cfg = { ...defaultRemoteBridgeConfig(), deviceId: 'jarvis-ctrl', deviceName: 'Controller' };
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          jobId: 'batch-123',
+          action: 'screenshot',
+          status: 'running',
+          commandIds: ['c1', 'c2'],
+          total: 2,
+          completed: 0,
+          pending: 2,
+          failed: 0,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          jobId: 'batch-123',
+          action: 'screenshot',
+          status: 'completed',
+          total: 2,
+          completed: 2,
+          pending: 0,
+          failed: 0,
+          devices: [
+            { deviceId: 'jarvis-a', deviceName: 'Redmi A', status: 'completed', ok: true, statusText: 'Captured', imageBase64: 'AAA', completedAt: 10 },
+            { deviceId: 'jarvis-b', deviceName: 'Vivo B', status: 'completed', ok: true, statusText: 'Captured', imageBase64: 'BBB', completedAt: 11 },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          jobs: [{ jobId: 'batch-123', action: 'screenshot', status: 'completed', total: 2, completed: 2, pending: 0, failed: 0 }],
+        }),
+      });
+
+    const started = await startFleetBatchJob(
+      { action: 'screenshot', passcode: '9988', targetIds: 'all', devices: [devA, devB], jobId: 'batch-123' },
+      cfg,
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(started.total).toBe(2);
+    const bodyRaw = String(mockFetch.mock.calls[0][1].body);
+    expect(bodyRaw).not.toContain('9988');
+    const parsed = JSON.parse(bodyRaw) as { signedCommands: Array<{ batchJobId: string; targetDeviceId: string; screenshot: boolean }> };
+    expect(parsed.signedCommands).toHaveLength(2);
+    expect(parsed.signedCommands.every((c) => c.batchJobId === 'batch-123' && c.screenshot)).toBe(true);
+
+    const report = await fetchBatchReport(cfg.relayUrl, 'batch-123', mockFetch as unknown as typeof fetch);
+    expect(report.completed).toBe(2);
+    expect(report.devices).toHaveLength(2);
+
+    const jobs = await listBatchJobs(cfg.relayUrl, mockFetch as unknown as typeof fetch);
+    expect(jobs[0].jobId).toBe('batch-123');
+  });
+
+  it('schedules daily 03:00 IST batch jobs with empty signedCommands and renders Batch Report grid', async () => {
+    const devA: RemoteDevice = {
+      deviceId: 'jarvis-a',
+      name: 'Redmi A',
+      passcodeSalt: 'salta',
+      capabilities: { screenshot: true, location: true, tasks: true },
+      lastSeen: Date.now(),
+    };
+    const cfg = { ...defaultRemoteBridgeConfig(), deviceId: 'jarvis-ctrl', deviceName: 'Controller' };
+    const mockFetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        jobId: 'batch-0300',
+        action: 'screenshot',
+        status: 'scheduled',
+        scheduledAt: 'daily:03:00',
+        commandIds: [],
+        total: 1,
+        completed: 0,
+        pending: 1,
+        failed: 0,
+      }),
+    });
+
+    const scheduled = await startFleetBatchJob(
+      { action: 'screenshot', targetIds: 'all', scheduledAt: 'daily:03:00', devices: [devA], jobId: 'batch-0300' },
+      cfg,
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(scheduled.status).toBe('scheduled');
+    const bodyParsed = JSON.parse(String(mockFetch.mock.calls[0][1].body)) as {
+      scheduledAt: string;
+      signedCommands: unknown[];
+    };
+    expect(bodyParsed.scheduledAt).toBe('daily:03:00');
+    expect(bodyParsed.signedCommands).toEqual([]);
+
+    const html = renderToStaticMarkup(
+      createElement(PairedTargetController, {
+        initialDevices: [devA],
+        initialBatchReport: {
+          ok: true,
+          jobId: 'batch-0300',
+          action: 'screenshot',
+          status: 'completed',
+          total: 1,
+          completed: 1,
+          pending: 0,
+          failed: 0,
+          devices: [
+            {
+              deviceId: 'jarvis-a',
+              deviceName: 'Redmi A',
+              status: 'completed',
+              ok: true,
+              statusText: 'Screenshot captured.',
+              location: { latitude: 28.6, longitude: 77.2 },
+              imageBase64: 'FAKE',
+              completedAt: Date.now(),
+            },
+          ],
+        },
+      }),
+    );
+    expect(html).toContain('Batch Report · batch-0300');
+    expect(html).toContain('Total 1 · Done 1 · Pending 0 · Failed 0');
+    expect(html).toContain('Screenshot captured.');
+    expect(html).toContain('Maps Link');
   });
 });

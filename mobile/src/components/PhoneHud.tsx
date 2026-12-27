@@ -52,6 +52,7 @@ import { BlueprintHelmet } from './BlueprintHelmet';
 import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
+import { AutonomousTaskCard } from './AutonomousTaskCard';
 import { RemoteStreamViewer } from './RemoteStreamViewer';
 import { buildGoogleMapsUrl } from '../lib/remote/remoteBridge';
 
@@ -449,6 +450,9 @@ export function PhoneHud(p: {
           </button>
         </div>
       )}
+
+      {/* Live Autonomous Multi-Step Task Progress & Structured Report */}
+      <AutonomousTaskCard />
 
       {/* Live Paired-Device Camera & Audio Intercom Viewer / Target Indicator */}
       <RemoteStreamViewer />

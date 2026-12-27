@@ -298,8 +298,11 @@ public class RemoteBridgeService extends Service {
         String localHash = sp.getString("passcode_hash", "").trim();
         if (relayUrl.isEmpty() || deviceId.isEmpty() || localHash.isEmpty()) return;
 
-        String url = relayUrl + "/relay/commands/poll?deviceId=" + URLEncoder.encode(deviceId, "UTF-8");
-        String body = httpGet(url, 8000);
+        String encodedId = URLEncoder.encode(deviceId, "UTF-8");
+        String body = httpGet(relayUrl + "/relay/poll?deviceId=" + encodedId, 8000);
+        if (body == null || body.isEmpty()) {
+            body = httpGet(relayUrl + "/relay/commands/poll?deviceId=" + encodedId, 8000);
+        }
         if (body == null || body.isEmpty()) return;
 
         JSONObject json = new JSONObject(body);
@@ -316,6 +319,7 @@ public class RemoteBridgeService extends Service {
 
     private void handleCommand(JSONObject cmd, String relayUrl, String localHash, SharedPreferences sp) {
         String commandId = cmd.optString("commandId", "").trim();
+        String batchJobId = cmd.optString("batchJobId", cmd.optString("jobId", "")).trim();
         String controllerName = cmd.optString("controllerName", "Paired device").trim();
         String authSignature = cmd.optString("authSignature", "").trim().toLowerCase();
         String nonce = cmd.optString("nonce", "").trim();
@@ -464,6 +468,10 @@ public class RemoteBridgeService extends Service {
             result.put("statusText", finalStatus);
             result.put("executedBy", sp.getString("device_name", "Jarvis Phone"));
             result.put("completedAt", System.currentTimeMillis());
+            if (!batchJobId.isEmpty()) {
+                result.put("jobId", batchJobId);
+                result.put("batchJobId", batchJobId);
+            }
 
             httpPostJson(relayUrl + "/relay/commands/" + URLEncoder.encode(commandId, "UTF-8") + "/result", result.toString(), 15_000);
         } catch (Exception e) {
