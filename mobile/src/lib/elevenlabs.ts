@@ -1,41 +1,29 @@
 /**
- * Free, Unlimited, Keyless Microsoft Edge Neural TTS for all 9 Jarvis Agents:
- *  - Primary engine: Direct on-device `EdgeTts` Capacitor plugin (pure-Java RFC 6455
- *    TLS WebSocket with v2 Sec-MS-GEC token -> SSML -> MP3 -> MediaPlayer).
- *    Zero external backend, zero API key, zero ElevenLabs HTTP 401 popups.
- *  - Offline fallback: Android built-in `TextToSpeech` (strictly matched pitch, rate,
- *    gender, and locale `hi-IN` / `en-IN`) when offline or WebSocket times out (>3s).
+ * Instant, Zero-Latency On-Device Local TTS for all 9 Jarvis Agents:
+ *  - Routes ALL agent speech directly to built-in Android `TextToSpeech`
+ *    (on phones) or Web `speechSynthesis` (on desktop/browser) with zero
+ *    external server calls (no VelvetVoice, no ElevenLabs, no WebSocket wait,
+ *    no HTTP 503 fallback banners).
+ *  - Each agent has a distinct, pleasant, natural voice preset (preferring
+ *    local `hi-IN` / `en-IN` voices with matched gender, warm pitch, and
+ *    conversational pace).
  *
- * Legacy exported symbol names (`ELEVENLABS_*`, `getElevenLabsKey`, etc.) are kept as
- * lightweight compatibility shims so existing callers/imports stay zero-regression.
+ * Legacy exported symbol names (`ELEVENLABS_*`, `getElevenLabsKey`, etc.) are
+ * kept as lightweight compatibility shims so existing callers stay zero-regression.
  */
 import { SecureKeys } from './secure-keys';
 import { onPhone, speakNative, stopNative } from './phone';
 import { UltronAutomation } from '../plugins/automation';
-import { EdgeTts } from '../plugins/edge-tts';
 import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
 import { stripLeadingForcedOpener } from './identity';
 import { stripSpeechTags } from './tts/speechHumanizer';
 import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
-import {
-  VELVET_OFFLINE_MSG,
-  type VelvetSpeakResult,
-  dispatchVelvetFallback,
-  getVelvetCircuitReason,
-  getVelvetMissingVoiceMessage,
-  getVelvetVoiceForAgent,
-  isVelvetCircuitOpen,
-  isVelvetVoiceMissingError,
-  playVelvetAudio,
-  stopVelvetPlayback,
-  velvetSpeak,
-} from './voice/velvetVoice';
 import type { ThemeId } from './themes';
 
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
 export const DILRUBA_DEFAULT_VOICE_ID = 'hi-IN-SwaraNeural';
-const VOICE_CONFIG_KEY = 'jarvis.edge.voices.v2';
-const LEGACY_EDGE_CONFIG_KEY = 'jarvis.edge.voices.v1';
+const VOICE_CONFIG_KEY = 'jarvis.local.voices.v3';
+const LEGACY_EDGE_CONFIG_KEY = 'jarvis.edge.voices.v2';
 const LEGACY_VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v4';
 export const ELEVENLABS_CHANGED_EVENT = 'jarvis:elevenlabs-changed';
 export const ELEVENLABS_ERROR_EVENT = 'jarvis:elevenlabs-error';
@@ -49,54 +37,54 @@ export type EdgeVoiceOption = {
 };
 
 export const EDGE_VOICE_OPTIONS: EdgeVoiceOption[] = [
-  { id: 'hi-IN-SwaraNeural', label: 'Swara (Hindi · F)', locale: 'hi-IN', gender: 'F', style: 'Soft, warm, playful Hindi female' },
-  { id: 'hi-IN-MadhurNeural', label: 'Madhur (Hindi · M)', locale: 'hi-IN', gender: 'M', style: 'Deep, crisp Hindi male' },
-  { id: 'en-IN-PrabhatNeural', label: 'Prabhat (India · M)', locale: 'en-IN', gender: 'M', style: 'Young energetic Indian English/Hinglish male' },
-  { id: 'en-US-GuyNeural', label: 'Guy (US · M)', locale: 'en-US', gender: 'M', style: 'Heavy cinematic male' },
-  { id: 'en-IN-NeerjaNeural', label: 'Neerja (India · F)', locale: 'en-IN', gender: 'F', style: 'Natural Indian female' },
-  { id: 'en-US-AriaNeural', label: 'Aria (US · F)', locale: 'en-US', gender: 'F', style: 'Expressive female' },
-  { id: 'en-GB-RyanNeural', label: 'Ryan (UK · M)', locale: 'en-GB', gender: 'M', style: 'Calm British male' },
-  { id: 'en-GB-SoniaNeural', label: 'Sonia (UK · F)', locale: 'en-GB', gender: 'F', style: 'Crisp British female' },
-  { id: 'en-US-ChristopherNeural', label: 'Christopher (US · M)', locale: 'en-US', gender: 'M', style: 'Confident deep male' },
+  { id: 'hi-IN-SwaraNeural', label: 'Swara (Hindi · F)', locale: 'hi-IN', gender: 'F', style: 'Warm, sweet, smooth Hindi female' },
+  { id: 'hi-IN-MadhurNeural', label: 'Madhur (Hindi · M)', locale: 'hi-IN', gender: 'M', style: 'Sharp, smooth Hindi male' },
+  { id: 'en-IN-PrabhatNeural', label: 'Prabhat (India · M)', locale: 'en-IN', gender: 'M', style: 'Energetic, friendly Indian male' },
+  { id: 'en-US-GuyNeural', label: 'Guy (US · M)', locale: 'en-IN', gender: 'M', style: 'Warm deep commanding male' },
+  { id: 'en-IN-NeerjaNeural', label: 'Neerja (India · F)', locale: 'en-IN', gender: 'F', style: 'Clear, pleasant Indian female' },
+  { id: 'en-US-AriaNeural', label: 'Aria (US · F)', locale: 'en-IN', gender: 'F', style: 'Crisp, warm female' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan (UK · M)', locale: 'en-IN', gender: 'M', style: 'Smooth, intelligent male' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia (UK · F)', locale: 'en-IN', gender: 'F', style: 'Calm, poised female' },
+  { id: 'en-US-ChristopherNeural', label: 'Christopher (US · M)', locale: 'en-IN', gender: 'M', style: 'Bold, smooth deep male' },
 ];
 
 export type AgentVoiceConfig = {
-  /** Microsoft Edge Neural Voice ID (e.g. `hi-IN-SwaraNeural`). */
+  /** Logical voice preset ID (used for UI compatibility & per-agent profile mapping). */
   voiceId: string;
   voiceName?: string;
-  /** Locale sent to Edge SSML and offline Android TTS fallback (`hi-IN` / `en-IN` / etc.). */
+  /** Preferred on-device TTS locale (`hi-IN` / `en-IN`). */
   lang?: string;
-  /** Gender hint for Android offline TTS voice matching. */
+  /** Gender hint for Android / Web local TTS voice matching. */
   gender?: 'F' | 'M';
-  /** Neural speech rate multiplier (0.70..1.30). */
+  /** Speech rate multiplier (0.70..1.30). */
   speed: number;
-  /** SSML prosody pitch adjustment in percent (-20..+20). */
+  /** Prosody pitch adjustment in percent (-20..+20). */
   pitchPct?: number;
   /** Legacy sliders retained for backward compatibility with stored overrides. */
   stability: number;
   similarityBoost?: number;
   style?: number;
-  /** Fallback pitch/rate on Android native TTS so all 9 voices stay distinct offline. */
+  /** Local Android/Web TTS pitch & rate so all 9 agents stay distinct & pleasant. */
   fallbackPitch?: number;
   fallbackRate?: number;
-  /** When true, uses Edge Neural TTS first (falling back offline silently). */
+  /** Retained for config compatibility; local TTS is always enabled. */
   enabled: boolean;
 };
 
-// 9 completely distinct Microsoft Edge Neural voices with custom human pitch/rate presets.
+// 9 distinct, warm, conversational on-device voice presets tuned for Indian hi-IN / en-IN voices.
 export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
   dilruba: {
     voiceId: 'hi-IN-SwaraNeural',
     voiceName: 'Swara (Hindi · F)',
     lang: 'hi-IN',
     gender: 'F',
-    speed: 1.04,
-    pitchPct: 3,
+    speed: 1.02,
+    pitchPct: 6,
     stability: 0.38,
     similarityBoost: 0.78,
     style: 0.55,
-    fallbackPitch: 1.03,
-    fallbackRate: 1.04,
+    fallbackPitch: 1.08,
+    fallbackRate: 1.02,
     enabled: true,
   },
   hacker: {
@@ -104,13 +92,13 @@ export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
     voiceName: 'Madhur (Hindi · M)',
     lang: 'hi-IN',
     gender: 'M',
-    speed: 1.02,
-    pitchPct: -3,
+    speed: 1.04,
+    pitchPct: -4,
     stability: 0.45,
     similarityBoost: 0.75,
     style: 0.44,
-    fallbackPitch: 0.97,
-    fallbackRate: 1.02,
+    fallbackPitch: 0.91,
+    fallbackRate: 1.04,
     enabled: true,
   },
   spidey: {
@@ -118,27 +106,27 @@ export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
     voiceName: 'Prabhat (India · M)',
     lang: 'en-IN',
     gender: 'M',
-    speed: 1.08,
-    pitchPct: 2,
+    speed: 1.07,
+    pitchPct: 4,
     stability: 0.36,
     similarityBoost: 0.75,
     style: 0.55,
-    fallbackPitch: 1.02,
-    fallbackRate: 1.08,
+    fallbackPitch: 1.04,
+    fallbackRate: 1.07,
     enabled: true,
   },
   thunder: {
     voiceId: 'en-US-GuyNeural',
-    voiceName: 'Guy (US · M)',
-    lang: 'en-US',
+    voiceName: 'Guy (India · M)',
+    lang: 'en-IN',
     gender: 'M',
-    speed: 0.95,
+    speed: 0.99,
     pitchPct: -8,
     stability: 0.38,
     similarityBoost: 0.76,
     style: 0.62,
-    fallbackPitch: 0.86,
-    fallbackRate: 0.95,
+    fallbackPitch: 0.87,
+    fallbackRate: 0.99,
     enabled: true,
   },
   vision: {
@@ -147,68 +135,68 @@ export const DEFAULT_AGENT_VOICES: Record<AgentId, AgentVoiceConfig> = {
     lang: 'en-IN',
     gender: 'F',
     speed: 1.0,
-    pitchPct: 0,
+    pitchPct: 2,
     stability: 0.46,
     similarityBoost: 0.76,
     style: 0.42,
-    fallbackPitch: 1.06,
+    fallbackPitch: 1.04,
     fallbackRate: 1.0,
     enabled: true,
   },
   biz: {
     voiceId: 'en-US-AriaNeural',
-    voiceName: 'Aria (US · F)',
-    lang: 'en-US',
+    voiceName: 'Aria (India · F)',
+    lang: 'en-IN',
     gender: 'F',
-    speed: 1.0,
-    pitchPct: 0,
+    speed: 1.03,
+    pitchPct: -1,
     stability: 0.48,
     similarityBoost: 0.77,
     style: 0.4,
-    fallbackPitch: 1.1,
-    fallbackRate: 1.01,
+    fallbackPitch: 0.99,
+    fallbackRate: 1.03,
     enabled: true,
   },
   jarvis: {
     voiceId: 'en-GB-RyanNeural',
-    voiceName: 'Ryan (UK · M)',
-    lang: 'en-GB',
+    voiceName: 'Ryan (India · M)',
+    lang: 'en-IN',
     gender: 'M',
-    speed: 1.0,
+    speed: 1.02,
     pitchPct: -2,
     stability: 0.48,
     similarityBoost: 0.76,
     style: 0.42,
-    fallbackPitch: 0.92,
-    fallbackRate: 1.0,
+    fallbackPitch: 0.95,
+    fallbackRate: 1.02,
     enabled: true,
   },
   sentinel: {
     voiceId: 'en-GB-SoniaNeural',
-    voiceName: 'Sonia (UK · F)',
-    lang: 'en-GB',
+    voiceName: 'Sonia (India · F)',
+    lang: 'en-IN',
     gender: 'F',
-    speed: 1.0,
-    pitchPct: 0,
+    speed: 0.98,
+    pitchPct: -4,
     stability: 0.5,
     similarityBoost: 0.78,
     style: 0.45,
-    fallbackPitch: 1.08,
-    fallbackRate: 0.96,
+    fallbackPitch: 0.95,
+    fallbackRate: 0.98,
     enabled: true,
   },
   ultron: {
     voiceId: 'en-US-ChristopherNeural',
-    voiceName: 'Christopher (US · M)',
-    lang: 'en-US',
+    voiceName: 'Christopher (India · M)',
+    lang: 'en-IN',
     gender: 'M',
-    speed: 0.96,
-    pitchPct: -6,
+    speed: 0.97,
+    pitchPct: -10,
     stability: 0.44,
     similarityBoost: 0.78,
     style: 0.58,
-    fallbackPitch: 0.78,
-    fallbackRate: 0.92,
+    fallbackPitch: 0.82,
+    fallbackRate: 0.97,
     enabled: true,
   },
 };
@@ -260,17 +248,14 @@ export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
   }
   for (const id of AGENT_IDS) {
     const def = DEFAULT_AGENT_VOICES[id];
-    const row = saved[id] ?? legacyEdge[id];
+    const row = saved[id];
     const leg = legacySaved[id];
     const candidateId = typeof row?.voiceId === 'string' ? row.voiceId.trim() : '';
     const isNeural = candidateId.includes('Neural');
     const voiceId = isNeural ? candidateId : def.voiceId;
     const opt = findEdgeOption(voiceId);
-    // Upgrade Dilruba cleanly from old v1 default (0.98 / +4) to smoother (1.04 / +3).
-    const isOldDilrubaDefault =
-      !saved[id] && id === 'dilruba' && Number(legacyEdge[id]?.speed) === 0.98 && Number(legacyEdge[id]?.pitchPct) === 4;
-    const speed = isOldDilrubaDefault ? def.speed : clamp(Number(row?.speed ?? leg?.speed), 0.7, 1.3, def.speed);
-    const pitchPct = isOldDilrubaDefault ? (def.pitchPct ?? 0) : Math.round(clamp(Number(row?.pitchPct), -20, 20, def.pitchPct ?? 0));
+    const speed = clamp(Number(row?.speed ?? leg?.speed), 0.7, 1.3, def.speed);
+    const pitchPct = Math.round(clamp(Number(row?.pitchPct), -20, 20, def.pitchPct ?? 0));
     const derivedPitch = clamp(Number((1 + pitchPct / 100).toFixed(2)), 0.7, 1.3, def.fallbackPitch ?? 1.0);
     out[id] = {
       voiceId,
@@ -282,13 +267,26 @@ export function loadVoiceConfigs(): Record<AgentId, AgentVoiceConfig> {
       stability: clamp(Number(row?.stability ?? leg?.stability), 0, 1, def.stability),
       similarityBoost: clamp(Number(row?.similarityBoost ?? leg?.similarityBoost), 0, 1, def.similarityBoost ?? 0.76),
       style: clamp(Number(row?.style ?? leg?.style), 0, 1, def.style ?? 0.45),
-      fallbackPitch: isOldDilrubaDefault
-        ? (def.fallbackPitch ?? derivedPitch)
-        : clamp(Number(row?.fallbackPitch), 0.65, 1.35, row?.pitchPct !== undefined ? derivedPitch : (def.fallbackPitch ?? derivedPitch)),
-      fallbackRate: isOldDilrubaDefault
-        ? (def.fallbackRate ?? speed)
-        : clamp(Number(row?.fallbackRate), 0.7, 1.3, row?.speed !== undefined ? speed : (def.fallbackRate ?? speed)),
-      enabled: typeof row?.enabled === 'boolean' ? row.enabled : (typeof leg?.enabled === 'boolean' ? leg.enabled : def.enabled),
+      fallbackPitch: clamp(
+        Number(row?.fallbackPitch),
+        0.65,
+        1.35,
+        row?.pitchPct !== undefined ? derivedPitch : (def.fallbackPitch ?? derivedPitch),
+      ),
+      fallbackRate: clamp(
+        Number(row?.fallbackRate),
+        0.7,
+        1.3,
+        row?.speed !== undefined ? speed : (def.fallbackRate ?? speed),
+      ),
+      enabled:
+        typeof row?.enabled === 'boolean'
+          ? row.enabled
+          : typeof legacyEdge[id]?.enabled === 'boolean'
+            ? legacyEdge[id].enabled
+            : typeof leg?.enabled === 'boolean'
+              ? leg.enabled
+              : def.enabled,
     };
   }
   return out;
@@ -384,13 +382,11 @@ let playbackSeq = 0;
 
 export function stopAgentSpeech(): void {
   playbackSeq += 1;
-  stopVelvetPlayback();
   stopSpeechLevel();
   if (onPhone()) {
     // Release the native half-duplex guard even when speech is interrupted
     // mid-utterance (otherwise JarvisVoiceService would stay in SPEAKING).
     void UltronAutomation.setJarvisSpeaking({ speaking: false }).catch(() => undefined);
-    void EdgeTts.stop().catch(() => undefined);
     stopNative();
   } else if (typeof speechSynthesis !== 'undefined') {
     speechSynthesis.cancel();
@@ -460,8 +456,6 @@ export type SpeakAsAgentOptions = {
   skipPreStop?: boolean;
   /** Keep the native speaking lock held until the caller releases it after the last queued sentence. */
   keepMicMuted?: boolean;
-  /** Optional already-started VelvetVoice synthesis promise for zero-gap sentence playback. */
-  prefetchedVelvet?: Promise<VelvetSpeakResult | null> | null;
 };
 
 export const TTS_STATUS_EVENT = 'ultron:tts-status';
@@ -495,11 +489,9 @@ function recordTtsUsed(info: Omit<TtsStatusRecord, 'at'>): void {
 }
 
 /**
- * Speak as any of the 9 agents using VelvetVoice (when assigned & healthy),
- * free keyless Microsoft Edge Neural TTS on-device, or Android native TTS.
- * Enforces strict half-duplex locking, logs the actual engine + voice_id used
- * on every utterance, prefetches multi-chunk VelvetVoice audio, and surfaces
- * honest fallback notices whenever a cloned/designed voice cannot play.
+ * Speak as any of the 9 agents directly via instant on-device Android
+ * `TextToSpeech` (or Web `speechSynthesis` on desktop/browser).
+ * Zero external voice servers, zero latency waits, zero HTTP 503 banners.
  */
 export async function speakAsAgent(
   text: string,
@@ -527,164 +519,25 @@ export async function speakAsAgent(
     const chunks = chunkForSmoothSpeech(nativeSafe, 250);
     if (!chunks.length) return { engine: 'native' };
     const hasDevanagari = /[\u0900-\u097f]/.test(nativeSafe);
-    const fallbackLocale =
+    const preferredLocale =
       hasDevanagari || voice.lang === 'hi-IN'
         ? 'hi-IN'
         : lang === 'hi-IN'
           ? 'en-IN'
           : (voice.lang || 'en-IN');
 
-    // Priority engine: user-implemented VelvetVoice cloned/designed profile.
-    // Circuit breaker / missing-profile cache skips dead voices in 0ms while
-    // emitting an honest fallbackReason instead of silently pretending it spoke.
-    const velvetVoiceId = getVelvetVoiceForAgent(norm);
-    let velvetFallbackReason: string | undefined;
-    if (velvetVoiceId) {
-      const missingCached = getVelvetMissingVoiceMessage(velvetVoiceId);
-      if (missingCached) {
-        velvetFallbackReason = missingCached;
-        console.warn('[TTS] VelvetVoice skipped (missing profile)', { agent: norm, voiceId: velvetVoiceId, reason: missingCached });
-        dispatchVelvetFallback({ message: missingCached, agentId: norm, voiceId: velvetVoiceId, status: 404, reason: 'missing_profile' });
-      } else if (isVelvetCircuitOpen()) {
-        const circuitReason = getVelvetCircuitReason();
-        velvetFallbackReason = circuitReason.startsWith('Fallback TTS')
-          ? circuitReason
-          : `Fallback TTS active — ${circuitReason}`;
-        console.warn('[TTS] VelvetVoice skipped (circuit open)', { agent: norm, voiceId: velvetVoiceId, reason: velvetFallbackReason });
-        dispatchVelvetFallback({ message: velvetFallbackReason, agentId: norm, voiceId: velvetVoiceId, reason: 'circuit_open' });
-      } else {
-        const velvetChunks = opts.prefetchedVelvet ? [nativeSafe] : chunkForSmoothSpeech(nativeSafe, 320);
-        let usedVelvet = false;
-        let nextPrefetch: Promise<VelvetSpeakResult> | null = null;
-        try {
-          for (let i = 0; i < velvetChunks.length; i++) {
-            const chunk = velvetChunks[i];
-            if (mine !== playbackSeq) return { engine: 'velvet', voiceId: velvetVoiceId };
-            let out: VelvetSpeakResult | null;
-            if (i === 0 && opts.prefetchedVelvet) {
-              out = await opts.prefetchedVelvet;
-            } else if (nextPrefetch) {
-              out = await nextPrefetch;
-              nextPrefetch = null;
-            } else {
-              out = await velvetSpeak(chunk, velvetVoiceId);
-            }
-            if (mine !== playbackSeq) return { engine: 'velvet', voiceId: velvetVoiceId };
-            if (!out) {
-              const cachedMissing = getVelvetMissingVoiceMessage(velvetVoiceId);
-              if (cachedMissing) throw new Error(cachedMissing);
-              if (isVelvetCircuitOpen()) throw new Error(getVelvetCircuitReason());
-              throw new Error('VelvetVoice synthesis returned no audio');
-            }
-            // Prefetch chunk i+1 while chunk i plays so multi-sentence replies have minimal gap.
-            if (i + 1 < velvetChunks.length) {
-              const p = velvetSpeak(velvetChunks[i + 1], velvetVoiceId);
-              // Attach a no-op rejection handler until awaited so Node/WebView never emits unhandledRejection.
-              void p.catch(() => undefined);
-              nextPrefetch = p;
-            }
-            const ok = await playVelvetAudio(out.audioBlob, norm, chunk);
-            if (mine !== playbackSeq) return { engine: 'velvet', voiceId: out.voiceId };
-            if (!ok) throw new Error('VelvetVoice audio playback failed');
-            usedVelvet = true;
-          }
-          if (usedVelvet) {
-            recordTtsUsed({ agentId: norm, engine: 'velvet', voiceId: velvetVoiceId, requestedVelvetVoiceId: velvetVoiceId });
-            return { engine: 'velvet', voiceId: velvetVoiceId };
-          }
-        } catch (e) {
-          stopVelvetPlayback();
-          const detail = e instanceof Error ? e.message : String(e || 'unknown error');
-          if (isVelvetVoiceMissingError(e)) {
-            velvetFallbackReason = detail.startsWith('Fallback TTS')
-              ? detail
-              : `Fallback TTS active — cloned voice "${velvetVoiceId}" missing on server (HTTP 404; re-clone needed)`;
-          } else {
-            velvetFallbackReason = detail.startsWith('Fallback TTS')
-              ? detail
-              : `Fallback TTS active — VelvetVoice playback failed (${detail || VELVET_OFFLINE_MSG})`;
-          }
-          console.warn('[TTS] VelvetVoice failed — falling back', { agent: norm, voiceId: velvetVoiceId, reason: velvetFallbackReason });
-          // Only dispatch here when velvetSpeak itself hasn't already dispatched (e.g. local Audio.play() failure).
-          const alreadyReported = isVelvetVoiceMissingError(e)
-            ? !!getVelvetMissingVoiceMessage(velvetVoiceId)
-            : isVelvetCircuitOpen();
-          if (!alreadyReported) {
-            dispatchVelvetFallback({
-              message: velvetFallbackReason,
-              agentId: norm,
-              voiceId: velvetVoiceId,
-              reason: isVelvetVoiceMissingError(e) ? 'missing_profile' : 'playback_failed',
-            });
-          }
-          // Immediate non-blocking fallback to Edge / native TTS below.
-        }
-      }
-    }
-
-    let usedEdge = false;
-    // Primary engine on Android: keyless Microsoft Edge Neural TTS WebSocket.
-    if (onPhone() && voice.enabled && voice.voiceId) {
-      const stopCadence = startSimulatedCadence(norm, nativeSafe);
-      try {
-        for (const chunk of chunks) {
-          if (mine !== playbackSeq) return { engine: 'edge', voiceId: voice.voiceId };
-          const res = await EdgeTts.speak({
-            text: chunk,
-            voice: voice.voiceId,
-            rate: voice.speed,
-            pitchPct: voice.pitchPct ?? 0,
-            lang: voice.lang || fallbackLocale,
-          });
-          if (mine !== playbackSeq || res?.cancelled) return { engine: 'edge', voiceId: voice.voiceId };
-          if (!res?.ok) throw new Error('Edge-TTS playback incomplete');
-          usedEdge = true;
-        }
-        recordTtsUsed({
-          agentId: norm,
-          engine: 'edge',
-          voiceId: voice.voiceId,
-          ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
-          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
-        });
-        return {
-          engine: 'edge',
-          voiceId: voice.voiceId,
-          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
-        };
-      } catch {
-        // Silent offline fallback to Android built-in TTS (no 401/error popups).
-      } finally {
-        stopCadence();
-      }
-      if (mine !== playbackSeq) return { engine: 'edge', voiceId: voice.voiceId };
-      if (usedEdge) {
-        recordTtsUsed({
-          agentId: norm,
-          engine: 'edge',
-          voiceId: voice.voiceId,
-          ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
-          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
-        });
-        return {
-          engine: 'edge',
-          voiceId: voice.voiceId,
-          ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
-        };
-      }
-    }
-
-    // Offline fallback on Android: built-in TextToSpeech with matched locale/gender/pitch/rate.
+    // Primary & only engine on Android: instant on-device built-in TextToSpeech.
     if (onPhone()) {
-      const nativeId = `android-tts:${fallbackLocale}:${voice.gender ?? 'M'}`;
+      const nativeId = `android-tts:${preferredLocale}:${voice.gender ?? 'M'}:${norm}`;
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
         for (const chunk of chunks) {
           if (mine !== playbackSeq) break;
-          await speakNative(chunk, fallbackLocale, {
+          await speakNative(chunk, preferredLocale, {
             pitch: voice.fallbackPitch ?? 1.0,
             rate: voice.fallbackRate ?? voice.speed,
             preferFemale: voice.gender === 'F',
+            agentId: norm,
           }).catch(() => undefined);
         }
       } finally {
@@ -694,23 +547,38 @@ export async function speakAsAgent(
         agentId: norm,
         engine: 'native',
         voiceId: nativeId,
-        ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
-        ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
       });
       return {
         engine: 'native',
         voiceId: nativeId,
-        ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
       };
     }
 
-    // Web preview fallback (desktop browser / unit tests).
+    // Web preview / desktop browser: instant local speechSynthesis with gender & locale match.
     if (typeof speechSynthesis !== 'undefined') {
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
         await new Promise<void>((resolve) => {
           const u = new SpeechSynthesisUtterance(nativeSafe);
-          u.lang = fallbackLocale;
+          try {
+            const avail = speechSynthesis.getVoices();
+            const target = preferredLocale.toLowerCase();
+            const base = target.split('-')[0];
+            const preferF = voice.gender === 'F';
+            const fRe = /\b(female|woman|girl|sara|aditi|kalpana|heera|lekha|priya|kavya|neerja|swara|aria|sonia|samantha|zira)\b/i;
+            const mRe = /\b(male|man|boy|rishi|amit|deepak|rohan|prabhat|madhur|ryan|guy|christopher|daniel|david|mark)\b/i;
+            const wantRe = preferF ? fRe : mRe;
+            const hit =
+              avail.find((v) => v.lang.toLowerCase() === target && wantRe.test(v.name)) ||
+              avail.find((v) => v.lang.toLowerCase().startsWith(base) && wantRe.test(v.name)) ||
+              avail.find((v) => (v.lang.toLowerCase() === 'hi-in' || v.lang.toLowerCase() === 'en-in') && wantRe.test(v.name)) ||
+              avail.find((v) => v.lang.toLowerCase() === target) ||
+              avail.find((v) => v.lang.toLowerCase().startsWith(base));
+            if (hit) u.voice = hit;
+            u.lang = hit?.lang || preferredLocale;
+          } catch {
+            u.lang = preferredLocale;
+          }
           u.rate = voice.fallbackRate ?? voice.speed;
           u.pitch = voice.fallbackPitch ?? 1.0;
           u.onend = u.onerror = () => resolve();
@@ -720,23 +588,18 @@ export async function speakAsAgent(
         stopCadence();
       }
     }
+    const webId = `web:${preferredLocale}:${voice.gender ?? 'M'}:${norm}`;
     recordTtsUsed({
       agentId: norm,
       engine: 'web',
-      voiceId: `web:${fallbackLocale}`,
-      ...(velvetVoiceId ? { requestedVelvetVoiceId: velvetVoiceId } : {}),
-      ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+      voiceId: webId,
     });
     return {
       engine: 'web',
-      voiceId: `web:${fallbackLocale}`,
-      ...(velvetFallbackReason ? { fallbackReason: velvetFallbackReason } : {}),
+      voiceId: webId,
     };
   } finally {
     if (mine === playbackSeq && !opts.keepMicMuted) {
-      // No JS-side sleep before releasing: JarvisVoiceService's 450ms
-      // TTS_TAIL_BUFFER_MS already provides the half-duplex cooldown, so the
-      // next streamed sentence or standby resume starts without added delay.
       await muteMic(false);
     }
   }

@@ -39,7 +39,6 @@ import {
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 import { RecentTapsDiagnosticsCard } from '../components/RecentTapsDiagnosticsCard';
-import { VoiceLabPanel } from '../components/VoiceLabPanel';
 import { JarvisUpdatePanel } from '../components/JarvisUpdatePanel';
 import { JarvisUltraPanel } from '../components/JarvisUltraPanel';
 import { EXTENDED_PREFS_EVENT, loadExtendedPrefs, saveExtendedPrefs } from '../lib/jarvis-prefs';
@@ -975,11 +974,6 @@ export function SettingsPage() {
                 See the <a href="https://codeWithNitish01.github.io/OpenUltron/user-guide/tools/" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>documentation</a> for details.
               </div>
             )}
-          </Section>
-
-          {/* Voice Lab — VelvetVoice cloning / design / test speech */}
-          <Section title="Voice Lab">
-            <VoiceLabPanel />
           </Section>
 
           {/* JARVIS ULTRA — Data Saver, Trends, Swarm, Local AI, Sentiment */}

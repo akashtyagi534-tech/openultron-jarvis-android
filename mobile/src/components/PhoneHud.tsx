@@ -22,7 +22,6 @@ import {
   Shield,
   Sparkles,
   Square,
-  Upload,
   Wrench,
   X,
   ZoomIn,
@@ -53,7 +52,6 @@ import { BlueprintHelmet } from './BlueprintHelmet';
 import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
-import { openVoiceCloneDialog } from './VoiceCloneDialog';
 import { RemoteStreamViewer } from './RemoteStreamViewer';
 import { buildGoogleMapsUrl } from '../lib/remote/remoteBridge';
 
@@ -188,7 +186,6 @@ export function PhoneHud(p: {
   const chatRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
   const [talked, setTalked] = useState(false);
   const [tools, setTools] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -586,20 +583,6 @@ export function PhoneHud(p: {
             if (f) void Promise.resolve(p.onPickVideo?.(f)).catch(() => undefined);
           }}
         />
-        <input
-          ref={audioInputRef}
-          type="file"
-          accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.oga,.opus,.flac,.aac,audio/*"
-          style={{ display: 'none' }}
-          aria-hidden
-          tabIndex={-1}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            setAttachOpen(false);
-            if (f) void Promise.resolve(p.onPickAudio?.(f)).catch(() => undefined);
-          }}
-        />
         <button
           type="button"
           className={`ph-ico ${p.vision ? 'on' : ''}`}
@@ -615,8 +598,8 @@ export function PhoneHud(p: {
           onClick={() => setAttachOpen((v) => !v)}
           aria-expanded={attachOpen}
           aria-haspopup="dialog"
-          aria-label="Attach image, video or audio sample"
-          title="Attach image, video or voice sample"
+          aria-label="Attach image or video"
+          title="Attach image or video"
         >
           <Paperclip size={19} />
         </button>
@@ -665,7 +648,7 @@ export function PhoneHud(p: {
             <header>
               <div>
                 <b>Attach to {displayAgentName}</b>
-                <small>Image samjho, video frames/sound dekho, ya voice clone karo</small>
+                <small>Image samjho ya video frames/sound dekho</small>
               </div>
               <button type="button" className="ph-ico" onClick={() => setAttachOpen(false)} aria-label="Close attach menu">
                 <X size={18} />
@@ -690,26 +673,7 @@ export function PhoneHud(p: {
                 <b>Videos</b>
                 <small>Frame + audio understanding</small>
               </button>
-              <button
-                type="button"
-                className="ph-attach-item"
-                onClick={() => audioInputRef.current?.click()}
-              >
-                <span className="ph-attach-ic ph-attach-ic-aud" aria-hidden><Upload size={20} /></span>
-                <b>Audio / Voice Sample</b>
-                <small>WAV · MP3 · M4A · WebM · OGG · FLAC (3s–3m)</small>
-              </button>
             </div>
-            <button
-              type="button"
-              className="ph-attach-more"
-              onClick={() => {
-                setAttachOpen(false);
-                openVoiceCloneDialog();
-              }}
-            >
-              Open full VelvetVoice profiles panel →
-            </button>
           </section>
         </div>
       )}

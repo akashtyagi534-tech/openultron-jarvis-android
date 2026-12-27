@@ -53,7 +53,6 @@ import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
 import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, triggerUpdateCheck } from '../updater';
 import { loadRepoRegistry, searchRepoRegistry } from '../repos/githubRegistry';
-import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
 import { executeFastScreenCommand } from './visionGrounding';
 import {
@@ -835,14 +834,9 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
     }
     case 'voiceClone': {
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
-      deps.onStatus?.('Voice clone VelvetVoice (Render) par implement kar raha hoon…');
-      const res = await runVoiceCloneCommand(intent.name, {
-        ...(intent.agent ? { agentId: intent.agent } : {}),
-        ...(deps.onStatus ? { onProgress: deps.onStatus } : {}),
-      });
       return {
-        text: res.ok ? res.text : `${owner}, ${res.text}`,
-        agent: res.agentId ?? activeAgent,
+        text: `${owner}, external voice cloning band hai — ab sabhi agents fast local on-device voices me bolte hain.`,
+        agent: intent.agent ?? activeAgent,
       };
     }
     case 'visualPlay': {

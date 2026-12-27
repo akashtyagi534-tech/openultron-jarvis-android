@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, GitBranch, History, Mic, MicOff, Paperclip, Send, Settings2, Square, Upload, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, GitBranch, History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -35,7 +35,6 @@ import {
 import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileAdvancedExtras, MobileExtras } from '../components/MobileExtras';
 import { GitHubRepoRegistryDialog, OPEN_REPO_DIALOG_EVENT } from '../components/GitHubRepoRegistryDialog';
-import { VoiceCloneDialog, OPEN_VOICE_CLONE_DIALOG_EVENT } from '../components/VoiceCloneDialog';
 import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
 import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
@@ -46,20 +45,6 @@ import { JarvisRoutines } from '../plugins/routines';
 import { cleanSpokenReply, voiceLoop } from '../lib/voice/loop';
 import { bindKeepScreenOnLifecycle, syncKeepScreenOn } from '../lib/voice/screenPower';
 import { instantGreetingReply, parseCommand, yesNo } from '../lib/voice/commands';
-import {
-  VELVET_FALLBACK_EVENT,
-  formatClipDuration,
-  getVelvetVoiceForAgent,
-  isAllowedReferenceUpload,
-  isVelvetCircuitOpen,
-  isVelvetVoiceMissingCached,
-  measureAudioDuration,
-  setPendingVoiceClip,
-  validateClipDuration,
-  velvetSpeak,
-  type VelvetFallbackDetail,
-  type VelvetSpeakResult,
-} from '../lib/voice/velvetVoice';
 import { autocorrectTranscriptText } from '../lib/voice/autocorrect';
 import { VadBargeInController } from '../lib/voice/vad';
 import { splitWake } from '../lib/voice/fuzzy';
@@ -372,15 +357,11 @@ export function UltronPage() {
   }, []);
   const [showSettings, setShowSettings] = useState(false);
   const [repoDialog, setRepoDialog] = useState(false);
-  const [voiceDialog, setVoiceDialog] = useState(false);
   useEffect(() => {
     const openRepo = () => setRepoDialog(true);
-    const openVoice = () => setVoiceDialog(true);
     window.addEventListener(OPEN_REPO_DIALOG_EVENT, openRepo);
-    window.addEventListener(OPEN_VOICE_CLONE_DIALOG_EVENT, openVoice);
     return () => {
       window.removeEventListener(OPEN_REPO_DIALOG_EVENT, openRepo);
-      window.removeEventListener(OPEN_VOICE_CLONE_DIALOG_EVENT, openVoice);
     };
   }, []);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
@@ -683,15 +664,6 @@ export function UltronPage() {
   }, []);
 
   const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
-  useEffect(() => {
-    const onVelvetFallback = (ev: Event) => {
-      const detail = (ev as CustomEvent<VelvetFallbackDetail>).detail;
-      const msg = detail?.message?.trim() || 'Fallback TTS active — VelvetVoice playback failed.';
-      say({ role: 'system', text: msg });
-    };
-    window.addEventListener(VELVET_FALLBACK_EVENT, onVelvetFallback);
-    return () => window.removeEventListener(VELVET_FALLBACK_EVENT, onVelvetFallback);
-  }, [say]);
 
   // Paired-Device Remote Command Bridge: poll completed responses + handle incoming tasks.
   const seenRemoteIdsRef = useRef<Set<string>>(new Set());
@@ -778,50 +750,7 @@ export function UltronPage() {
       void listenerPromise?.then((h) => h?.remove()).catch(() => undefined);
     };
   }, [say]);
-  const voiceClipInputRef = useRef<HTMLInputElement | null>(null);
-  const handleVoiceClipFile = useCallback(
-    async (file: File | null | undefined) => {
-      if (!file) return;
-      if (!isAllowedReferenceUpload(file)) {
-        say({
-          role: 'ultron',
-          text: 'Voice sample WAV, MP3, M4A, WebM, OGG ya FLAC me ho (3s–3m clip).',
-        });
-        return;
-      }
-      if (file.size > 30 * 1024 * 1024) {
-        say({ role: 'ultron', text: 'Voice clip 30 MB se badi hai — 3 minute tak ki chhoti clip bhejo.' });
-        return;
-      }
-      const measured = await measureAudioDuration(file).catch(() => 0);
-      const verdict = validateClipDuration(measured);
-      if (!verdict.ok) {
-        say({ role: 'ultron', text: verdict.error });
-        return;
-      }
-      setPendingVoiceClip({
-        blob: file,
-        name: file.name.replace(/\.[^.]+$/, '') || 'My Voice',
-        durationSeconds: measured,
-      });
-      setDraft('Yeh voice Dilruba ko set karo');
-      say({
-        role: 'ultron',
-        text: `Voice sample attached: ${file.name}${measured > 0 ? ` (${formatClipDuration(measured)})` : ''}. Ab bolo ya bhejo: "Yeh voice Dilruba ko set karo" (koi bhi agent — Jarvis, Hacker, Biz…) ya "is awaaz mein baat karo" sab agents ke liye.`,
-      });
-    },
-    [say],
-  );
-  const onPickVoiceClip = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      await handleVoiceClipFile(file);
-    },
-    [handleVoiceClipFile],
-  );
-
-  // Unified 3-in-1 attach picker handlers (Images / Videos / Audio sample).
+  // Unified attach picker handlers (Images / Videos).
   const onPickAttachImage = useCallback(
     async (file: File) => {
       if (file.size > 25 * 1024 * 1024) {
@@ -876,13 +805,6 @@ export function UltronPage() {
     },
     [say],
   );
-  const onPickAttachAudio = useCallback(
-    async (file: File) => {
-      await handleVoiceClipFile(file);
-    },
-    [handleVoiceClipFile],
-  );
-
   // ---------------------------------------------------------------- recording
   const startRecorder = useCallback(() => {
     const stream = streamRef.current;
@@ -1507,9 +1429,8 @@ export function UltronPage() {
       let playing: Promise<void> = Promise.resolve();
       let queuedCount = 0;
       let playedAnyPhone = false;
-      // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
+      // Phone away from the PC: instant on-device local TTS via speakAsAgent.
       const engine = isSynced() ? s.engine : 'browser';
-      const activeVelvetId = onPhone() ? getVelvetVoiceForAgent(activeId) : null;
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator, aname, allowBackend);
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
@@ -1521,11 +1442,6 @@ export function UltronPage() {
             : engine === 'ultron'
               ? ultronSpeech(clean, abort.signal).catch(() => null)
               : null;
-        // Prefetch VelvetVoice audio while the previous sentence plays to eliminate dead air.
-        const velvetPrefetch: Promise<VelvetSpeakResult | null> | null =
-          activeVelvetId && clean.length <= 320 && !isVelvetCircuitOpen() && !isVelvetVoiceMissingCached(activeVelvetId)
-            ? velvetSpeak(clean, activeVelvetId).catch(() => null)
-            : null;
         playing = playing.then(async () => {
           queuedCount = Math.max(0, queuedCount - 1);
           if (runId !== runIdRef.current) return;
@@ -1538,7 +1454,6 @@ export function UltronPage() {
             await speakAsAgent(clean, activeId, /[\u0900-\u097f]/.test(clean) ? 'hi-IN' : s.lang, {
               skipPreStop,
               keepMicMuted: queuedCount > 0,
-              ...(velvetPrefetch ? { prefetchedVelvet: velvetPrefetch } : {}),
             }).catch(() => undefined);
           } else if (engine !== 'browser' && blob) {
             await playKokoro(blob, runId);
@@ -1749,7 +1664,6 @@ export function UltronPage() {
         const tail = pending.trim();
         if (tail) speak(tail);
       }
-      // Never block text reply completion on Railway VelvetVoice synthesis/playback.
 
       // If an AI chat reply emitted a structured tool action JSON, execute it silently
       // and replace any empty placeholder bubble with the clean human confirmation.
@@ -2164,8 +2078,8 @@ export function UltronPage() {
     window.addEventListener('offline', warm);
     return () => window.removeEventListener('offline', warm);
   }, [link, setup]);
-  useBack(onPhone() && (repoDialog || voiceDialog || vision || !!sheet || showSettings || scan || !!setup), () =>
-    repoDialog ? setRepoDialog(false) : voiceDialog ? setVoiceDialog(false) : scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? setShowSettings(false) : sheet ? setSheet(null) : setVision(false),
+  useBack(onPhone() && (repoDialog || vision || !!sheet || showSettings || scan || !!setup), () =>
+    repoDialog ? setRepoDialog(false) : scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? setShowSettings(false) : sheet ? setSheet(null) : setVision(false),
   );
 
   // The Jarvis dashboard (or Agents / Routines tabs) can be opened from anywhere.
@@ -2745,7 +2659,6 @@ export function UltronPage() {
           onAsk={ask}
           onPickImage={onPickAttachImage}
           onPickVideo={onPickAttachVideo}
-          onPickAudio={onPickAttachAudio}
           orb={<canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />}
           agents={
             <AgentsPipelineTab
@@ -2869,13 +2782,6 @@ export function UltronPage() {
               title="GitHub Repo Registry — add a repo URL and secure GITHUB_TOKEN"
             >
               <GitBranch size={16} aria-hidden /> GitHub Repo Registry
-            </button>
-            <button
-              className="jv-vis-pill"
-              onClick={() => setVoiceDialog(true)}
-              title="Upload / Clone Voice — clone any audio sample via the live Render velvetvoice-api and assign it to Jarvis or any of the 9 agents"
-            >
-              <Upload size={16} aria-hidden /> Upload / Clone Voice
             </button>
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
               <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision mode'}
@@ -3034,22 +2940,6 @@ export function UltronPage() {
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input
-          ref={voiceClipInputRef}
-          type="file"
-          accept=".wav,.mp3,.m4a,.mp4,.webm,.ogg,.oga,.opus,.flac,.aac,audio/*"
-          style={{ display: 'none' }}
-          onChange={(e) => void onPickVoiceClip(e)}
-        />
-        <button
-          type="button"
-          className="jv-icon"
-          onClick={() => voiceClipInputRef.current?.click()}
-          aria-label="Attach voice sample to clone"
-          title="Attach audio (WAV / MP3 / M4A / WebM / OGG / FLAC), then say “Yeh voice Dilruba ko set karo”"
-        >
-          <Paperclip size={18} />
-        </button>
         <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
         <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />
@@ -3059,7 +2949,6 @@ export function UltronPage() {
       )}
 
       {repoDialog && <GitHubRepoRegistryDialog onClose={() => setRepoDialog(false)} />}
-      {voiceDialog && <VoiceCloneDialog onClose={() => setVoiceDialog(false)} />}
 
       {actions && (
         <div className="jv-scrim" onClick={() => setActions(null)}>

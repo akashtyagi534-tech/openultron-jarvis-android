@@ -113,29 +113,92 @@ async function listen(args: Args): Promise<SpeechResult> {
   }
 }
 
-let cachedTtsVoices: Array<{ name: string; lang: string }> | null = null;
+type LocalVoiceInfo = { name: string; lang: string; localService: boolean };
+let cachedTtsVoices: LocalVoiceInfo[] | null = null;
 
-async function pickAndroidVoiceIndex(lang: string, preferFemale?: boolean): Promise<number | undefined> {
+const FEMALE_VOICE_RE =
+  /\b(female|woman|girl|sara|aditi|kalpana|heera|lekha|priya|kavya|neerja|swara|ananya|isha|meera|raveena|sangeeta|veena|samantha|victoria|karen|zira|aria|sonia)\b|hi-in-x-hi[acef]-|hi-in-x-hcf|hin-ind-f|en-in-x-en[ac]-|en-in-x-ahp/;
+const MALE_VOICE_RE =
+  /\b(male|man|boy|rishi|amit|deepak|rohan|prabhat|madhur|daniel|alex|david|mark|guy|ryan|christopher|george|oliver)\b|hi-in-x-hid|hin-ind-m|en-in-x-en[de]-/;
+
+function agentSlotIndex(agentId: string | undefined, count: number): number {
+  if (!count) return 0;
+  if (!agentId) return 0;
+  let h = 0;
+  for (let i = 0; i < agentId.length; i++) h = (h * 31 + agentId.charCodeAt(i)) >>> 0;
+  return h % count;
+}
+
+function rankVoiceCandidates(
+  voices: LocalVoiceInfo[],
+  lang: string,
+  preferFemale?: boolean,
+  agentId?: string,
+): number | undefined {
+  if (!voices.length) return undefined;
+  const target = lang.toLowerCase();
+  const baseLang = target.split('-')[0];
+  const wantRe = preferFemale ? FEMALE_VOICE_RE : MALE_VOICE_RE;
+  const avoidRe = preferFemale ? MALE_VOICE_RE : FEMALE_VOICE_RE;
+
+  const pickBest = (indices: number[]): number | undefined => {
+    if (!indices.length) return undefined;
+    // Prefer offline/local voices first so playback starts instantly without network lag.
+    const localOnly = indices.filter((i) => voices[i].localService);
+    const pool = localOnly.length ? localOnly : indices;
+    return pool[agentSlotIndex(agentId, pool.length)];
+  };
+
+  const all = voices.map((_, i) => i);
+  const exactLocale = all.filter((i) => voices[i].lang === target);
+  const indianFallback = all.filter((i) => voices[i].lang === 'hi-in' || voices[i].lang === 'en-in');
+  const sameLang = all.filter((i) => voices[i].lang.startsWith(baseLang));
+
+  return (
+    pickBest(exactLocale.filter((i) => wantRe.test(voices[i].name))) ??
+    pickBest(sameLang.filter((i) => wantRe.test(voices[i].name))) ??
+    pickBest(indianFallback.filter((i) => wantRe.test(voices[i].name))) ??
+    pickBest(all.filter((i) => wantRe.test(voices[i].name))) ??
+    pickBest(exactLocale.filter((i) => !avoidRe.test(voices[i].name))) ??
+    pickBest(sameLang.filter((i) => !avoidRe.test(voices[i].name))) ??
+    pickBest(exactLocale) ??
+    pickBest(sameLang) ??
+    pickBest(indianFallback)
+  );
+}
+
+async function pickAndroidVoiceIndex(lang: string, preferFemale?: boolean, agentId?: string): Promise<number | undefined> {
   try {
     if (!cachedTtsVoices) {
       const res = await TextToSpeech.getSupportedVoices();
       cachedTtsVoices = Array.isArray(res?.voices)
-        ? res.voices.map((v) => ({ name: `${v.name || ''} ${v.voiceURI || ''}`.toLowerCase(), lang: (v.lang || '').toLowerCase() }))
+        ? res.voices.map((v) => {
+            const label = `${v.name || ''} ${v.voiceURI || ''}`.toLowerCase();
+            return {
+              name: label,
+              lang: (v.lang || '').toLowerCase().replace('_', '-'),
+              localService: !label.includes('-network') && (v as { localService?: boolean }).localService !== false,
+            };
+          })
         : [];
     }
-    if (!cachedTtsVoices.length) return undefined;
-    const baseLang = lang.toLowerCase().split('-')[0];
-    const femaleRe = /\b(female|woman|girl|sara|aditi|kalpana|heera|lekha|priya|kavya)\b|hi-in-x-hia|hi-in-x-hie|hin-ind-f|en-in-x-ena|en-in-x-enc/;
-    const maleRe = /\b(male|man|boy|rishi|amit|deepak|rohan)\b|hi-in-x-hid|hi-in-x-hif|hin-ind-m|en-in-x-end|en-in-x-ene/;
-    const wantRe = preferFemale ? femaleRe : maleRe;
-    const sameLangMatch = cachedTtsVoices.findIndex((v) => v.lang.startsWith(baseLang) && wantRe.test(v.name));
-    if (sameLangMatch >= 0) return sameLangMatch;
-    if (preferFemale) {
-      const anyFemale = cachedTtsVoices.findIndex((v) => femaleRe.test(v.name));
-      if (anyFemale >= 0) return anyFemale;
-    }
-    const langOnly = cachedTtsVoices.findIndex((v) => v.lang.startsWith(baseLang));
-    return langOnly >= 0 ? langOnly : undefined;
+    return rankVoiceCandidates(cachedTtsVoices, lang, preferFemale, agentId);
+  } catch {
+    return undefined;
+  }
+}
+
+function pickWebVoice(lang: string, preferFemale?: boolean, agentId?: string): SpeechSynthesisVoice | undefined {
+  try {
+    const raw = window.speechSynthesis.getVoices();
+    if (!raw.length) return undefined;
+    const infos: LocalVoiceInfo[] = raw.map((v) => ({
+      name: `${v.name || ''} ${v.voiceURI || ''}`.toLowerCase(),
+      lang: (v.lang || '').toLowerCase().replace('_', '-'),
+      localService: Boolean(v.localService),
+    }));
+    const idx = rankVoiceCandidates(infos, lang, preferFemale, agentId);
+    return idx !== undefined ? raw[idx] : undefined;
   } catch {
     return undefined;
   }
@@ -145,20 +208,23 @@ async function speak(args: Args): Promise<void> {
   const text = String(args.text ?? '');
   if (!text) return;
   const lang = typeof args.lang === 'string' ? args.lang : 'en-IN';
-  const rate = typeof args.rate === 'number' && Number.isFinite(args.rate) ? Math.min(1.3, Math.max(0.7, args.rate)) : 0.98;
+  const rate = typeof args.rate === 'number' && Number.isFinite(args.rate) ? Math.min(1.3, Math.max(0.7, args.rate)) : 1.0;
   const pitch = typeof args.pitch === 'number' && Number.isFinite(args.pitch) ? Math.min(1.35, Math.max(0.65, args.pitch)) : 1.0;
   const preferFemale = args.preferFemale === true;
+  const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
   if (!isAndroid()) {
     if ('speechSynthesis' in window) {
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = lang;
+      const voice = pickWebVoice(lang, preferFemale, agentId);
+      if (voice) u.voice = voice;
+      u.lang = voice?.lang || lang;
       u.rate = rate;
       u.pitch = pitch;
       window.speechSynthesis.speak(u);
     }
     return;
   }
-  const voiceIdx = await pickAndroidVoiceIndex(lang, preferFemale);
+  const voiceIdx = await pickAndroidVoiceIndex(lang, preferFemale, agentId);
   await TextToSpeech.speak({
     text,
     lang,

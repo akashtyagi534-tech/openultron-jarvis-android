@@ -39,7 +39,6 @@ import { RemoteBridgeCard } from './RemoteBridgeCard';
 import { AiControlCard } from './AiControlCard';
 import { UltraFeatureHub } from './UltraFeatureHub';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
-import { openVoiceCloneDialog } from './VoiceCloneDialog';
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -174,22 +173,6 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
   return (
     <div className="mx">
       <style>{CSS}</style>
-      <section className="mx-sec" aria-label="Upload / Clone Voice">
-        <header className="mx-head">
-          <h3>Upload / Clone Voice &amp; Voice Lab</h3>
-        </header>
-        <p className="mx-hint">
-          Upload a 3s–3m WAV / MP3 / M4A / WebM / OGG / FLAC clip to clone via VelvetVoice, or manage saved voice profiles.
-        </p>
-        <div className="mx-actions">
-          <button type="button" className="mx-primary" onClick={openVoiceCloneDialog}>
-            Upload / Clone Voice
-          </button>
-          <button type="button" className="mx-secondary" onClick={openVoiceCloneDialog}>
-            Open Voice Lab
-          </button>
-        </div>
-      </section>
       <AlwaysReadyPermissionsCard hideWhenReady />
       <RemoteBridgeCard />
       <UpdatePanel />
