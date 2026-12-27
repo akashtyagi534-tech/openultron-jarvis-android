@@ -9,6 +9,7 @@ import {
   Download,
   GitBranch,
   Globe2,
+  IndianRupee,
   Lock,
   MapPin,
   MessageSquare,
@@ -25,9 +26,10 @@ import {
 import type { AgentId } from '../lib/agents/registry';
 import { setWorldUnlocked, virtualWorldEngine } from '../lib/world/engine';
 import type { BoardStatus, VirtualRoomId, WorldSnapshotMeta, WorldStateSnapshot } from '../lib/world/types';
+import { TreasuryDashboardTab } from './TreasuryDashboardTab';
 import { ConfirmButton, Section, copyText } from './superagent/ui';
 
-type WorldPanelTab = 'chat' | 'rooms' | 'artifacts' | 'board' | 'audit' | 'memory';
+type WorldPanelTab = 'chat' | 'treasury' | 'rooms' | 'artifacts' | 'board' | 'audit' | 'memory';
 
 function roomIcon(id: VirtualRoomId): string {
   if (id === 'lounge') return '🛋️';
@@ -394,6 +396,9 @@ export function VirtualWorldView({ onLockAndHide }: { onLockAndHide?: () => void
           <button type="button" className={`sa-btn sm ${panel === 'chat' ? 'primary' : ''}`} style={{ flex: 1, minWidth: 62 }} onClick={() => setPanel('chat')}>
             <MessageSquare size={11} aria-hidden /> Chat
           </button>
+          <button type="button" className={`sa-btn sm ${panel === 'treasury' ? 'primary' : ''}`} style={{ flex: 1, minWidth: 68 }} onClick={() => setPanel('treasury')}>
+            <IndianRupee size={11} aria-hidden /> Treasury
+          </button>
           <button type="button" className={`sa-btn sm ${panel === 'rooms' ? 'primary' : ''}`} style={{ flex: 1, minWidth: 62 }} onClick={() => setPanel('rooms')}>
             <MapPin size={11} aria-hidden /> Map ({world.rooms.length})
           </button>
@@ -410,6 +415,9 @@ export function VirtualWorldView({ onLockAndHide }: { onLockAndHide?: () => void
             <Brain size={11} aria-hidden /> Memory
           </button>
         </div>
+
+        {/* TREASURY, RENT & LIVE INTERNET DASHBOARD */}
+        {panel === 'treasury' && <TreasuryDashboardTab />}
 
         {/* LIVE CHAT FEED + DIRECT INPUT */}
         {panel === 'chat' && (

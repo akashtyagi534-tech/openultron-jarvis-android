@@ -21,6 +21,7 @@ import {
   getWarRoomState,
   handleBossInterrupt,
   isWarRoomSpeakerMuted,
+  runBossAccountabilityMeeting,
   runCreativeCoCreation,
   runDueAgentTasks,
   runWarRoomStandup,
@@ -372,9 +373,18 @@ export function WarRoomMeetView({
               <Square size={14} aria-hidden /> Stop Meeting
             </button>
           ) : (
-            <button type="button" className="sa-btn" onClick={() => void runWarRoomStandup()}>
-              <Play size={14} aria-hidden /> Start Daily Standup
-            </button>
+            <>
+              <button type="button" className="sa-btn" onClick={() => void runWarRoomStandup()}>
+                <Play size={14} aria-hidden /> Start Daily Standup
+              </button>
+              <button
+                type="button"
+                className="sa-btn primary"
+                onClick={() => void runBossAccountabilityMeeting(directiveDraft.trim() || undefined)}
+              >
+                <Sparkles size={14} aria-hidden /> Start Boss Meeting
+              </button>
+            </>
           )}
           <button type="button" className="sa-btn sm" onClick={() => void interruptAndSpeak()}>
             <Mic size={13} aria-hidden /> Bolo (Voice Directive)
@@ -397,6 +407,37 @@ export function WarRoomMeetView({
 
         {notice && <small style={{ color: '#3dffa8', marginTop: 6, display: 'block' }}>{notice}</small>}
         {err && <small className="sa-err" style={{ marginTop: 6, display: 'block' }}>{err}</small>}
+
+        {state.bossReports && state.bossReports.length > 0 && (
+          <div
+            aria-label="Verified Boss Meeting Log"
+            style={{
+              marginTop: 10,
+              padding: 8,
+              borderRadius: 9,
+              background: 'rgba(0,0,0,0.32)',
+              border: '1px solid rgba(34,230,255,0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              maxHeight: 190,
+              overflowY: 'auto',
+              fontSize: 11,
+            }}
+          >
+            <b style={{ fontSize: 11, color: '#22e6ff' }}>Verified Boss Meeting Log (Proof-Only)</b>
+            {state.bossReports.map((r) => (
+              <div key={r.agentId} style={{ borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 4 }}>
+                <div>{r.reportText}</div>
+                {r.sourceUrl && (
+                  <a href={r.sourceUrl} target="_blank" rel="noreferrer" style={{ color: '#22e6ff', fontSize: 10 }}>
+                    Deliverable: {r.deliverableTitle || r.proofId || 'Open source'}
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </Section>
 
       {/* Multi-Agent Creative Co-Creation (Capped Max 4 Rounds) */}

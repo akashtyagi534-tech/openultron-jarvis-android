@@ -30,6 +30,13 @@ import {
 import { JarvisRoutines, type RoutineRecord } from '../../plugins/routines';
 import { UltronAutomation } from '../../plugins/automation';
 import { Capacitor } from '@capacitor/core';
+import {
+  buildBossMeetingUpdates,
+  createEmptyTreasurySummary,
+  fetchTreasurySummary,
+  type BossMeetingAgentReport,
+  type TreasurySummary,
+} from '../treasury/treasuryClient';
 
 export const WAR_ROOM_LIMITS = {
   /** Default hard cap on autonomous discussion rounds (never exceeds 4). */
@@ -58,6 +65,7 @@ export type WarRoomState = {
   startedAt: number;
   deadlineAt: number;
   activeAgents: AgentId[];
+  bossReports?: BossMeetingAgentReport[];
   lastVoiceError?: string;
   lastError?: string;
 };
@@ -765,4 +773,79 @@ export async function draftWarRoomWhatsAppInvite(to: string, timeText = ''): Pro
   const msg = `War Room Standup Ready${timeText ? ` (${timeText})` : ''}: Boss + sabhi 9 AI Agents (Jarvis, Ultron, Spidey, Thunder, Vision, Memory, Biz, Sentinel, Dilruba) meeting join kar rahe hain.`;
   await UltronAutomation.whatsappCompose({ to, message: msg });
   return { message: msg };
+}
+
+/**
+ * "Start Boss Meeting" — Proof-Verified 9-Agent Accountability Meeting.
+ * Fetches the live Railway Treasury Ledger (never hallucinates completed tasks
+ * or fake revenue), displays clickable deliverable links, and speaks each
+ * agent's update aloud using their distinct on-device local TTS voice.
+ */
+export async function runBossAccountabilityMeeting(
+  bossQuestion?: string,
+  deps?: {
+    summaryOverride?: TreasurySummary;
+    speakFn?: (text: string, agentId: AgentId) => Promise<unknown>;
+  },
+): Promise<{ ok: boolean; reports: BossMeetingAgentReport[]; summary: TreasurySummary }> {
+  activeAbort?.abort();
+  const ac = new AbortController();
+  activeAbort = ac;
+
+  let summary: TreasurySummary;
+  if (deps?.summaryOverride) {
+    summary = deps.summaryOverride;
+  } else {
+    try {
+      summary = await fetchTreasurySummary();
+    } catch (e) {
+      summary = createEmptyTreasurySummary(
+        `Railway Treasury unreachable: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  const reports = buildBossMeetingUpdates(summary, bossQuestion);
+  const startedAt = Date.now();
+  setState({
+    phase: 'standup',
+    sessionId: `boss-${startedAt}`,
+    title: 'Boss Accountability Meeting (Verified Ledger)',
+    speakingAgent: null,
+    caption: summary.ok
+      ? `Verified Treasury loaded — ₹${summary.totalEarnedInr.toFixed(0)}/₹${summary.monthlyRentInr.toFixed(0)} rent, ${summary.totalTasks} tasks.`
+      : 'Treasury offline — agents will honestly report 0 tasks / ₹0 earned.',
+    round: 1,
+    maxRounds: 1,
+    startedAt,
+    deadlineAt: startedAt + WAR_ROOM_LIMITS.MAX_SESSION_MS,
+    activeAgents: reports.map((r) => r.agentId),
+    bossReports: reports,
+  });
+
+  const speak =
+    deps?.speakFn ??
+    ((text: string, agentId: AgentId) => speakAsAgent(text, agentId, 'en-IN'));
+
+  for (const rep of reports) {
+    if (ac.signal.aborted) break;
+    setState({
+      speakingAgent: rep.agentId,
+      caption: rep.reportText,
+    });
+    if (!speakerMuted) {
+      await speak(rep.reportText, rep.agentId).catch((err) => {
+        setState({ lastVoiceError: err instanceof Error ? err.message : String(err) });
+      });
+    }
+  }
+
+  if (!ac.signal.aborted) {
+    setState({
+      phase: 'done',
+      speakingAgent: null,
+      caption: `Boss Meeting complete — ₹${summary.totalEarnedInr.toFixed(0)}/₹${summary.monthlyRentInr.toFixed(0)} rent (${summary.rentCoveragePct}%), Net ₹${summary.netProfitInr.toFixed(0)}.`,
+    });
+  }
+  return { ok: true, reports, summary };
 }
