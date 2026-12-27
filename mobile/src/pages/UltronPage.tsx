@@ -33,7 +33,7 @@ import {
   tryUnlockWorld,
 } from '../lib/world/engine';
 import { RoutinesTab } from '../components/RoutinesTab';
-import { MobileExtras } from '../components/MobileExtras';
+import { MobileAdvancedExtras, MobileExtras } from '../components/MobileExtras';
 import { GitHubRepoRegistryDialog, OPEN_REPO_DIALOG_EVENT } from '../components/GitHubRepoRegistryDialog';
 import { VoiceCloneDialog, OPEN_VOICE_CLONE_DIALOG_EVENT } from '../components/VoiceCloneDialog';
 import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
@@ -3123,48 +3123,7 @@ export function UltronPage() {
                 Configure AI & Voice Keys
               </button>
             )}
-            <MobileExtras
-              onScreenVision={() => {
-                setShowSettings(false);
-                void onScreenVision();
-              }}
-              bgRunning={bgRunning}
-              accessibilityLive={accessibilityLive}
-              onToggleBgService={() => void toggleBgService()}
-              brainMode={extPrefs.brainMode}
-              onToggleBrainMode={() => {
-                const next = saveExtendedPrefs({ brainMode: extPrefs.brainMode === 'privacy' ? 'cloud' : 'privacy' });
-                setExtPrefs(next);
-                say({
-                  role: 'system',
-                  text: next.brainMode === 'privacy' ? 'LOCAL brain mode ON (on-device privacy).' : 'CLOUD brain mode ON.',
-                });
-              }}
-              autonomousEnabled={extPrefs.autonomousEnabled}
-              onToggleAutonomous={() => {
-                const next = saveExtendedPrefs({ autonomousEnabled: !extPrefs.autonomousEnabled });
-                setExtPrefs(next);
-                say({ role: 'system', text: next.autonomousEnabled ? 'Autonomous Mode ON (Sentinel safety gate locked ON).' : 'Autonomous Mode OFF.' });
-              }}
-              keepScreenOn={extPrefs.keepScreenOn}
-              onToggleKeepScreenOn={() => {
-                const nextVal = extPrefs.keepScreenOn === false;
-                const next = saveExtendedPrefs({ keepScreenOn: nextVal });
-                setExtPrefs(next);
-                void syncKeepScreenOn(nextVal);
-                say({ role: 'system', text: nextVal ? 'Keep Screen On: ON (foreground only).' : 'Keep Screen On: OFF (battery saver).' });
-              }}
-              onOpenMeet={() => {
-                setShowSettings(false);
-                setAgentsSubTab('meet');
-                setAutoStartMeet('standup');
-                setSheet('agents');
-              }}
-              onOpenNotes={() => {
-                setShowSettings(false);
-                setSheet('routines');
-              }}
-            />
+            <MobileExtras compactMainOnly />
             <fieldset>
               <legend>Theme</legend>
               <div className="jv-swatches">
@@ -3312,79 +3271,124 @@ export function UltronPage() {
               Say “Ultron” to start (follow-ups within 30 s don’t need it)
             </label>
 
-            {!onPhone() && (<>
-            <fieldset>
-              <legend>Your voice</legend>
-              <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
-                Record my voice
-              </button>
-              <button
-                className="jv-reset"
-                onClick={() => {
-                  // start fresh: delete the voiceprint, then record a new one
-                  void fetch(hub() + '/v1/ultron/voice', { method: 'DELETE', headers: authHeaders() })
-                    .catch(() => undefined)
-                    .then(() => (setShowSettings(false), setTour(VOICE)));
+            <details className="mx-details jv-adv-details" style={{ marginTop: 6 }}>
+              <summary style={{ fontWeight: 600 }}>Advanced &amp; Developer</summary>
+              <MobileAdvancedExtras
+                onScreenVision={() => {
+                  setShowSettings(false);
+                  void onScreenVision();
                 }}
-              >
-                Reset my voice and start fresh
-              </button>
-            </fieldset>
-            <fieldset>
-              <legend>Owner lock</legend>
-              <label className="jv-check">
-                <input type="checkbox" checked={locked} onChange={(e) => toggleOwner(e.target.checked)} />
-                Lock this Ultron to me
-              </label>
-              <p className="jv-hint">
-                On, only this window can change or restart Ultron. A copied build has no key, so it
-                can’t claim to be yours. Off, Ultron runs open for anyone.
-              </p>
-            </fieldset>
-            </>)}
-            {!onPhone() && (
-            <fieldset>
-              <legend>Phone</legend>
-              <button
-                className="jv-reset"
-                onClick={() =>
-                  void fetch('/v1/ultron/phone', { method: 'POST', headers: authHeaders() })
-                    .then((r) => r.json())
-                    .then((d) => setPairing({ key: d.key, address: d.address }))
-                }
-              >
-                Pair my phone
-              </button>
-              {pairing && (
-                <p className="jv-hint jv-pair">
-                  {pairing.address && <><LinkQr address={pairing.address} pairKey={pairing.key} /><br />On the phone: Ultron, Settings, Scan the QR code. The phone also gets your AI keys (nothing else), so keep this code to yourself.<br /></>}
-                  PC address: {pairing.address ?? 'install Tailscale, sign in, then press Pair again'}
-                  <br />
-                  Pairing key: <code>{pairing.key}</code>
-                  <br />
-                  Once, in a terminal on this PC: <code>tailscale serve --bg 8001</code>
+                bgRunning={bgRunning}
+                accessibilityLive={accessibilityLive}
+                onToggleBgService={() => void toggleBgService()}
+                brainMode={extPrefs.brainMode}
+                onToggleBrainMode={() => {
+                  const next = saveExtendedPrefs({ brainMode: extPrefs.brainMode === 'privacy' ? 'cloud' : 'privacy' });
+                  setExtPrefs(next);
+                  say({
+                    role: 'system',
+                    text: next.brainMode === 'privacy' ? 'LOCAL brain mode ON (on-device privacy).' : 'CLOUD brain mode ON.',
+                  });
+                }}
+                autonomousEnabled={extPrefs.autonomousEnabled}
+                onToggleAutonomous={() => {
+                  const next = saveExtendedPrefs({ autonomousEnabled: !extPrefs.autonomousEnabled });
+                  setExtPrefs(next);
+                  say({ role: 'system', text: next.autonomousEnabled ? 'Autonomous Mode ON (Sentinel safety gate locked ON).' : 'Autonomous Mode OFF.' });
+                }}
+                keepScreenOn={extPrefs.keepScreenOn}
+                onToggleKeepScreenOn={() => {
+                  const nextVal = extPrefs.keepScreenOn === false;
+                  const next = saveExtendedPrefs({ keepScreenOn: nextVal });
+                  setExtPrefs(next);
+                  void syncKeepScreenOn(nextVal);
+                  say({ role: 'system', text: nextVal ? 'Keep Screen On: ON (foreground only).' : 'Keep Screen On: OFF (battery saver).' });
+                }}
+                onOpenMeet={() => {
+                  setShowSettings(false);
+                  setAgentsSubTab('meet');
+                  setAutoStartMeet('standup');
+                  setSheet('agents');
+                }}
+                onOpenNotes={() => {
+                  setShowSettings(false);
+                  setSheet('routines');
+                }}
+              />
+              {!onPhone() && (<>
+              <fieldset>
+                <legend>Your voice</legend>
+                <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
+                  Record my voice
+                </button>
+                <button
+                  className="jv-reset"
+                  onClick={() => {
+                    // start fresh: delete the voiceprint, then record a new one
+                    void fetch(hub() + '/v1/ultron/voice', { method: 'DELETE', headers: authHeaders() })
+                      .catch(() => undefined)
+                      .then(() => (setShowSettings(false), setTour(VOICE)));
+                  }}
+                >
+                  Reset my voice and start fresh
+                </button>
+              </fieldset>
+              <fieldset>
+                <legend>Owner lock</legend>
+                <label className="jv-check">
+                  <input type="checkbox" checked={locked} onChange={(e) => toggleOwner(e.target.checked)} />
+                  Lock this Ultron to me
+                </label>
+                <p className="jv-hint">
+                  On, only this window can change or restart Ultron. A copied build has no key, so it
+                  can’t claim to be yours. Off, Ultron runs open for anyone.
                 </p>
+              </fieldset>
+              </>)}
+              {!onPhone() && (
+              <fieldset>
+                <legend>Phone</legend>
+                <button
+                  className="jv-reset"
+                  onClick={() =>
+                    void fetch('/v1/ultron/phone', { method: 'POST', headers: authHeaders() })
+                      .then((r) => r.json())
+                      .then((d) => setPairing({ key: d.key, address: d.address }))
+                  }
+                >
+                  Pair my phone
+                </button>
+                {pairing && (
+                  <p className="jv-hint jv-pair">
+                    {pairing.address && <><LinkQr address={pairing.address} pairKey={pairing.key} /><br />On the phone: Ultron, Settings, Scan the QR code. The phone also gets your AI keys (nothing else), so keep this code to yourself.<br /></>}
+                    PC address: {pairing.address ?? 'install Tailscale, sign in, then press Pair again'}
+                    <br />
+                    Pairing key: <code>{pairing.key}</code>
+                    <br />
+                    Once, in a terminal on this PC: <code>tailscale serve --bg 8001</code>
+                  </p>
+                )}
+                <button
+                  className="jv-reset"
+                  onClick={() => void fetch('/v1/ultron/phone', { method: 'DELETE', headers: authHeaders() }).then(() => setPairing(null))}
+                >
+                  Unpair all phones
+                </button>
+              </fieldset>
               )}
-              <button
-                className="jv-reset"
-                onClick={() => void fetch('/v1/ultron/phone', { method: 'DELETE', headers: authHeaders() }).then(() => setPairing(null))}
-              >
-                Unpair all phones
+              <fieldset>
+                <legend>Diagnostics</legend>
+                <RecentTapsDiagnosticsCard />
+              </fieldset>
+              {!onPhone() && (
+              <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
+                Replay the setup tour
               </button>
-            </fieldset>
-            )}
-            <fieldset>
-              <legend>Diagnostics</legend>
-              <RecentTapsDiagnosticsCard />
-            </fieldset>
-            {!onPhone() && (
-            <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
-              Replay the setup tour
-            </button>
-            )}
-            <button className="jv-reset" onClick={() => update(DEFAULTS)}>
-              Reset to defaults
-            </button>
+              )}
+              <button className="jv-reset" onClick={() => update(DEFAULTS)}>
+                Reset to defaults
+              </button>
+            </details>
           </aside>
         </div>
       )}

@@ -176,99 +176,81 @@ export function RemoteBridgeCard() {
         <span className={`mx-badge ${isOn ? 'mx-ok' : 'mx-off'}`}>{isOn ? 'Active' : 'OFF'}</span>
       </header>
       <p className="mx-hint">
-        Opt-in bridge between your paired Jarvis phones. Requires your own passcode (hashed locally) and shows a visible notification whenever a remote request runs.
+        Opt-in paired-device bridge using your own passcode (hashed locally). Only capabilities you turn ON below — camera, microphone, screenshot, location, or safe remote tasks — are shared, with a visible notification and Stop button during live streaming.
       </p>
 
-      <div className="mx-card">
-        <div className="mx-row">
-          <span style={{ fontSize: 12, wordBreak: 'break-all' }}>
-            ID: <code>{cfg.deviceId}</code>
-          </span>
-          <button type="button" className="mx-secondary" style={{ minHeight: 34, padding: '0 12px', fontSize: 12 }} onClick={() => void handleCopyId()}>
-            Copy ID
-          </button>
+      <div className="mx-card" style={{ gap: 10, padding: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <span>Device name</span>
+            <input
+              value={cfg.deviceName}
+              onChange={(e) => setCfg({ ...cfg, deviceName: e.target.value })}
+              placeholder="Home Phone"
+              style={{ height: 38, padding: '0 10px', borderRadius: 10, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit', fontSize: 13 }}
+            />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <span>Passcode {cfg.passcodeHash ? '(saved)' : '(4+ chars)'}</span>
+            <input
+              type="password"
+              value={passInput}
+              onChange={(e) => setPassInput(e.target.value)}
+              placeholder={cfg.passcodeHash ? 'Rotate PIN' : 'Set PIN'}
+              autoComplete="new-password"
+              style={{ height: 38, padding: '0 10px', borderRadius: 10, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit', fontSize: 13 }}
+            />
+          </label>
         </div>
 
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-          <span>Device name</span>
-          <input
-            value={cfg.deviceName}
-            onChange={(e) => setCfg({ ...cfg, deviceName: e.target.value })}
-            placeholder="e.g. Home Phone"
-            style={{ height: 42, padding: '0 12px', borderRadius: 12, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit' }}
-          />
-        </label>
-
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-          <span>Relay URL</span>
-          <input
-            value={cfg.relayUrl}
-            onChange={(e) => setCfg({ ...cfg, relayUrl: e.target.value })}
-            placeholder="https://velvetvoice-api-production.up.railway.app"
-            style={{ height: 42, padding: '0 12px', borderRadius: 12, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit' }}
-          />
-        </label>
-
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-          <span>Passcode {cfg.passcodeHash ? '(saved — enter new value to rotate)' : '(not set)'}</span>
-          <input
-            type="password"
-            value={passInput}
-            onChange={(e) => setPassInput(e.target.value)}
-            placeholder="Enter 4+ character passcode"
-            autoComplete="new-password"
-            style={{ height: 42, padding: '0 12px', borderRadius: 12, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit' }}
-          />
-        </label>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '7px 10px', fontSize: 12.5 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <input
               type="checkbox"
               checked={cfg.enabled}
               onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
             />
-            <span>Enable Remote Bridge listener on this phone</span>
+            <span>Enable Remote Bridge</span>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <input
               type="checkbox"
               checked={cfg.allowScreenshot}
               onChange={(e) => setCfg({ ...cfg, allowScreenshot: e.target.checked })}
             />
-            <span>Allow Screenshot sharing (requires Accessibility)</span>
+            <span>Allow Screenshot</span>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <input
               type="checkbox"
               checked={cfg.allowLocation}
               onChange={(e) => setCfg({ ...cfg, allowLocation: e.target.checked })}
             />
-            <span>Allow GPS Location sharing</span>
+            <span>Allow GPS Location</span>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <input
               type="checkbox"
               checked={cfg.allowTasks}
               onChange={(e) => setCfg({ ...cfg, allowTasks: e.target.checked })}
             />
-            <span>Allow Safe Remote Tasks (irreversible sends stay blocked)</span>
+            <span>Allow Safe Tasks</span>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <input
               type="checkbox"
               checked={cfg.allowCamera}
               onChange={(e) => setCfg({ ...cfg, allowCamera: e.target.checked })}
             />
-            <span>Allow Live Camera (shows active notification &amp; Stop button)</span>
+            <span>Allow Live Camera</span>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <input
               type="checkbox"
               checked={cfg.allowMic}
               onChange={(e) => setCfg({ ...cfg, allowMic: e.target.checked })}
             />
-            <span>Allow Audio Intercom (shows active notification &amp; Stop button)</span>
+            <span>Allow Audio Intercom</span>
           </label>
         </div>
 
@@ -281,7 +263,7 @@ export function RemoteBridgeCard() {
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 10,
-              padding: '10px 12px',
+              padding: '9px 12px',
               borderRadius: 12,
               background: 'rgba(255, 59, 48, 0.18)',
               border: '1px solid rgba(255, 93, 93, 0.65)',
@@ -300,7 +282,7 @@ export function RemoteBridgeCard() {
             <button
               type="button"
               className="mx-secondary"
-              style={{ minHeight: 34, padding: '0 12px', fontSize: 12, background: '#ff3b30', color: '#fff', border: 0 }}
+              style={{ minHeight: 32, padding: '0 12px', fontSize: 12, background: '#ff3b30', color: '#fff', border: 0 }}
               onClick={() => void handleStopStreams()}
             >
               Stop
@@ -309,94 +291,122 @@ export function RemoteBridgeCard() {
         )}
 
         {cfg.enabled && !cfg.passcodeHash && passInput.trim().length < 4 && (
-          <p className="mx-error" role="alert">
+          <p className="mx-error" role="alert" style={{ fontSize: 12.5, padding: '8px 10px' }}>
             Enter a 4+ character passcode and tap Save &amp; Register to start listening.
           </p>
         )}
 
-        {nativeStatus && (
-          <p className="mx-hint">
-            Service: {nativeStatus.running ? 'Running' : 'Stopped'} · Location:{' '}
-            {nativeStatus.hasLocationPermission ? 'Granted' : 'Missing'} · Camera:{' '}
-            {nativeStatus.hasCameraPermission ? 'Granted' : 'Missing'} · Mic:{' '}
-            {nativeStatus.hasMicPermission ? 'Granted' : 'Missing'} · Accessibility:{' '}
-            {nativeStatus.hasAccessibility ? 'ON' : 'OFF'}
-          </p>
-        )}
-
         <div className="mx-actions">
-          <button type="button" className="mx-primary" disabled={busy} onClick={() => void handleSave()}>
+          <button type="button" className="mx-primary" style={{ minHeight: 42, fontSize: 14 }} disabled={busy} onClick={() => void handleSave()}>
             {busy ? 'Saving…' : 'Save & Register'}
           </button>
-          <button type="button" className="mx-secondary" onClick={() => void handleLocationPerm()}>
-            Grant Location
-          </button>
-          <button type="button" className="mx-secondary" onClick={() => void handleCameraPerm()}>
-            Grant Camera
-          </button>
-          <button type="button" className="mx-secondary" onClick={() => void handleMicPerm()}>
-            Grant Mic
-          </button>
           {cfg.passcodeHash && (
-            <button type="button" className="mx-secondary" onClick={() => void handleClearPasscode()}>
+            <button type="button" className="mx-secondary" style={{ minHeight: 42, fontSize: 13 }} onClick={() => void handleClearPasscode()}>
               Clear Passcode
             </button>
           )}
         </div>
 
-        {notice && <p className="mx-note">{notice}</p>}
-        {error && <p className="mx-error">{error}</p>}
+        {notice && <p className="mx-note" style={{ fontSize: 12.5 }}>{notice}</p>}
+        {error && <p className="mx-error" style={{ fontSize: 12.5, padding: '8px 10px' }}>{error}</p>}
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6 }}>
+        <details className="mx-details" style={{ gap: 10 }}>
+          <summary style={{ fontSize: 13.5, minHeight: 38 }}>
+            Device ID, Permissions &amp; Paired Devices ({devices.length})
+          </summary>
+
           <div className="mx-row">
-            <b style={{ fontSize: 13 }}>Paired Devices ({devices.length})</b>
-            <button
-              type="button"
-              className="mx-secondary"
-              style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
-              onClick={() => void refreshStatusAndDevices(cfg.relayUrl)}
-            >
-              Refresh
+            <span style={{ fontSize: 12, wordBreak: 'break-all' }}>
+              ID: <code>{cfg.deviceId}</code>
+            </span>
+            <button type="button" className="mx-secondary" style={{ minHeight: 30, padding: '0 10px', fontSize: 11.5 }} onClick={() => void handleCopyId()}>
+              Copy ID
             </button>
           </div>
-          {devices.length === 0 ? (
-            <p className="mx-hint">No paired devices registered yet. Set a passcode and tap Save &amp; Register on each phone.</p>
-          ) : (
-            <ul className="mx-caps">
-              {devices.map((d) => {
-                const isSelf = d.deviceId === cfg.deviceId;
-                const isDef = d.deviceId === cfg.defaultTargetDeviceId;
-                return (
-                  <li key={d.deviceId}>
-                    <div className="mx-cap-head">
-                      <b>
-                        {d.name} {isSelf ? '(This phone)' : ''}
-                      </b>
-                      {!isSelf && (
-                        <button
-                          type="button"
-                          className="mx-secondary"
-                          style={{ minHeight: 30, padding: '0 10px', fontSize: 11 }}
-                          onClick={() => {
-                            const next = saveRemoteBridgeConfig({ ...cfg, defaultTargetDeviceId: d.deviceId });
-                            setCfg(next);
-                          }}
-                        >
-                          {isDef ? 'Default' : 'Set Default'}
-                        </button>
-                      )}
-                    </div>
-                    <p>
-                      {d.deviceId} · Shot: {d.capabilities.screenshot ? 'ON' : 'OFF'} · GPS:{' '}
-                      {d.capabilities.location ? 'ON' : 'OFF'} · Tasks: {d.capabilities.tasks ? 'ON' : 'OFF'} · Cam:{' '}
-                      {d.capabilities.camera ? 'ON' : 'OFF'} · Mic: {d.capabilities.mic ? 'ON' : 'OFF'}
-                    </p>
-                  </li>
-                );
-              })}
-            </ul>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12 }}>
+            <span>Relay URL</span>
+            <input
+              value={cfg.relayUrl}
+              onChange={(e) => setCfg({ ...cfg, relayUrl: e.target.value })}
+              placeholder="https://velvetvoice-api-production.up.railway.app"
+              style={{ height: 38, padding: '0 10px', borderRadius: 10, border: '1px solid var(--edge, rgba(255,255,255,.15))', background: 'rgba(0,0,0,.25)', color: 'inherit', fontSize: 12.5 }}
+            />
+          </label>
+
+          {nativeStatus && (
+            <p className="mx-hint" style={{ fontSize: 12 }}>
+              Service: {nativeStatus.running ? 'Running' : 'Stopped'} · Location:{' '}
+              {nativeStatus.hasLocationPermission ? 'Granted' : 'Missing'} · Camera:{' '}
+              {nativeStatus.hasCameraPermission ? 'Granted' : 'Missing'} · Mic:{' '}
+              {nativeStatus.hasMicPermission ? 'Granted' : 'Missing'} · Accessibility:{' '}
+              {nativeStatus.hasAccessibility ? 'ON' : 'OFF'}
+            </p>
           )}
-        </div>
+
+          <div className="mx-actions">
+            <button type="button" className="mx-secondary" style={{ minHeight: 36, fontSize: 12 }} onClick={() => void handleLocationPerm()}>
+              Grant Location
+            </button>
+            <button type="button" className="mx-secondary" style={{ minHeight: 36, fontSize: 12 }} onClick={() => void handleCameraPerm()}>
+              Grant Camera
+            </button>
+            <button type="button" className="mx-secondary" style={{ minHeight: 36, fontSize: 12 }} onClick={() => void handleMicPerm()}>
+              Grant Mic
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 2 }}>
+            <div className="mx-row">
+              <b style={{ fontSize: 12.5 }}>Paired Devices ({devices.length})</b>
+              <button
+                type="button"
+                className="mx-secondary"
+                style={{ minHeight: 30, padding: '0 10px', fontSize: 11.5 }}
+                onClick={() => void refreshStatusAndDevices(cfg.relayUrl)}
+              >
+                Refresh
+              </button>
+            </div>
+            {devices.length === 0 ? (
+              <p className="mx-hint" style={{ fontSize: 12 }}>No paired devices registered yet. Set a passcode and tap Save &amp; Register on each phone.</p>
+            ) : (
+              <ul className="mx-caps">
+                {devices.map((d) => {
+                  const isSelf = d.deviceId === cfg.deviceId;
+                  const isDef = d.deviceId === cfg.defaultTargetDeviceId;
+                  return (
+                    <li key={d.deviceId} style={{ padding: '10px 12px' }}>
+                      <div className="mx-cap-head">
+                        <b style={{ fontSize: 13 }}>
+                          {d.name} {isSelf ? '(This phone)' : ''}
+                        </b>
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            className="mx-secondary"
+                            style={{ minHeight: 28, padding: '0 10px', fontSize: 11 }}
+                            onClick={() => {
+                              const next = saveRemoteBridgeConfig({ ...cfg, defaultTargetDeviceId: d.deviceId });
+                              setCfg(next);
+                            }}
+                          >
+                            {isDef ? 'Default' : 'Set Default'}
+                          </button>
+                        )}
+                      </div>
+                      <p style={{ fontSize: 11.5 }}>
+                        {d.deviceId} · Shot: {d.capabilities.screenshot ? 'ON' : 'OFF'} · GPS:{' '}
+                        {d.capabilities.location ? 'ON' : 'OFF'} · Tasks: {d.capabilities.tasks ? 'ON' : 'OFF'} · Cam:{' '}
+                        {d.capabilities.camera ? 'ON' : 'OFF'} · Mic: {d.capabilities.mic ? 'ON' : 'OFF'}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </details>
       </div>
     </section>
   );

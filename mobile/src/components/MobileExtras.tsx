@@ -62,9 +62,12 @@ export type MobileExtrasProps = {
   onToggleKeepScreenOn?: () => void;
   onOpenMeet?: () => void;
   onOpenNotes?: () => void;
+  /** When true, omits secondary sections (rendered via MobileAdvancedExtras in the bottom accordion). */
+  compactMainOnly?: boolean;
 };
 
-export function MobileExtras(p: MobileExtrasProps = {}) {
+/** Secondary/heavy Settings sections mounted inside the collapsed-by-default "Advanced & Developer" accordion. */
+export function MobileAdvancedExtras(p: Omit<MobileExtrasProps, 'compactMainOnly'> = {}) {
   useLang();
   const hasQuickControls = !!(
     p.onScreenVision ||
@@ -75,23 +78,7 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
     p.onOpenNotes
   );
   return (
-    <div className="mx">
-      <style>{CSS}</style>
-      <section className="mx-sec" aria-label="Upload / Clone Voice">
-        <header className="mx-head">
-          <h3>Upload / Clone Voice</h3>
-        </header>
-        <p className="mx-hint">
-          Upload any WAV / MP3 / M4A / WebM / OGG / FLAC audio sample (3s–3m). Clones your voice via the live Railway
-          VelvetVoice API (velvetvoice-api-production.up.railway.app) and assigns it to Jarvis or any of the 9 agents — including
-          Hacker and Dilruba. Or attach audio in the bottom bar and say “Yeh voice Dilruba ko set karo”.
-        </p>
-        <div className="mx-actions">
-          <button type="button" className="mx-primary" onClick={openVoiceCloneDialog}>
-            Upload / Clone Voice
-          </button>
-        </div>
-      </section>
+    <div className="mx-adv-inner">
       {hasQuickControls && (
         <section className="mx-sec" aria-label="Quick Controls">
           <header className="mx-head">
@@ -169,29 +156,44 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
           </button>
         </div>
       </section>
-      <section className="mx-sec" aria-label="Voice Lab & Diagnostics">
+      <OnboardingChecklist />
+      <SecurityAndSyncSettings />
+      <PortalDeviceControlCard />
+      <AiControlCard />
+      <section className="mx-sec" aria-label="JARVIS ULTRA Feature & Permission Hub">
+        <UltraFeatureHub />
+      </section>
+      <CapabilityPanel />
+    </div>
+  );
+}
+
+export function MobileExtras(p: MobileExtrasProps = {}) {
+  useLang();
+  return (
+    <div className="mx">
+      <style>{CSS}</style>
+      <section className="mx-sec" aria-label="Upload / Clone Voice">
         <header className="mx-head">
-          <h3>Voice Lab</h3>
+          <h3>Upload / Clone Voice &amp; Voice Lab</h3>
         </header>
-        <p className="mx-hint">Open the saved VelvetVoice profiles, clone status and voice tests.</p>
+        <p className="mx-hint">
+          Upload a 3s–3m WAV / MP3 / M4A / WebM / OGG / FLAC clip to clone via VelvetVoice, or manage saved voice profiles.
+        </p>
         <div className="mx-actions">
+          <button type="button" className="mx-primary" onClick={openVoiceCloneDialog}>
+            Upload / Clone Voice
+          </button>
           <button type="button" className="mx-secondary" onClick={openVoiceCloneDialog}>
             Open Voice Lab
           </button>
         </div>
       </section>
       <AlwaysReadyPermissionsCard />
-      <OnboardingChecklist />
-      <SecurityAndSyncSettings />
-      <PortalDeviceControlCard />
       <RemoteBridgeCard />
-      <AiControlCard />
-      <section className="mx-sec" aria-label="JARVIS ULTRA Feature & Permission Hub">
-        <UltraFeatureHub />
-      </section>
-      <LanguageField />
       <UpdatePanel />
-      <CapabilityPanel />
+      <LanguageField />
+      {!p.compactMainOnly && <MobileAdvancedExtras {...p} />}
     </div>
   );
 }
@@ -232,68 +234,59 @@ function AlwaysReadyPermissionsCard() {
         <h3>Always-Ready Permissions</h3>
         <span className={`mx-badge ${allOk ? 'mx-ok' : 'mx-warn'}`}>{allOk ? 'Ready' : 'Setup Needed'}</span>
       </header>
-      <p className="mx-hint">
-        Screen lock, Power Menu, floating orb, aur background voice ke liye neeche teeno permissions enable rakho.
-      </p>
-      <ul className="mx-caps">
-        <li>
-          <div className="mx-cap-head">
-            <b>Accessibility Service</b>
-            <span className={`mx-badge ${status.accessibility ? 'mx-ok' : 'mx-warn'}`}>
-              {status.accessibility ? 'ON' : 'OFF'}
-            </span>
+      <div className="mx-card mx-perm-compact">
+        <div className="mx-perm-row">
+          <div className="mx-perm-label">
+            <b>Accessibility</b>
+            <small>Lock, power menu, back &amp; scroll</small>
           </div>
-          <p>Needed for Screen Off/Lock, Power Menu (Shut down/Restart), Back &amp; Scroll.</p>
-          {!status.accessibility && (
+          {status.accessibility ? (
+            <span className="mx-badge mx-ok">ON</span>
+          ) : (
             <button
               type="button"
-              className="mx-secondary"
-              style={{ marginTop: 8, minHeight: 38 }}
+              className="mx-secondary mx-perm-btn"
               onClick={() => void UltronAutomation.openSettings({ what: 'accessibility' }).catch(() => undefined)}
             >
-              Open Accessibility Settings
+              Enable
             </button>
           )}
-        </li>
-        <li>
-          <div className="mx-cap-head">
-            <b>Overlay (Draw Over Apps)</b>
-            <span className={`mx-badge ${status.overlay ? 'mx-ok' : 'mx-warn'}`}>
-              {status.overlay ? 'ON' : 'OFF'}
-            </span>
+        </div>
+        <div className="mx-perm-row">
+          <div className="mx-perm-label">
+            <b>Overlay</b>
+            <small>Floating orb over other apps</small>
           </div>
-          <p>Needed so the floating orb &amp; HUD work over WhatsApp, Instagram &amp; Home.</p>
-          {!status.overlay && (
+          {status.overlay ? (
+            <span className="mx-badge mx-ok">ON</span>
+          ) : (
             <button
               type="button"
-              className="mx-secondary"
-              style={{ marginTop: 8, minHeight: 38 }}
+              className="mx-secondary mx-perm-btn"
               onClick={() => void UltronAutomation.openSettings({ what: 'overlay' }).catch(() => undefined)}
             >
-              Allow Overlay
+              Allow
             </button>
           )}
-        </li>
-        <li>
-          <div className="mx-cap-head">
-            <b>Battery Optimization (Unrestricted)</b>
-            <span className={`mx-badge ${status.batteryUnrestricted ? 'mx-ok' : 'mx-warn'}`}>
-              {status.batteryUnrestricted ? 'Unrestricted' : 'Restricted'}
-            </span>
+        </div>
+        <div className="mx-perm-row">
+          <div className="mx-perm-label">
+            <b>Battery</b>
+            <small>Keep voice listener alive</small>
           </div>
-          <p>Prevents Android from killing the always-ready voice listener in background.</p>
-          {!status.batteryUnrestricted && (
+          {status.batteryUnrestricted ? (
+            <span className="mx-badge mx-ok">Unrestricted</span>
+          ) : (
             <button
               type="button"
-              className="mx-secondary"
-              style={{ marginTop: 8, minHeight: 38 }}
+              className="mx-secondary mx-perm-btn"
               onClick={() => void UltronAutomation.openSettings({ what: 'battery' }).catch(() => undefined)}
             >
-              Ignore Battery Optimization
+              Unrestrict
             </button>
           )}
-        </li>
-      </ul>
+        </div>
+      </div>
     </section>
   );
 }
@@ -808,7 +801,15 @@ function CapabilityPanel() {
 }
 
 const CSS = `
-.mx{display:flex;flex-direction:column;gap:22px;border-top:1px solid var(--edge,rgba(255,255,255,.13));padding-top:18px}
+.mx{display:flex;flex-direction:column;gap:18px;border-top:1px solid var(--edge,rgba(255,255,255,.13));padding-top:16px}
+.mx-adv-inner{display:flex;flex-direction:column;gap:20px;padding-top:6px}
+.mx-perm-compact{gap:10px;padding:12px 14px}
+.mx-perm-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.mx-perm-row+.mx-perm-row{padding-top:9px;border-top:1px solid var(--edge,rgba(255,255,255,.08))}
+.mx-perm-label{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.mx-perm-label b{font-size:13.5px;color:var(--text,#fff3f0)}
+.mx-perm-label small{font-size:11.5px;color:var(--muted,#cdaea9)}
+.mx-perm-btn{flex:none;min-height:32px;padding:0 12px;font-size:12px;border-radius:10px}
 .mx-quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .mx-quick-grid .mx-secondary{min-height:42px;padding:0 10px;font-size:12.5px;border-radius:14px}
 .mx-lang{display:flex;flex-direction:column;gap:8px}
