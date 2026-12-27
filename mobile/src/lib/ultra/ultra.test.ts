@@ -88,5 +88,6 @@ describe('JARVIS ULTRA — 3 Engines, 6 Specialized Agents, 21 Modules & 20 Core
     expect(html).toContain('Voice Engine');
     expect(html).toContain('Action Engine');
     expect(html).toContain('21. Built-in Core Voice Command Registry (20 Commands)');
+    expect(html).not.toMatch(/virtual\s+world/i);
   });
 });

@@ -142,6 +142,15 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- Paired-device Remote Command Bridge reboot recovery (only restarts if owner already opted in with a custom passcode). -->
+        <receiver
+            android:name=".automation.RemoteBridgeBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Least privilege: network for the AI/PC link, mic for speech, camera for

@@ -19,6 +19,7 @@ import {
   loadRemoteBridgeConfig,
   normalizeImageDataUrl,
   pollRemoteResults,
+  registerDeviceOnRelay,
   saveRemoteBridgeConfig,
   syncNativeRemoteBridge,
 } from '../lib/remote/remoteBridge';
@@ -695,6 +696,10 @@ export function UltronPage() {
   useEffect(() => {
     const cfg0 = loadRemoteBridgeConfig();
     if (onPhone()) void syncNativeRemoteBridge(cfg0);
+    // Keep already-opted-in devices (explicitly enabled with a custom passcode) refreshed on startup.
+    if (cfg0.enabled && cfg0.passcodeHash && cfg0.passcodeSalt) {
+      void registerDeviceOnRelay(cfg0).catch(() => undefined);
+    }
 
     let alive = true;
     const pollResults = async () => {

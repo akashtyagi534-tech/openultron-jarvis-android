@@ -269,6 +269,42 @@ describe('relay HTTP payloads', () => {
     expect(results).toHaveLength(1);
     expect(normalizeImageDataUrl(results[0].result.imageBase64)).toBe('data:image/jpeg;base64,YWJj');
   });
+
+  it('auto-selects the most recently active paired device other than self when no default target is set', async () => {
+    const self: RemoteDevice = {
+      deviceId: 'jarvis-self',
+      name: 'This Phone',
+      passcodeSalt: 'saltself',
+      capabilities: { screenshot: true, location: true, tasks: true },
+      lastSeen: 999999,
+    };
+    const older: RemoteDevice = {
+      deviceId: 'jarvis-old',
+      name: 'Older Phone',
+      passcodeSalt: 'saltold',
+      capabilities: { screenshot: true, location: true, tasks: true },
+      lastSeen: 1000,
+    };
+    const newest: RemoteDevice = {
+      deviceId: 'jarvis-new',
+      name: 'Newest Phone',
+      passcodeSalt: 'saltnew',
+      capabilities: { screenshot: true, location: true, tasks: true },
+      lastSeen: 5000,
+    };
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ devices: [self, older, newest] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, commandId: 'rcmd-auto' }) });
+
+    const cfg = { ...defaultRemoteBridgeConfig(), deviceId: 'jarvis-self', defaultTargetDeviceId: '' };
+    const sent = await sendRemoteCommand(
+      { passcode: '7744', screenshot: true, location: false, remoteTask: '', raw: 'password 7744 screenshot' },
+      cfg,
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(sent.targetDevice.deviceId).toBe('jarvis-new');
+  });
 });
 
 describe('target safety guard & chat rendering', () => {

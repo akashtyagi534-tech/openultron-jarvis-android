@@ -447,7 +447,7 @@ export function UltraFeatureHub({ onClose }: { onClose?: () => void } = {}) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, opacity: 0.72 }}>
         <CheckCircle2 size={12} aria-hidden />
         <span>
-          <Brain size={11} style={{ verticalAlign: -1 }} aria-hidden /> All existing agents, VelvetVoice, Virtual World (hidden behind Hacker unlock), and update workflows remain untouched.
+          <Brain size={11} style={{ verticalAlign: -1 }} aria-hidden /> All existing agents, VelvetVoice, and update workflows remain untouched.
         </span>
       </div>
     </div>
