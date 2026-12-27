@@ -33,6 +33,7 @@ export type RemoteBridgeNativeStatus = {
   cameraLens?: string;
   cameraController?: string;
   micController?: string;
+  deviceModel?: string;
 };
 
 export type RemoteStreamStateEvent = {

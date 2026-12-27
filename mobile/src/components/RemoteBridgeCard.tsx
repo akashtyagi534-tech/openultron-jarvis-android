@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { RemoteBridge, type RemoteBridgeNativeStatus } from '../plugins/remoteBridge';
+import { PairedTargetController } from './PairedTargetController';
 import {
   applyNewPasscode,
   clearRemotePasscode,
@@ -28,11 +29,18 @@ export function RemoteBridgeCard() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [showController, setShowController] = useState(false);
 
   const refreshStatusAndDevices = async (relayUrl = cfg.relayUrl) => {
     if (Capacitor.isNativePlatform()) {
       const st = await RemoteBridge.getStatus().catch(() => null);
       setNativeStatus(st);
+      if (st?.deviceModel) {
+        setCfg((prev) => {
+          if (prev.deviceName && prev.deviceName !== 'Jarvis Phone') return prev;
+          return saveRemoteBridgeConfig({ ...prev, deviceName: st.deviceModel! });
+        });
+      }
     }
     try {
       const list = await listPairedDevices(relayUrl);
@@ -317,7 +325,22 @@ export function RemoteBridgeCard() {
               {busy ? 'Enabling…' : 'Enable All & Register'}
             </button>
           )}
+          <button
+            type="button"
+            className="mx-secondary"
+            style={{ minHeight: 42, fontSize: 13 }}
+            onClick={() => setShowController((v) => !v)}
+          >
+            {showController ? 'Hide Controller' : 'Open Controller'}
+          </button>
         </div>
+
+        {showController && (
+          <PairedTargetController
+            initialDevices={devices.length ? devices : undefined}
+            onSelectTarget={(deviceId) => setCfg((prev) => ({ ...prev, defaultTargetDeviceId: deviceId }))}
+          />
+        )}
 
         <p className="mx-hint" style={{ fontSize: 12, marginTop: -2 }}>
           {isOn
@@ -467,19 +490,22 @@ export function RemoteBridgeCard() {
                         <b style={{ fontSize: 13 }}>
                           {d.name} {isSelf ? '(This phone)' : ''}
                         </b>
-                        {!isSelf && (
-                          <button
-                            type="button"
-                            className="mx-secondary"
-                            style={{ minHeight: 28, padding: '0 10px', fontSize: 11 }}
-                            onClick={() => {
-                              const next = saveRemoteBridgeConfig({ ...cfg, defaultTargetDeviceId: d.deviceId });
-                              setCfg(next);
-                            }}
-                          >
-                            {isDef ? 'Default' : 'Set Default'}
-                          </button>
-                        )}
+                        {!isSelf &&
+                          (isDef ? (
+                            <span className="mx-badge mx-ok" style={{ fontSize: 10.5 }}>Active Target</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="mx-secondary"
+                              style={{ minHeight: 28, padding: '0 10px', fontSize: 11 }}
+                              onClick={() => {
+                                const next = saveRemoteBridgeConfig({ ...cfg, defaultTargetDeviceId: d.deviceId });
+                                setCfg(next);
+                              }}
+                            >
+                              Select Target
+                            </button>
+                          ))}
                       </div>
                       <p style={{ fontSize: 11.5 }}>
                         {d.deviceId} · Shot: {d.capabilities.screenshot ? 'ON' : 'OFF'} · GPS:{' '}

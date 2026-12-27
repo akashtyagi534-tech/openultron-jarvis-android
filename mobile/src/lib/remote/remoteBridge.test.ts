@@ -33,6 +33,7 @@ import {
 } from './remoteBridge';
 import { RemoteStreamViewer } from '../../components/RemoteStreamViewer';
 import { RemoteBridgeCard } from '../../components/RemoteBridgeCard';
+import { PairedTargetController } from '../../components/PairedTargetController';
 import { parseCommand } from '../voice/commands';
 import { ChatLineContent } from '../../components/PhoneHud';
 import { saveExtendedPrefs } from '../jarvis-prefs';
@@ -690,5 +691,55 @@ describe('live camera & audio intercom', () => {
     const onHtml = renderToStaticMarkup(createElement(RemoteBridgeCard));
     expect(onHtml).toContain('Disable Remote Bridge');
     expect(onHtml).toContain('Active: Screenshot · GPS · Tasks · Live Camera · Audio Intercom');
+    expect(onHtml).toContain('Open Controller');
+  });
+
+  it('renders PairedTargetController with active target selector, in-memory PIN input, and quick actions', () => {
+    memoryStore.set(
+      REMOTE_BRIDGE_STORAGE_KEY,
+      JSON.stringify({
+        ...defaultRemoteBridgeConfig(),
+        deviceId: 'jarvis-self',
+        defaultTargetDeviceId: 'jarvis-redmi',
+      }),
+    );
+    const html = renderToStaticMarkup(
+      createElement(PairedTargetController, {
+        initialDevices: [
+          {
+            deviceId: 'jarvis-self',
+            name: 'This Phone',
+            passcodeSalt: 'salt0',
+            capabilities: { screenshot: true, location: true, tasks: true, camera: true, mic: true },
+            lastSeen: Date.now(),
+          },
+          {
+            deviceId: 'jarvis-redmi',
+            name: 'Redmi Note 13',
+            passcodeSalt: 'salt1',
+            capabilities: { screenshot: true, location: true, tasks: true, camera: true, mic: true },
+            lastSeen: Date.now(),
+          },
+          {
+            deviceId: 'jarvis-vivo',
+            name: 'Vivo V29',
+            passcodeSalt: 'salt2',
+            capabilities: { screenshot: true, location: true, tasks: true, camera: true, mic: true },
+            lastSeen: Date.now() - 5 * 60_000,
+          },
+        ],
+      }),
+    );
+    expect(html).toContain('Paired Target Controller');
+    expect(html).toContain('Redmi Note 13');
+    expect(html).toContain('Active Target');
+    expect(html).toContain('Vivo V29');
+    expect(html).toContain('Select Target');
+    expect(html).toContain('Screenshot');
+    expect(html).toContain('Live Camera');
+    expect(html).toContain('Audio Intercom');
+    expect(html).toContain('GPS');
+    expect(html).toContain('in-memory only');
+    expect(html).not.toContain('1432');
   });
 });

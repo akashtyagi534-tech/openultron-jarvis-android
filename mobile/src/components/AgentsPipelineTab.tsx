@@ -42,6 +42,7 @@ import { WarRoomMeetView } from './WarRoomMeetView';
 import { AgentBoardView } from './AgentBoardView';
 import { KnowledgeTrainerView } from './KnowledgeTrainerView';
 import { VirtualWorldView } from './VirtualWorldView';
+import { PairedTargetController } from './PairedTargetController';
 import { VIRTUAL_WORLD_LOCK_EVENT, isWorldUnlocked, setWorldUnlocked } from '../lib/world/engine';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
@@ -291,13 +292,16 @@ export function AgentsPipelineTab({
       {subTab === 'board' && <AgentBoardView />}
 
       {worldUnlocked && subTab === 'world' && (
-        <VirtualWorldView
-          onLockAndHide={() => {
-            setWorldUnlocked(false);
-            setSubTab('agents');
-            onLockWorld?.();
-          }}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <PairedTargetController />
+          <VirtualWorldView
+            onLockAndHide={() => {
+              setWorldUnlocked(false);
+              setSubTab('agents');
+              onLockWorld?.();
+            }}
+          />
+        </div>
       )}
 
       {subTab === 'knowledge' && <KnowledgeTrainerView />}

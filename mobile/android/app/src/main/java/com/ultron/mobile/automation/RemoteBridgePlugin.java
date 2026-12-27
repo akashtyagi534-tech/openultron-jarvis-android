@@ -3,6 +3,7 @@ package com.ultron.mobile.automation;
 import android.Manifest;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.os.Build;
 
 import androidx.core.content.ContextCompat;
 
@@ -135,7 +136,24 @@ public class RemoteBridgePlugin extends Plugin {
         ret.put("cameraLens", RemoteBridgeService.getActiveCameraLens());
         ret.put("cameraController", RemoteBridgeService.getCameraControllerName());
         ret.put("micController", RemoteBridgeService.getMicControllerName());
+        ret.put("deviceModel", resolveDeviceModel());
         call.resolve(ret);
+    }
+
+    private static String resolveDeviceModel() {
+        String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+        String model = Build.MODEL == null ? "" : Build.MODEL.trim();
+        if (model.isEmpty()) return manufacturer.isEmpty() ? "Android Phone" : capitalizeFirst(manufacturer);
+        if (manufacturer.isEmpty()) return model;
+        if (model.toLowerCase().startsWith(manufacturer.toLowerCase())) {
+            return capitalizeFirst(model);
+        }
+        return capitalizeFirst(manufacturer) + " " + model;
+    }
+
+    private static String capitalizeFirst(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
     @PluginMethod
