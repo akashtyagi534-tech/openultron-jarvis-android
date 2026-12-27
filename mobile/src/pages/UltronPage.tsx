@@ -22,7 +22,13 @@ import {
   saveRemoteBridgeConfig,
   syncNativeRemoteBridge,
 } from '../lib/remote/remoteBridge';
-import { AgentsPipelineTab } from '../components/AgentsPipelineTab';
+import { AgentsPipelineTab, type AgentsSubTab } from '../components/AgentsPipelineTab';
+import {
+  VIRTUAL_WORLD_LOCK_EVENT,
+  isWorldUnlocked,
+  setWorldUnlocked,
+  tryUnlockWorld,
+} from '../lib/world/engine';
 import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileExtras } from '../components/MobileExtras';
 import { GitHubRepoRegistryDialog, OPEN_REPO_DIALOG_EVENT } from '../components/GitHubRepoRegistryDialog';
@@ -327,7 +333,18 @@ export function UltronPage() {
   const [bgRunning, setBgRunning] = useState(false);
   const [accessibilityLive, setAccessibilityLive] = useState(false);
   const bgBusyRef = useRef(false);
-  const [agentsSubTab, setAgentsSubTab] = useState<'agents' | 'meet' | 'board' | 'knowledge'>('agents');
+  const [agentsSubTab, setAgentsSubTab] = useState<AgentsSubTab>('agents');
+  const [worldUnlocked, setWorldUnlockedState] = useState<boolean>(false);
+  useEffect(() => {
+    setWorldUnlockedState(isWorldUnlocked());
+    const syncWorldLock = () => {
+      const unlocked = isWorldUnlocked();
+      setWorldUnlockedState(unlocked);
+      if (!unlocked) setAgentsSubTab((cur) => (cur === 'world' ? 'agents' : cur));
+    };
+    window.addEventListener(VIRTUAL_WORLD_LOCK_EVENT, syncWorldLock);
+    return () => window.removeEventListener(VIRTUAL_WORLD_LOCK_EVENT, syncWorldLock);
+  }, []);
   const [autoStartMeet, setAutoStartMeet] = useState<'standup' | 'cocreate' | null>(null);
   const [extPrefs, setExtPrefs] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
   useEffect(() => {
@@ -1178,6 +1195,16 @@ export function UltronPage() {
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
     async (rawText: string, spoken = false) => {
+      // Secret memory-only unlock trigger for Virtual World when active agent is Hacker.
+      // Intercepts before chat log, TTS, autocorrect, or any AI provider call.
+      if (tryUnlockWorld(rawText, getActiveAgentId())) {
+        setDraft('');
+        setWorldUnlockedState(true);
+        setAgentsSubTab('world');
+        setSheet('agents');
+        abortRef.current = null;
+        return;
+      }
       // Levenshtein transcript middleware: normalise STT typos / known entities
       // before instant commands, pending confirmation and intent parsing.
       const text = autocorrectTranscriptText(rawText).trim();
@@ -2079,6 +2106,13 @@ export function UltronPage() {
   const ask = (t: string) => {
     const text = t.trim();
     if (!text) return;
+    if (tryUnlockWorld(text, getActiveAgentId())) {
+      setDraft('');
+      setWorldUnlockedState(true);
+      setAgentsSubTab('world');
+      setSheet('agents');
+      return;
+    }
     const key = text.toLowerCase().replace(/\s+/g, ' ');
     const prev = lastRequestRef.current;
     if (prev.text === key && Date.now() - prev.at < 1500) return;
@@ -2210,7 +2244,16 @@ export function UltronPage() {
     };
     const onOpenWarRoomEv = (e: Event) => {
       const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
-      setAgentsSubTab(detail?.subTab === 'board' ? 'board' : detail?.subTab === 'pipeline' ? 'agents' : 'meet');
+      if (detail?.subTab === 'world' && !isWorldUnlocked()) return;
+      setAgentsSubTab(
+        detail?.subTab === 'board'
+          ? 'board'
+          : detail?.subTab === 'world'
+            ? 'world'
+            : detail?.subTab === 'pipeline'
+              ? 'agents'
+              : 'meet',
+      );
       if (detail?.autoStart) setAutoStartMeet(detail.autoStart);
       setSheet('agents');
     };
@@ -2686,6 +2729,13 @@ export function UltronPage() {
               initialSubTab={agentsSubTab}
               autoStartMeet={autoStartMeet}
               onClearAutoStartMeet={() => setAutoStartMeet(null)}
+              worldUnlocked={worldUnlocked}
+              onLockWorld={() => {
+                setWorldUnlocked(false);
+                setWorldUnlockedState(false);
+                setAgentsSubTab('agents');
+                setSheet(null);
+              }}
             />
           }
           routines={<RoutinesTab />}

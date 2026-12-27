@@ -1,10 +1,17 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTO_SNAPSHOT_EVERY_TICKS,
   MAX_WORLD_ROOMS,
   VirtualWorldEngine,
   clearWorldStorage,
+  isSecretWorldUnlockTrigger,
+  isWorldUnlocked,
+  setWorldUnlocked,
+  tryUnlockWorld,
 } from './engine';
+import { AgentsPipelineTab, type AgentsPipelineTabProps } from '../../components/AgentsPipelineTab';
 import { auditWorldAction } from './riskAudit';
 import { parseGitHubRepoUrl, validatePublicUrl } from './skillLearner';
 import { getAgentLongTermMemory, getAgentShortTermMemory, loadWorldState } from './storage';
@@ -344,5 +351,59 @@ describe('Living Autonomous Multi-Agent Virtual World (AI Town)', () => {
     expect(engine.getState().pauseReason).toContain('3 consecutive provider timeouts');
     expect(engine.getState().auditLog.some((a) => a.action === 'timeout_auto_pause')).toBe(true);
     engine.dispose();
+  });
+
+  it('stays hidden and paused by default, unlocks only on exact 1432 in Hacker, and re-locks cleanly', async () => {
+    setWorldUnlocked(false);
+    expect(isWorldUnlocked()).toBe(false);
+
+    // UI hides World tab and view while locked.
+    const lockedHtml = renderToStaticMarkup(
+      createElement(AgentsPipelineTab as (p: AgentsPipelineTabProps) => ReturnType<typeof AgentsPipelineTab>, {
+        worldUnlocked: false,
+        initialSubTab: 'world',
+      }),
+    );
+    expect(lockedHtml).not.toContain('Living AI Town');
+    expect(lockedHtml).not.toContain('> World<');
+    expect(lockedHtml).not.toContain('Lock &amp; Hide');
+
+    // Background loop refuses to start or run LLM calls while locked.
+    const llm = vi.fn(async () => '{"action":"idle","text":""}');
+    const guarded = new VirtualWorldEngine({ llm, persist: false, requireUnlock: true });
+    guarded.startLoop();
+    expect(guarded.getState().paused).toBe(true);
+    expect(guarded.getState().settings.enabled).toBe(false);
+    const stepLocked = await guarded.stepOnce(1);
+    expect(stepLocked.ran).toBe(0);
+    expect(llm).not.toHaveBeenCalled();
+
+    // Wrong agent, wrong code, or extra text never unlock.
+    expect(isSecretWorldUnlockTrigger('1432', 'jarvis')).toBe(false);
+    expect(isSecretWorldUnlockTrigger('1432', 'dilruba')).toBe(false);
+    expect(isSecretWorldUnlockTrigger('9999', 'hacker')).toBe(false);
+    expect(isSecretWorldUnlockTrigger('1432 open', 'hacker')).toBe(false);
+    expect(tryUnlockWorld('1432', 'jarvis')).toBe(false);
+    expect(isWorldUnlocked()).toBe(false);
+
+    // Exact trimmed passcode in Hacker unlocks memory-only state and UI.
+    expect(tryUnlockWorld('  1432  ', 'hacker')).toBe(true);
+    expect(isWorldUnlocked()).toBe(true);
+    const unlockedHtml = renderToStaticMarkup(
+      createElement(AgentsPipelineTab as (p: AgentsPipelineTabProps) => ReturnType<typeof AgentsPipelineTab>, {
+        worldUnlocked: true,
+        initialSubTab: 'world',
+      }),
+    );
+    expect(unlockedHtml).toContain('Living AI Town');
+    expect(unlockedHtml).toContain('Lock &amp; Hide');
+
+    // Re-locking hides UI and keeps guarded loop paused again.
+    setWorldUnlocked(false);
+    expect(isWorldUnlocked()).toBe(false);
+    const relockedStep = await guarded.stepOnce(1);
+    expect(relockedStep.ran).toBe(0);
+    expect(llm).not.toHaveBeenCalled();
+    guarded.dispose();
   });
 });

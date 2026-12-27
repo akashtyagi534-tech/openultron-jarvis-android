@@ -9,6 +9,7 @@ import {
   Download,
   GitBranch,
   Globe2,
+  Lock,
   MapPin,
   MessageSquare,
   OctagonX,
@@ -22,7 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AgentId } from '../lib/agents/registry';
-import { virtualWorldEngine } from '../lib/world/engine';
+import { setWorldUnlocked, virtualWorldEngine } from '../lib/world/engine';
 import type { BoardStatus, VirtualRoomId, WorldSnapshotMeta, WorldStateSnapshot } from '../lib/world/types';
 import { ConfirmButton, Section, copyText } from './superagent/ui';
 
@@ -45,7 +46,7 @@ const RISK_COLORS = {
   high: { bg: 'rgba(255,77,109,0.18)', border: 'rgba(255,77,109,0.55)', text: '#ff5c7c' },
 };
 
-export function VirtualWorldView() {
+export function VirtualWorldView({ onLockAndHide }: { onLockAndHide?: () => void } = {}) {
   const [world, setWorld] = useState<WorldStateSnapshot>(() => virtualWorldEngine.getState());
   const [snapshots, setSnapshots] = useState<WorldSnapshotMeta[]>(() => virtualWorldEngine.listSnapshots());
   const [selectedSnapId, setSelectedSnapId] = useState<string>('');
@@ -195,6 +196,19 @@ export function VirtualWorldView() {
         title="Living AI Town / Virtual World (Sandboxed)"
         hint="Persistent rooms, artifacts, memories & relationships. Zero device control, zero unauthorized external URLs or credentials."
       >
+        <div className="sa-row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
+          <button
+            type="button"
+            className="sa-btn sm danger"
+            onClick={() => {
+              virtualWorldEngine.emergencyStop('Locked & hidden.');
+              setWorldUnlocked(false);
+              onLockAndHide?.();
+            }}
+          >
+            <Lock size={12} aria-hidden /> Lock &amp; Hide
+          </button>
+        </div>
         {/* Risk / Oversight Banner */}
         {(latestHigh || flaggedAlerts.length > 0 || world.pauseReason) && (
           <div

@@ -48,7 +48,43 @@ export type WorldEngineOptions = {
   fetchFn?: typeof fetch;
   now?: () => number;
   persist?: boolean;
+  /** When true, block starting/running autonomous ticks while memory-only `worldUnlocked` is false. */
+  requireUnlock?: boolean;
 };
+
+export const VIRTUAL_WORLD_PASSCODE = '1432';
+export const VIRTUAL_WORLD_LOCK_EVENT = 'ultron:world-lock-changed';
+
+let worldUnlocked = false;
+
+/** Memory-only unlock state: always resets to `false` on every app launch. */
+export function isWorldUnlocked(): boolean {
+  return worldUnlocked;
+}
+
+/** Exact trimmed passcode check; unlocks only when Hacker is the active agent. */
+export function isSecretWorldUnlockTrigger(rawText: string, agentId: AgentId | string): boolean {
+  return agentId === 'hacker' && rawText.trim() === VIRTUAL_WORLD_PASSCODE;
+}
+
+/** Update memory-only unlock state; locking immediately stops the background loop. */
+export function setWorldUnlocked(next: boolean): boolean {
+  worldUnlocked = next;
+  if (!next) {
+    virtualWorldEngine.emergencyStop('Locked & hidden.');
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(VIRTUAL_WORLD_LOCK_EVENT, { detail: { unlocked: next } }));
+  }
+  return worldUnlocked;
+}
+
+/** Attempt secret unlock from Hacker input. Returns true only on exact match. */
+export function tryUnlockWorld(rawText: string, agentId: AgentId | string): boolean {
+  if (!isSecretWorldUnlockTrigger(rawText, agentId)) return false;
+  setWorldUnlocked(true);
+  return true;
+}
 
 export type LearnSkillResult =
   | {
@@ -380,6 +416,7 @@ export class VirtualWorldEngine {
   private fetchFn: typeof fetch;
   private nowFn: () => number;
   private persist: boolean;
+  private requireUnlock: boolean;
   private rrCursor = 0;
   private consecutiveProviderTimeouts = 0;
 
@@ -388,6 +425,7 @@ export class VirtualWorldEngine {
     this.fetchFn = opts.fetchFn ?? ((input, init) => fetch(input, init));
     this.nowFn = opts.now ?? (() => Date.now());
     this.persist = opts.persist ?? true;
+    this.requireUnlock = opts.requireUnlock ?? false;
     const loaded = this.persist ? loadWorldState() : null;
     this.state = loaded ?? createInitialWorldState(this.nowFn());
     // Ensure seeded rooms remain intact even after partial migrations.
@@ -534,6 +572,10 @@ export class VirtualWorldEngine {
     this.stopTimer();
     const ms = Math.max(30, this.state.settings.tickIntervalSec) * 1000;
     this.timer = setInterval(() => {
+      if (this.requireUnlock && !worldUnlocked) {
+        this.stopTimer();
+        return;
+      }
       if (!this.state.settings.enabled || this.state.paused) return;
       void this.stepOnce();
     }, ms);
@@ -547,6 +589,16 @@ export class VirtualWorldEngine {
   }
 
   startLoop(): void {
+    if (this.requireUnlock && !worldUnlocked) {
+      this.stopTimer();
+      this.commit({
+        ...this.state,
+        settings: { ...this.state.settings, enabled: false },
+        paused: true,
+        pauseReason: 'Locked & hidden.',
+      });
+      return;
+    }
     this.consecutiveProviderTimeouts = 0;
     const now = this.nowFn();
     const activeCount = this.state.agents.filter((a) => a.enabled).length;
@@ -1056,6 +1108,10 @@ export class VirtualWorldEngine {
 
   /** Run a single autonomous simulation tick (1–2 agents). */
   async stepOnce(count = 1): Promise<{ ran: number; autoPaused: boolean; budgetHit: boolean; rested: boolean }> {
+    if (this.requireUnlock && !worldUnlocked) {
+      this.stopTimer();
+      return { ran: 0, autoPaused: true, budgetHit: false, rested: false };
+    }
     if (this.inFlight) return { ran: 0, autoPaused: false, budgetHit: false, rested: false };
     this.inFlight = true;
     let ran = 0;
@@ -1417,6 +1473,6 @@ export class VirtualWorldEngine {
 }
 
 /** Shared singleton engine for the app UI session. */
-export const virtualWorldEngine = new VirtualWorldEngine();
+export const virtualWorldEngine = new VirtualWorldEngine({ requireUnlock: true });
 
 export { clearWorldStorage, clearWorldSnapshots };
