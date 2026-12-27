@@ -54,6 +54,7 @@ import { DilrubaAvatar } from './DilrubaAvatar';
 import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
 import { openVoiceCloneDialog } from './VoiceCloneDialog';
+import { RemoteStreamViewer } from './RemoteStreamViewer';
 import { buildGoogleMapsUrl } from '../lib/remote/remoteBridge';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -451,6 +452,9 @@ export function PhoneHud(p: {
           </button>
         </div>
       )}
+
+      {/* Live Paired-Device Camera & Audio Intercom Viewer / Target Indicator */}
+      <RemoteStreamViewer />
 
       {/* Centerpiece: Dilruba Hologram (when active), Blueprint Helmet, ERA Core Orb, or Humanoid */}
       <button

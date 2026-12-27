@@ -7,10 +7,17 @@ import {
   buildGoogleMapsUrl,
   checkIrreversibleRemoteTask,
   clearRemotePasscode,
+  clearRemoteStreamBuffer,
+  clearRemoteStreamFlags,
   defaultRemoteBridgeConfig,
+  deriveStreamKey,
+  fetchLatestStreamAudio,
+  fetchLatestStreamFrame,
+  getActiveRemoteStream,
   handleIncomingRemoteTask,
   hashPasscode,
   loadRemoteBridgeConfig,
+  normalizeAudioDataUrl,
   normalizeImageDataUrl,
   parseRemoteCommandText,
   pollRemoteResults,
@@ -18,9 +25,13 @@ import {
   sendRemoteCommand,
   sha256Hex,
   signCommandPayload,
+  startRemoteCameraSession,
+  startRemoteMicSession,
+  stopActiveRemoteStreams,
   verifyCommandSignature,
   type RemoteDevice,
 } from './remoteBridge';
+import { RemoteStreamViewer } from '../../components/RemoteStreamViewer';
 import { parseCommand } from '../voice/commands';
 import { ChatLineContent } from '../../components/PhoneHud';
 import { saveExtendedPrefs } from '../jarvis-prefs';
@@ -61,6 +72,8 @@ describe('remoteBridge crypto & auth', () => {
     expect(cfg.allowScreenshot).toBe(false);
     expect(cfg.allowLocation).toBe(false);
     expect(cfg.allowTasks).toBe(false);
+    expect(cfg.allowCamera).toBe(false);
+    expect(cfg.allowMic).toBe(false);
     expect(cfg.passcodeHash).toBe('');
     expect(cfg.passcodeSalt).toBe('');
   });
@@ -386,5 +399,264 @@ describe('target safety guard & chat rendering', () => {
     expect(html).toContain('Open in Google Maps');
     expect(html).toContain('data:image/jpeg;base64,FAKEIMG');
     expect(html).toContain('Tap to zoom');
+  });
+});
+
+describe('live camera & audio intercom', () => {
+  beforeEach(() => {
+    clearRemoteStreamFlags({ camera: true, mic: true });
+  });
+
+  it('parses cam_on, front cam_on, cam_off, mic_on, mic_off commands cleanly', () => {
+    expect(parseCommand('password 1432 camera on')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      cameraAction: 'back',
+      screenshot: false,
+      location: false,
+      remoteTask: '',
+    });
+    expect(parseCommand('password 1432 front camera on')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      cameraAction: 'front',
+      screenshot: false,
+      location: false,
+      remoteTask: '',
+    });
+    expect(parseCommand('password 1432 camera off')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      cameraAction: 'off',
+      screenshot: false,
+      location: false,
+      remoteTask: '',
+    });
+    expect(parseCommand('password 1432 mic on')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      micAction: 'on',
+      screenshot: false,
+      location: false,
+      remoteTask: '',
+    });
+    expect(parseCommand('password 1432 mic off')).toMatchObject({
+      kind: 'remoteCommand',
+      passcode: '1432',
+      micAction: 'off',
+      screenshot: false,
+      location: false,
+      remoteTask: '',
+    });
+    expect(parseRemoteCommandText('password 1432 front camera on mic on')).toMatchObject({
+      passcode: '1432',
+      cameraAction: 'front',
+      micAction: 'on',
+      remoteTask: '',
+    });
+    expect(parseRemoteCommandText('पासवर्ड 4321 फ्रंट कैमरा चालू')).toMatchObject({
+      passcode: '4321',
+      cameraAction: 'front',
+      remoteTask: '',
+    });
+    expect(parseRemoteCommandText('पासवर्ड 4321 कैमरा बंद')).toMatchObject({
+      passcode: '4321',
+      cameraAction: 'off',
+      remoteTask: '',
+    });
+    expect(parseRemoteCommandText('पासवर्ड 4321 माइक चालू')).toMatchObject({
+      passcode: '4321',
+      micAction: 'on',
+      remoteTask: '',
+    });
+    expect(parseRemoteCommandText('पासवर्ड 4321 माइक बंद')).toMatchObject({
+      passcode: '4321',
+      micAction: 'off',
+      remoteTask: '',
+    });
+  });
+
+  it('derives streamKeyHash on active stream commands and omits it on stop commands', () => {
+    const target: RemoteDevice = {
+      deviceId: 'jarvis-cam',
+      name: 'Hallway Phone',
+      passcodeSalt: 'camsalt12345678',
+      capabilities: { screenshot: false, location: false, tasks: false, camera: true, mic: true },
+    };
+    const camOn = signCommandPayload({
+      targetDevice: target,
+      controllerDeviceId: 'jarvis-ctrl',
+      controllerName: 'Main Phone',
+      passcode: '2580',
+      screenshot: false,
+      location: false,
+      cameraAction: 'front',
+      remoteTask: '',
+      commandId: 'rcmd-cam-1',
+      timestamp: 1_700_000_000_000,
+      nonce: 'nonce-cam-1111',
+    });
+    const expectedKey = deriveStreamKey(hashPasscode(target.passcodeSalt, '2580'), 'rcmd-cam-1');
+    expect(camOn.streamKeyHash).toBe(sha256Hex(expectedKey));
+    expect(JSON.stringify(camOn)).not.toContain('2580');
+    expect(JSON.stringify(camOn)).not.toContain(expectedKey);
+
+    const camOff = signCommandPayload({
+      targetDevice: target,
+      controllerDeviceId: 'jarvis-ctrl',
+      controllerName: 'Main Phone',
+      passcode: '2580',
+      screenshot: false,
+      location: false,
+      cameraAction: 'off',
+      remoteTask: '',
+      commandId: 'rcmd-cam-2',
+      timestamp: 1_700_000_000_000,
+      nonce: 'nonce-cam-2222',
+    });
+    expect(camOff.streamKeyHash).toBeUndefined();
+  });
+
+  it('registers camera/mic capabilities and authenticates frame/audio/delete relay helpers', async () => {
+    const cfg = applyNewPasscode(
+      {
+        ...defaultRemoteBridgeConfig(),
+        deviceId: 'jarvis-owner',
+        deviceName: 'Owner Phone',
+        relayUrl: 'https://relay.example.test',
+        allowCamera: true,
+        allowMic: true,
+      },
+      '3690',
+    );
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          device: {
+            deviceId: cfg.deviceId,
+            name: cfg.deviceName,
+            passcodeSalt: cfg.passcodeSalt,
+            capabilities: { screenshot: false, location: false, tasks: false, camera: true, mic: true },
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          deviceId: 'jarvis-target',
+          active: true,
+          frame: { deviceId: 'jarvis-target', commandId: 'rcmd-1', lens: 'front', jpegBase64: 'SlBFRw==', timestamp: 5000, seq: 3 },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          deviceId: 'jarvis-target',
+          active: true,
+          segment: { deviceId: 'jarvis-target', commandId: 'rcmd-2', audioBase64: 'V0FW', mimeType: 'audio/wav', durationMs: 3000, timestamp: 6000, seq: 4 },
+          segments: [{ deviceId: 'jarvis-target', commandId: 'rcmd-2', audioBase64: 'V0FW', mimeType: 'audio/wav', durationMs: 3000, timestamp: 6000, seq: 4 }],
+          latestSeq: 4,
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true });
+
+    await registerDeviceOnRelay(cfg, mockFetch as unknown as typeof fetch);
+    expect(JSON.parse(String(mockFetch.mock.calls[0][1].body)).capabilities).toMatchObject({
+      camera: true,
+      mic: true,
+    });
+
+    const frameRes = await fetchLatestStreamFrame(
+      cfg.relayUrl,
+      'jarvis-target',
+      { commandId: 'rcmd-1', streamKey: 'key-cam' },
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(mockFetch.mock.calls[1][0]).toBe('https://relay.example.test/relay/stream/frame/jarvis-target');
+    expect(mockFetch.mock.calls[1][1].headers).toEqual({ 'X-Command-Id': 'rcmd-1', 'X-Stream-Key': 'key-cam' });
+    expect(frameRes.active).toBe(true);
+    expect(frameRes.frame?.lens).toBe('front');
+
+    const audioRes = await fetchLatestStreamAudio(
+      cfg.relayUrl,
+      'jarvis-target',
+      { commandId: 'rcmd-2', streamKey: 'key-mic', sinceSeq: 2 },
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(mockFetch.mock.calls[2][0]).toBe('https://relay.example.test/relay/stream/audio/jarvis-target?sinceSeq=2');
+    expect(mockFetch.mock.calls[2][1].headers).toEqual({ 'X-Command-Id': 'rcmd-2', 'X-Stream-Key': 'key-mic' });
+    expect(audioRes.segments).toHaveLength(1);
+    expect(normalizeAudioDataUrl(audioRes.segment?.audioBase64, audioRes.segment?.mimeType)).toBe('data:audio/wav;base64,V0FW');
+
+    const cleared = await clearRemoteStreamBuffer(
+      cfg.relayUrl,
+      'frame',
+      'jarvis-target',
+      { commandId: 'rcmd-1', streamKey: 'key-cam' },
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(cleared).toBe(true);
+    expect(mockFetch.mock.calls[3][1].method).toBe('DELETE');
+  });
+
+  it('sends signed stop command and clears relay buffers when stopping active stream session', async () => {
+    const target: RemoteDevice = {
+      deviceId: 'jarvis-room',
+      name: 'Room Phone',
+      passcodeSalt: 'roomsalt99999999',
+      capabilities: { screenshot: false, location: false, tasks: false, camera: true, mic: true },
+    };
+    const sendFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ devices: [target] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, commandId: 'rcmd-live-1' }) });
+
+    const cfg = { ...defaultRemoteBridgeConfig(), deviceId: 'jarvis-ctrl', relayUrl: 'https://relay.example.test' };
+    const sent = await sendRemoteCommand(
+      { passcode: '4455', screenshot: false, location: false, cameraAction: 'front', remoteTask: '', raw: 'password 4455 front camera on' },
+      cfg,
+      sendFetch as unknown as typeof fetch,
+    );
+    expect(sent.streamKey).toHaveLength(64);
+    expect(sent.payload.cameraAction).toBe('front');
+    expect(sent.payload.streamKeyHash).toBe(sha256Hex(sent.streamKey!));
+
+    startRemoteCameraSession({
+      relayUrl: cfg.relayUrl,
+      targetDevice: target,
+      passcode: '4455',
+      commandId: sent.commandId,
+      streamKey: sent.streamKey!,
+      lens: 'front',
+    });
+    startRemoteMicSession({
+      relayUrl: cfg.relayUrl,
+      targetDevice: target,
+      passcode: '4455',
+      commandId: 'rcmd-mic-1',
+      streamKey: 'mic-stream-key',
+    });
+    expect(getActiveRemoteStream()?.cameraActive).toBe(true);
+    expect(getActiveRemoteStream()?.micActive).toBe(true);
+
+    const stopFetch = vi.fn().mockResolvedValue({ ok: true });
+    await stopActiveRemoteStreams({ camera: true, mic: true }, cfg, stopFetch as unknown as typeof fetch);
+    expect(getActiveRemoteStream()).toBeNull();
+    expect(stopFetch).toHaveBeenCalledTimes(3);
+    expect(stopFetch.mock.calls[0][1].method).toBe('DELETE');
+    expect(stopFetch.mock.calls[1][1].method).toBe('DELETE');
+    const cmdBody = JSON.parse(String(stopFetch.mock.calls[2][1].body));
+    expect(cmdBody.cameraAction).toBe('off');
+    expect(cmdBody.micAction).toBe('off');
+    expect(String(stopFetch.mock.calls[2][1].body)).not.toContain('4455');
+  });
+
+  it('renders nothing in RemoteStreamViewer when no stream is active', () => {
+    clearRemoteStreamFlags({ camera: true, mic: true });
+    expect(renderToStaticMarkup(createElement(RemoteStreamViewer))).toBe('');
   });
 });

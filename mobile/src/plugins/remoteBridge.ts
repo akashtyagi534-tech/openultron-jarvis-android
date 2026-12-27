@@ -16,6 +16,8 @@ export type RemoteBridgeNativeConfig = {
   allowScreenshot?: boolean;
   allowLocation?: boolean;
   allowTasks?: boolean;
+  allowCamera?: boolean;
+  allowMic?: boolean;
 };
 
 export type RemoteBridgeNativeStatus = {
@@ -23,7 +25,22 @@ export type RemoteBridgeNativeStatus = {
   enabled: boolean;
   hasPasscode: boolean;
   hasLocationPermission: boolean;
+  hasCameraPermission?: boolean;
+  hasMicPermission?: boolean;
   hasAccessibility: boolean;
+  cameraStreaming?: boolean;
+  micStreaming?: boolean;
+  cameraLens?: string;
+  cameraController?: string;
+  micController?: string;
+};
+
+export type RemoteStreamStateEvent = {
+  cameraStreaming: boolean;
+  micStreaming: boolean;
+  cameraLens: string;
+  cameraController: string;
+  micController: string;
 };
 
 export type RemoteCommandReceivedEvent = {
@@ -44,12 +61,19 @@ export interface RemoteBridgePlugin {
   getStatus(): Promise<RemoteBridgeNativeStatus>;
   startService(): Promise<{ ok: boolean }>;
   stopService(): Promise<{ ok: boolean }>;
+  stopStreams(): Promise<{ ok: boolean; cameraStreaming: boolean; micStreaming: boolean }>;
   requestLocationPermission(): Promise<{ granted: boolean }>;
+  requestCameraPermission(): Promise<{ granted: boolean }>;
+  requestMicPermission(): Promise<{ granted: boolean }>;
   getCurrentLocation(): Promise<RemoteLocation>;
   submitTaskResult(options: RemoteTaskResultInput): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'remoteCommandReceived',
     listenerFunc: (event: RemoteCommandReceivedEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'streamStateChanged',
+    listenerFunc: (event: RemoteStreamStateEvent) => void,
   ): Promise<PluginListenerHandle>;
 }
 

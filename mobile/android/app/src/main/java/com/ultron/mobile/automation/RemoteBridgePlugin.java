@@ -28,6 +28,12 @@ import org.json.JSONObject;
                 @Permission(alias = "location", strings = {
                         Manifest.permission.ACCESS_FINE_LOCATION,
                         Manifest.permission.ACCESS_COARSE_LOCATION
+                }),
+                @Permission(alias = "camera", strings = {
+                        Manifest.permission.CAMERA
+                }),
+                @Permission(alias = "microphone", strings = {
+                        Manifest.permission.RECORD_AUDIO
                 })
         }
 )
@@ -43,17 +49,28 @@ public class RemoteBridgePlugin extends Plugin {
             ev.put("controllerName", payload.optString("controllerName", "Paired device"));
             notifyListeners("remoteCommandReceived", ev);
         });
+        RemoteBridgeService.setStreamStateListener(state -> {
+            JSObject ev = new JSObject();
+            ev.put("cameraStreaming", state.optBoolean("cameraStreaming", false));
+            ev.put("micStreaming", state.optBoolean("micStreaming", false));
+            ev.put("cameraLens", state.optString("cameraLens", "back"));
+            ev.put("cameraController", state.optString("cameraController", ""));
+            ev.put("micController", state.optString("micController", ""));
+            notifyListeners("streamStateChanged", ev);
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
         RemoteBridgeService.setTaskListener(null);
+        RemoteBridgeService.setStreamStateListener(null);
         super.handleOnDestroy();
     }
 
     @PluginMethod
     public void configure(PluginCall call) {
-        SharedPreferences.Editor ed = RemoteBridgeService.prefs(getContext()).edit();
+        SharedPreferences sp = RemoteBridgeService.prefs(getContext());
+        SharedPreferences.Editor ed = sp.edit();
         JSObject data = call.getData();
         if (data != null) {
             if (data.has("enabled") && !data.isNull("enabled")) ed.putBoolean("enabled", Boolean.TRUE.equals(call.getBoolean("enabled", false)));
@@ -64,14 +81,27 @@ public class RemoteBridgePlugin extends Plugin {
             if (data.has("allowScreenshot") && !data.isNull("allowScreenshot")) ed.putBoolean("allow_screenshot", Boolean.TRUE.equals(call.getBoolean("allowScreenshot", false)));
             if (data.has("allowLocation") && !data.isNull("allowLocation")) ed.putBoolean("allow_location", Boolean.TRUE.equals(call.getBoolean("allowLocation", false)));
             if (data.has("allowTasks") && !data.isNull("allowTasks")) ed.putBoolean("allow_tasks", Boolean.TRUE.equals(call.getBoolean("allowTasks", false)));
+            if (data.has("allowCamera") && !data.isNull("allowCamera")) ed.putBoolean("allow_camera", Boolean.TRUE.equals(call.getBoolean("allowCamera", false)));
+            if (data.has("allowMic") && !data.isNull("allowMic")) ed.putBoolean("allow_mic", Boolean.TRUE.equals(call.getBoolean("allowMic", false)));
         }
         ed.apply();
 
-        boolean enabled = RemoteBridgeService.prefs(getContext()).getBoolean("enabled", false);
-        String hash = RemoteBridgeService.prefs(getContext()).getString("passcode_hash", "").trim();
+        RemoteBridgeService activeSvc = RemoteBridgeService.get();
+        if (activeSvc != null) {
+            if (!sp.getBoolean("allow_camera", false) && RemoteBridgeService.isCameraStreaming()) {
+                activeSvc.stopCameraStream(true);
+            }
+            if (!sp.getBoolean("allow_mic", false) && RemoteBridgeService.isMicStreaming()) {
+                activeSvc.stopMicStream(true);
+            }
+        }
+
+        boolean enabled = sp.getBoolean("enabled", false);
+        String hash = sp.getString("passcode_hash", "").trim();
         if (enabled && !hash.isEmpty()) {
             RemoteBridgeService.startBridge(getContext());
         } else {
+            if (activeSvc != null) activeSvc.stopAllStreams(true);
             RemoteBridgeService.stopBridge(getContext());
         }
 
@@ -88,12 +118,23 @@ public class RemoteBridgePlugin extends Plugin {
                 == PackageManager.PERMISSION_GRANTED;
         boolean coarse = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
+        boolean cam = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean mic = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
         JSObject ret = new JSObject();
         ret.put("running", RemoteBridgeService.isRunning());
         ret.put("enabled", sp.getBoolean("enabled", false));
         ret.put("hasPasscode", !sp.getString("passcode_hash", "").trim().isEmpty());
         ret.put("hasLocationPermission", fine || coarse);
+        ret.put("hasCameraPermission", cam);
+        ret.put("hasMicPermission", mic);
         ret.put("hasAccessibility", UltronAccessibilityService.get() != null);
+        ret.put("cameraStreaming", RemoteBridgeService.isCameraStreaming());
+        ret.put("micStreaming", RemoteBridgeService.isMicStreaming());
+        ret.put("cameraLens", RemoteBridgeService.getActiveCameraLens());
+        ret.put("cameraController", RemoteBridgeService.getCameraControllerName());
+        ret.put("micController", RemoteBridgeService.getMicControllerName());
         call.resolve(ret);
     }
 
@@ -113,10 +154,23 @@ public class RemoteBridgePlugin extends Plugin {
 
     @PluginMethod
     public void stopService(PluginCall call) {
+        RemoteBridgeService svc = RemoteBridgeService.get();
+        if (svc != null) svc.stopAllStreams(true);
         RemoteBridgeService.prefs(getContext()).edit().putBoolean("enabled", false).apply();
         RemoteBridgeService.stopBridge(getContext());
         JSObject ret = new JSObject();
         ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopStreams(PluginCall call) {
+        RemoteBridgeService svc = RemoteBridgeService.get();
+        if (svc != null) svc.stopAllStreams(true);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("cameraStreaming", RemoteBridgeService.isCameraStreaming());
+        ret.put("micStreaming", RemoteBridgeService.isMicStreaming());
         call.resolve(ret);
     }
 
@@ -135,6 +189,46 @@ public class RemoteBridgePlugin extends Plugin {
     private void locationPermCallback(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("granted", getPermissionState("location") == PermissionState.GRANTED);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestCameraPermission(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("camera", call, "cameraPermCallback");
+    }
+
+    @PermissionCallback
+    private void cameraPermCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestMicPermission(PluginCall call) {
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("microphone", call, "micPermCallback");
+    }
+
+    @PermissionCallback
+    private void micPermCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED);
         call.resolve(ret);
     }
 

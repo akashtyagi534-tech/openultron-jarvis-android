@@ -44,6 +44,24 @@ export function RemoteBridgeCard() {
 
   useEffect(() => {
     void refreshStatusAndDevices(cfg.relayUrl);
+    if (!Capacitor.isNativePlatform()) return;
+    const listenerPromise = RemoteBridge.addListener('streamStateChanged', (ev) => {
+      setNativeStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              cameraStreaming: ev.cameraStreaming,
+              micStreaming: ev.micStreaming,
+              cameraLens: ev.cameraLens,
+              cameraController: ev.cameraController,
+              micController: ev.micController,
+            }
+          : prev,
+      );
+    }).catch(() => null);
+    return () => {
+      void listenerPromise.then((h) => h?.remove()).catch(() => undefined);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -109,7 +127,47 @@ export function RemoteBridgeCard() {
     }
   };
 
+  const handleCameraPerm = async () => {
+    if (!Capacitor.isNativePlatform()) {
+      setNotice('Camera permission is requested on Android devices.');
+      return;
+    }
+    try {
+      const res = await RemoteBridge.requestCameraPermission();
+      setNotice(res.granted ? 'Camera permission granted.' : 'Camera permission denied.');
+      await refreshStatusAndDevices(cfg.relayUrl);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
+  const handleMicPerm = async () => {
+    if (!Capacitor.isNativePlatform()) {
+      setNotice('Microphone permission is requested on Android devices.');
+      return;
+    }
+    try {
+      const res = await RemoteBridge.requestMicPermission();
+      setNotice(res.granted ? 'Microphone permission granted.' : 'Microphone permission denied.');
+      await refreshStatusAndDevices(cfg.relayUrl);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
+  const handleStopStreams = async () => {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      await RemoteBridge.stopStreams();
+      setNotice('Active camera/audio stream stopped.');
+      await refreshStatusAndDevices(cfg.relayUrl);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
   const isOn = cfg.enabled && !!cfg.passcodeHash;
+  const isStreamingNow = Boolean(nativeStatus?.cameraStreaming || nativeStatus?.micStreaming);
 
   return (
     <section className="mx-sec" aria-label="Remote Paired Devices">
@@ -196,7 +254,59 @@ export function RemoteBridgeCard() {
             />
             <span>Allow Safe Remote Tasks (irreversible sends stay blocked)</span>
           </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={cfg.allowCamera}
+              onChange={(e) => setCfg({ ...cfg, allowCamera: e.target.checked })}
+            />
+            <span>Allow Live Camera (shows active notification &amp; Stop button)</span>
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={cfg.allowMic}
+              onChange={(e) => setCfg({ ...cfg, allowMic: e.target.checked })}
+            />
+            <span>Allow Audio Intercom (shows active notification &amp; Stop button)</span>
+          </label>
         </div>
+
+        {isStreamingNow && (
+          <div
+            role="status"
+            aria-live="assertive"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 12,
+              background: 'rgba(255, 59, 48, 0.18)',
+              border: '1px solid rgba(255, 93, 93, 0.65)',
+              fontSize: 12,
+            }}
+          >
+            <span>
+              <b>Streaming Live:</b>{' '}
+              {[
+                nativeStatus?.cameraStreaming ? `Camera (${nativeStatus.cameraLens || 'back'})` : '',
+                nativeStatus?.micStreaming ? 'Audio Intercom' : '',
+              ]
+                .filter(Boolean)
+                .join(' + ')}
+            </span>
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ minHeight: 34, padding: '0 12px', fontSize: 12, background: '#ff3b30', color: '#fff', border: 0 }}
+              onClick={() => void handleStopStreams()}
+            >
+              Stop
+            </button>
+          </div>
+        )}
 
         {cfg.enabled && !cfg.passcodeHash && passInput.trim().length < 4 && (
           <p className="mx-error" role="alert">
@@ -207,7 +317,9 @@ export function RemoteBridgeCard() {
         {nativeStatus && (
           <p className="mx-hint">
             Service: {nativeStatus.running ? 'Running' : 'Stopped'} · Location:{' '}
-            {nativeStatus.hasLocationPermission ? 'Granted' : 'Missing'} · Accessibility:{' '}
+            {nativeStatus.hasLocationPermission ? 'Granted' : 'Missing'} · Camera:{' '}
+            {nativeStatus.hasCameraPermission ? 'Granted' : 'Missing'} · Mic:{' '}
+            {nativeStatus.hasMicPermission ? 'Granted' : 'Missing'} · Accessibility:{' '}
             {nativeStatus.hasAccessibility ? 'ON' : 'OFF'}
           </p>
         )}
@@ -218,6 +330,12 @@ export function RemoteBridgeCard() {
           </button>
           <button type="button" className="mx-secondary" onClick={() => void handleLocationPerm()}>
             Grant Location
+          </button>
+          <button type="button" className="mx-secondary" onClick={() => void handleCameraPerm()}>
+            Grant Camera
+          </button>
+          <button type="button" className="mx-secondary" onClick={() => void handleMicPerm()}>
+            Grant Mic
           </button>
           {cfg.passcodeHash && (
             <button type="button" className="mx-secondary" onClick={() => void handleClearPasscode()}>
@@ -270,7 +388,8 @@ export function RemoteBridgeCard() {
                     </div>
                     <p>
                       {d.deviceId} · Shot: {d.capabilities.screenshot ? 'ON' : 'OFF'} · GPS:{' '}
-                      {d.capabilities.location ? 'ON' : 'OFF'} · Tasks: {d.capabilities.tasks ? 'ON' : 'OFF'}
+                      {d.capabilities.location ? 'ON' : 'OFF'} · Tasks: {d.capabilities.tasks ? 'ON' : 'OFF'} · Cam:{' '}
+                      {d.capabilities.camera ? 'ON' : 'OFF'} · Mic: {d.capabilities.mic ? 'ON' : 'OFF'}
                     </p>
                   </li>
                 );

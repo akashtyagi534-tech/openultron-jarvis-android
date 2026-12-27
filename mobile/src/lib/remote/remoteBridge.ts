@@ -24,13 +24,19 @@ export const DEFAULT_REMOTE_RELAY_URL = DEFAULT_VELVET_BACKEND_URL;
 export const REMOTE_BRIDGE_STORAGE_KEY = 'ultron.remote.bridge.v1';
 export const REMOTE_BRIDGE_EVENT = 'ultron:remote-bridge-updated';
 export const REMOTE_COMMAND_SENT_EVENT = 'ultron:remote-command-sent';
+export const REMOTE_STREAM_EVENT = 'ultron:remote-stream-updated';
 export const REMOTE_MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const MAX_SEEN_NONCES = 200;
+
+export type RemoteCameraAction = '' | 'front' | 'back' | 'off';
+export type RemoteMicAction = '' | 'on' | 'off';
 
 export type RemoteCapabilities = {
   screenshot: boolean;
   location: boolean;
   tasks: boolean;
+  camera?: boolean;
+  mic?: boolean;
 };
 
 export type RemoteDevice = {
@@ -51,6 +57,8 @@ export type RemoteBridgeConfig = {
   allowScreenshot: boolean;
   allowLocation: boolean;
   allowTasks: boolean;
+  allowCamera: boolean;
+  allowMic: boolean;
   defaultTargetDeviceId: string;
   lastResultAt: number;
 };
@@ -59,6 +67,8 @@ export type ParsedRemoteCommand = {
   passcode: string;
   screenshot: boolean;
   location: boolean;
+  cameraAction?: RemoteCameraAction;
+  micAction?: RemoteMicAction;
   remoteTask: string;
   targetDevice?: string;
   raw: string;
@@ -74,7 +84,63 @@ export type SignedRemoteCommand = {
   nonce: string;
   screenshot: boolean;
   location: boolean;
+  cameraAction?: RemoteCameraAction;
+  micAction?: RemoteMicAction;
+  streamKeyHash?: string;
   remoteTask: string;
+};
+
+export type RemoteStreamFrame = {
+  deviceId: string;
+  commandId: string;
+  lens: string;
+  jpegBase64: string;
+  timestamp: number;
+  receivedAt?: number;
+  seq: number;
+};
+
+export type RemoteStreamFrameResponse = {
+  ok: boolean;
+  deviceId: string;
+  active: boolean;
+  frame: RemoteStreamFrame | null;
+};
+
+export type RemoteStreamAudioSegment = {
+  deviceId: string;
+  commandId: string;
+  audioBase64: string;
+  mimeType: string;
+  durationMs: number;
+  timestamp: number;
+  receivedAt?: number;
+  seq: number;
+};
+
+export type RemoteStreamAudioResponse = {
+  ok: boolean;
+  deviceId: string;
+  active: boolean;
+  segment: RemoteStreamAudioSegment | null;
+  segments: RemoteStreamAudioSegment[];
+  latestSeq: number;
+};
+
+export type ActiveRemoteStreamSession = {
+  relayUrl: string;
+  targetDeviceId: string;
+  targetName: string;
+  targetSalt: string;
+  /** Kept strictly in memory for sending signed stop commands; never persisted. */
+  passcode: string;
+  cameraActive: boolean;
+  cameraLens: 'front' | 'back';
+  cameraCommandId: string;
+  cameraStreamKey: string;
+  micActive: boolean;
+  micCommandId: string;
+  micStreamKey: string;
 };
 
 export type RemoteCommandResult = {
@@ -197,6 +263,10 @@ export function hashPasscode(salt: string, passcode: string): string {
   return sha256Hex(`${salt.trim()}:${passcode.trim()}`);
 }
 
+export function deriveStreamKey(passcodeHash: string, commandId: string): string {
+  return sha256Hex(`${passcodeHash.trim().toLowerCase()}:stream:${commandId.trim()}`);
+}
+
 // ------------------------------------------------------------------ config
 
 function newDeviceId(): string {
@@ -222,6 +292,8 @@ export function defaultRemoteBridgeConfig(): RemoteBridgeConfig {
     allowScreenshot: false,
     allowLocation: false,
     allowTasks: false,
+    allowCamera: false,
+    allowMic: false,
     defaultTargetDeviceId: '',
     lastResultAt: 0,
   };
@@ -251,6 +323,8 @@ export function loadRemoteBridgeConfig(): RemoteBridgeConfig {
       allowScreenshot: parsed.allowScreenshot === true,
       allowLocation: parsed.allowLocation === true,
       allowTasks: parsed.allowTasks === true,
+      allowCamera: parsed.allowCamera === true,
+      allowMic: parsed.allowMic === true,
       defaultTargetDeviceId: typeof parsed.defaultTargetDeviceId === 'string' ? parsed.defaultTargetDeviceId.trim() : '',
       lastResultAt: typeof parsed.lastResultAt === 'number' && Number.isFinite(parsed.lastResultAt) ? parsed.lastResultAt : 0,
     };
@@ -308,6 +382,8 @@ export async function syncNativeRemoteBridge(cfg: RemoteBridgeConfig): Promise<{
       allowScreenshot: cfg.allowScreenshot,
       allowLocation: cfg.allowLocation,
       allowTasks: cfg.allowTasks,
+      allowCamera: cfg.allowCamera,
+      allowMic: cfg.allowMic,
     });
   } catch {
     return { ok: false, running: false };
@@ -328,8 +404,20 @@ const SCREENSHOT_CUE_RE = /\b(?:screen\s*shot|screenshot|photo|picture|pic|captu
 const LOCATION_CUE_RE =
   /\b(?:location|gps|where\s+are\s+you|kaha\s*ho|kahan\s*ho|kaha\s*hai|kahan\s*hai|kidhar\s*ho|kidhar\s*hai|maps?\s*link)\b|लोकेशन|कहाँ\s*हो|कहा\s*हो|कहाँ\s*है|कहा\s*है/i;
 
+const CAMERA_OFF_RE =
+  /\b(?:(?:front|back|rear|selfie|live)?\s*(?:camera|cam)\s+(?:off|stop|band(?:\s+karo)?|close)|(?:stop|close|off)\s+(?:live\s+)?(?:camera|cam))\b|(?:फ्रंट\s+|बैक\s+|लाइव\s+)?कैमरा\s+(?:बंद|ऑफ|रोको)/i;
+const CAMERA_FRONT_ON_RE =
+  /\b(?:front|selfie)\s+(?:live\s+)?(?:camera|cam)(?:\s+(?:on|start|chalu(?:\s+karo)?|open))?\b|\b(?:on|start|open)\s+(?:front|selfie)\s+(?:camera|cam)\b|फ्रंट\s+कैमरा(?:\s+(?:चालू|ऑन|खोलो))?/i;
+const CAMERA_BACK_ON_RE =
+  /\b(?:(?:back|rear|live)\s+)?(?:camera|cam)\s+(?:on|start|chalu(?:\s+karo)?|open)\b|\b(?:on|start|open)\s+(?:back|rear|live)?\s*(?:camera|cam)\b|(?:बैक\s+|लाइव\s+)?कैमरा\s+(?:चालू|ऑन|खोलो)/i;
+
+const MIC_OFF_RE =
+  /\b(?:(?:audio|voice|intercom|live)?\s*(?:mic(?:rophone)?|audio|intercom)\s+(?:off|stop|band(?:\s+karo)?|close|mute)|(?:stop|close|off)\s+(?:live\s+)?(?:mic(?:rophone)?|audio|intercom))\b|(?:माइक|ऑडियो)\s+(?:बंद|ऑफ|रोको)/i;
+const MIC_ON_RE =
+  /\b(?:(?:live\s+)?(?:mic(?:rophone)?|audio|intercom)\s+(?:on|start|chalu(?:\s+karo)?|open)|(?:on|start|open)\s+(?:live\s+)?(?:mic(?:rophone)?|audio|intercom))\b|(?:माइक|ऑडियो)\s+(?:चालू|ऑन|खोलो)/i;
+
 const ONLY_FILLER_RE =
-  /\b(?:tum|aap|abhi|mera|mere|mujhe|bhejo|bhej\s*do|bhej|send|karo|kar\s*do|do|please|plz|aur|and|or|to|ke|ka|ki|batao|bata\s*do|dekho|nikalo|lelo|le\s*lo|kheech|kheench|kheencho|khicho|khich\s*ke|screenshot|screen\s*shot|location|gps|kaha|kahan|kidhar|ho|hai|photo|pic|capture|screen|send\s*karo)\b|स्क्रीन\s*शॉट|स्क्रीनशॉट|लोकेशन|कहाँ|कहा|भेजो|भेज\s*दो|करो|कर\s*दो|तुम|आप|मुझे|फोटो|हो|है|और|की|का|के|बताओ|खींच|खींचो/gi;
+  /\b(?:tum|aap|abhi|mera|mere|mujhe|bhejo|bhej\s*do|bhej|send|karo|kar\s*do|do|please|plz|aur|and|or|to|ke|ka|ki|batao|bata\s*do|dekho|nikalo|lelo|le\s*lo|kheech|kheench|kheencho|khicho|khich\s*ke|screenshot|screen\s*shot|location|gps|kaha|kahan|kidhar|ho|hai|photo|pic|capture|screen|send\s*karo|front|back|rear|selfie|live|camera|cam|mic|microphone|audio|intercom|on|off|start|stop|open|close|band|chalu|mute)\b|स्क्रीन\s*शॉट|स्क्रीनशॉट|लोकेशन|कहाँ|कहा|भेजो|भेज\s*दो|करो|कर\s*दो|तुम|आप|मुझे|फोटो|हो|है|और|की|का|के|बताओ|खींच|खींचो|फ्रंट|बैक|लाइव|कैमरा|माइक|ऑडियो|चालू|ऑन|बंद|ऑफ|रोको|खोलो/gi;
 
 const ACTION_TASK_HINT_RE =
   /\b(?:whats\s?app|insta(?:gram)?|you\s?tube|gmail|chrome|chat|message|msg|open|kholo|khol\s*do|scroll|back|home|tap|click|type|search|read|padho|play|pause|volume|torch|flash|alarm|battery|status)\b/i;
@@ -339,6 +427,10 @@ const TARGET_DEVICE_RE = /^(?:(?:on|to|device|phone|target)\s+(?:device|phone)?\
 /**
  * Parses passcode-prefixed or passcode-containing remote instructions such as:
  *   "password 1432 tum kaha ho screenshot send karo"
+ *   "password 1432 camera on"
+ *   "password 1432 front camera on"
+ *   "password 1432 camera off"
+ *   "password 1432 mic on" / "password 1432 mic off"
  *   "bhai hacker password 1432 whatsapp chat message amit hello"
  *   "pin 5678 device kitchen: open youtube"
  */
@@ -363,18 +455,36 @@ export function parseRemoteCommandText(raw: string): ParsedRemoteCommand | null 
     rest = targetMatch[2].trim();
   }
 
-  const screenshot = SCREENSHOT_CUE_RE.test(rest);
+  let cameraAction: RemoteCameraAction = '';
+  if (CAMERA_OFF_RE.test(rest)) {
+    cameraAction = 'off';
+  } else if (CAMERA_FRONT_ON_RE.test(rest)) {
+    cameraAction = 'front';
+  } else if (CAMERA_BACK_ON_RE.test(rest)) {
+    cameraAction = 'back';
+  }
+
+  let micAction: RemoteMicAction = '';
+  if (MIC_OFF_RE.test(rest)) {
+    micAction = 'off';
+  } else if (MIC_ON_RE.test(rest)) {
+    micAction = 'on';
+  }
+
+  const hasStreamControl = cameraAction !== '' || micAction !== '';
+  const screenshot = hasStreamControl ? /\b(?:screen\s*shot|screenshot)\b|स्क्रीन\s*शॉट|स्क्रीनशॉट/i.test(rest) : SCREENSHOT_CUE_RE.test(rest);
   const location = LOCATION_CUE_RE.test(rest);
-  const hasActionTask = ACTION_TASK_HINT_RE.test(rest);
+  const strippedForTaskCheck = hasStreamControl ? rest.replace(/\b(?:open|start|close)\s+(?:front|back|rear|selfie|live)?\s*(?:camera|cam|mic(?:rophone)?|audio|intercom)\b/gi, ' ') : rest;
+  const hasActionTask = ACTION_TASK_HINT_RE.test(strippedForTaskCheck);
   // Avoid misfiring on ordinary sentences like "my wifi password 12345678 forgot".
-  if (embedded && !screenshot && !location && !hasActionTask && !targetDevice) {
+  if (embedded && !screenshot && !location && !hasStreamControl && !hasActionTask && !targetDevice) {
     return null;
   }
 
   let remoteTask = '';
   if (hasActionTask) {
     remoteTask = rest;
-  } else if (!screenshot && !location) {
+  } else if (!screenshot && !location && !hasStreamControl) {
     remoteTask = rest;
   } else {
     const leftover = rest
@@ -391,6 +501,8 @@ export function parseRemoteCommandText(raw: string): ParsedRemoteCommand | null 
     passcode,
     screenshot,
     location,
+    ...(cameraAction ? { cameraAction } : {}),
+    ...(micAction ? { micAction } : {}),
     remoteTask,
     ...(targetDevice ? { targetDevice } : {}),
     raw: trimmed,
@@ -406,6 +518,8 @@ export function signCommandPayload(opts: {
   passcode: string;
   screenshot: boolean;
   location: boolean;
+  cameraAction?: RemoteCameraAction;
+  micAction?: RemoteMicAction;
   remoteTask: string;
   commandId?: string;
   nonce?: string;
@@ -414,8 +528,12 @@ export function signCommandPayload(opts: {
   const commandId = opts.commandId || `rcmd-${randomHex(8)}`;
   const nonce = opts.nonce || randomHex(12);
   const timestamp = opts.timestamp ?? Date.now();
+  const cameraAction: RemoteCameraAction = opts.cameraAction ?? '';
+  const micAction: RemoteMicAction = opts.micAction ?? '';
   const proofHash = hashPasscode(opts.targetDevice.passcodeSalt, opts.passcode);
   const authSignature = sha256Hex(`${proofHash}:${commandId}:${timestamp}:${nonce}`);
+  const needsStreamKey = cameraAction === 'front' || cameraAction === 'back' || micAction === 'on';
+  const streamKeyHash = needsStreamKey ? sha256Hex(deriveStreamKey(proofHash, commandId)) : '';
   return {
     commandId,
     targetDeviceId: opts.targetDevice.deviceId,
@@ -426,6 +544,9 @@ export function signCommandPayload(opts: {
     nonce,
     screenshot: Boolean(opts.screenshot),
     location: Boolean(opts.location),
+    ...(cameraAction ? { cameraAction } : {}),
+    ...(micAction ? { micAction } : {}),
+    ...(streamKeyHash ? { streamKeyHash } : {}),
     remoteTask: opts.remoteTask.trim(),
   };
 }
@@ -472,6 +593,16 @@ export function normalizeImageDataUrl(raw?: string | null): string | undefined {
   return `data:image/jpeg;base64,${trimmed}`;
 }
 
+export function normalizeAudioDataUrl(raw?: string | null, mimeType = 'audio/wav'): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^data:audio\/[a-zA-Z0-9+.-]+;base64,/i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const safeMime = mimeType.trim().startsWith('audio/') ? mimeType.trim() : 'audio/wav';
+  return `data:${safeMime};base64,${trimmed}`;
+}
+
 function cleanRelayUrl(relayUrl: string): string {
   return (relayUrl.trim() || DEFAULT_REMOTE_RELAY_URL).replace(/\/+$/, '');
 }
@@ -490,6 +621,8 @@ export async function registerDeviceOnRelay(
       screenshot: cfg.allowScreenshot,
       location: cfg.allowLocation,
       tasks: cfg.allowTasks,
+      camera: cfg.allowCamera,
+      mic: cfg.allowMic,
     },
   };
   const res = await fetchImpl(url, {
@@ -548,7 +681,7 @@ export async function sendRemoteCommand(
   parsed: ParsedRemoteCommand,
   cfg: RemoteBridgeConfig = loadRemoteBridgeConfig(),
   fetchImpl: typeof fetch = fetch,
-): Promise<{ commandId: string; targetDevice: RemoteDevice; payload: SignedRemoteCommand }> {
+): Promise<{ commandId: string; targetDevice: RemoteDevice; payload: SignedRemoteCommand; streamKey?: string }> {
   const devices = await listPairedDevices(cfg.relayUrl, fetchImpl);
   const targetDevice = resolveTargetDevice(devices, cfg.deviceId, parsed.targetDevice, cfg.defaultTargetDeviceId);
   if (!targetDevice) {
@@ -558,6 +691,8 @@ export async function sendRemoteCommand(
         : 'No paired target device found. Enable Remote Bridge and register the target phone in Settings first.',
     );
   }
+  const cameraAction: RemoteCameraAction = parsed.cameraAction ?? '';
+  const micAction: RemoteMicAction = parsed.micAction ?? '';
   const payload = signCommandPayload({
     targetDevice,
     controllerDeviceId: cfg.deviceId,
@@ -565,8 +700,14 @@ export async function sendRemoteCommand(
     passcode: parsed.passcode,
     screenshot: parsed.screenshot,
     location: parsed.location,
+    cameraAction,
+    micAction,
     remoteTask: parsed.remoteTask,
   });
+  const streamKey =
+    cameraAction === 'front' || cameraAction === 'back' || micAction === 'on'
+      ? deriveStreamKey(hashPasscode(targetDevice.passcodeSalt, parsed.passcode), payload.commandId)
+      : undefined;
   const url = `${cleanRelayUrl(cfg.relayUrl)}/relay/commands`;
   const res = await fetchImpl(url, {
     method: 'POST',
@@ -580,7 +721,7 @@ export async function sendRemoteCommand(
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(REMOTE_COMMAND_SENT_EVENT, { detail: { commandId: payload.commandId } }));
   }
-  return { commandId: payload.commandId, targetDevice, payload };
+  return { commandId: payload.commandId, targetDevice, payload, ...(streamKey ? { streamKey } : {}) };
 }
 
 export async function pollRemoteResults(
@@ -597,6 +738,246 @@ export async function pollRemoteResults(
   if (!res.ok) return [];
   const json = (await res.json()) as { results?: RemoteCompletedEntry[] };
   return Array.isArray(json.results) ? json.results : [];
+}
+
+// ------------------------------------------------ live stream relay helpers
+
+export type StreamAuth = { commandId: string; streamKey: string };
+
+export async function fetchLatestStreamFrame(
+  relayUrl: string,
+  deviceId: string,
+  auth: StreamAuth,
+  fetchImpl: typeof fetch = fetch,
+): Promise<RemoteStreamFrameResponse> {
+  const url = `${cleanRelayUrl(relayUrl)}/relay/stream/frame/${encodeURIComponent(deviceId)}`;
+  const res = await fetchImpl(url, {
+    method: 'GET',
+    headers: {
+      'X-Command-Id': auth.commandId,
+      'X-Stream-Key': auth.streamKey,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Camera stream fetch failed (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as Partial<RemoteStreamFrameResponse>;
+  return {
+    ok: json.ok !== false,
+    deviceId: json.deviceId ?? deviceId,
+    active: Boolean(json.active && json.frame),
+    frame: json.frame ?? null,
+  };
+}
+
+export async function fetchLatestStreamAudio(
+  relayUrl: string,
+  deviceId: string,
+  auth: StreamAuth & { sinceSeq?: number },
+  fetchImpl: typeof fetch = fetch,
+): Promise<RemoteStreamAudioResponse> {
+  const sinceSeq = Math.max(0, Math.floor(auth.sinceSeq ?? 0));
+  const url = `${cleanRelayUrl(relayUrl)}/relay/stream/audio/${encodeURIComponent(deviceId)}?sinceSeq=${encodeURIComponent(String(sinceSeq))}`;
+  const res = await fetchImpl(url, {
+    method: 'GET',
+    headers: {
+      'X-Command-Id': auth.commandId,
+      'X-Stream-Key': auth.streamKey,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Audio stream fetch failed (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as Partial<RemoteStreamAudioResponse>;
+  const segments = Array.isArray(json.segments) ? json.segments : [];
+  return {
+    ok: json.ok !== false,
+    deviceId: json.deviceId ?? deviceId,
+    active: Boolean(json.active),
+    segment: json.segment ?? segments[0] ?? null,
+    segments,
+    latestSeq: typeof json.latestSeq === 'number' ? json.latestSeq : sinceSeq,
+  };
+}
+
+export async function clearRemoteStreamBuffer(
+  relayUrl: string,
+  kind: 'frame' | 'audio',
+  deviceId: string,
+  auth: StreamAuth,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const url = `${cleanRelayUrl(relayUrl)}/relay/stream/${kind}/${encodeURIComponent(deviceId)}`;
+  try {
+    const res = await fetchImpl(url, {
+      method: 'DELETE',
+      headers: {
+        'X-Command-Id': auth.commandId,
+        'X-Stream-Key': auth.streamKey,
+      },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+// ----------------------------------------- active controller stream session
+
+let activeStream: ActiveRemoteStreamSession | null = null;
+const streamSubscribers = new Set<(s: ActiveRemoteStreamSession | null) => void>();
+
+function emitActiveStream(): void {
+  const snap = activeStream ? { ...activeStream } : null;
+  for (const fn of streamSubscribers) fn(snap);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(REMOTE_STREAM_EVENT, { detail: snap }));
+  }
+}
+
+export function getActiveRemoteStream(): ActiveRemoteStreamSession | null {
+  return activeStream ? { ...activeStream } : null;
+}
+
+export function subscribeRemoteStream(fn: (s: ActiveRemoteStreamSession | null) => void): () => void {
+  streamSubscribers.add(fn);
+  fn(getActiveRemoteStream());
+  return () => {
+    streamSubscribers.delete(fn);
+  };
+}
+
+export function startRemoteCameraSession(opts: {
+  relayUrl: string;
+  targetDevice: RemoteDevice;
+  passcode: string;
+  commandId: string;
+  streamKey: string;
+  lens: 'front' | 'back';
+}): ActiveRemoteStreamSession {
+  const sameTarget = activeStream && activeStream.targetDeviceId === opts.targetDevice.deviceId;
+  activeStream = {
+    relayUrl: cleanRelayUrl(opts.relayUrl),
+    targetDeviceId: opts.targetDevice.deviceId,
+    targetName: opts.targetDevice.name,
+    targetSalt: opts.targetDevice.passcodeSalt,
+    passcode: opts.passcode,
+    cameraActive: true,
+    cameraLens: opts.lens,
+    cameraCommandId: opts.commandId,
+    cameraStreamKey: opts.streamKey,
+    micActive: sameTarget ? activeStream!.micActive : false,
+    micCommandId: sameTarget ? activeStream!.micCommandId : '',
+    micStreamKey: sameTarget ? activeStream!.micStreamKey : '',
+  };
+  emitActiveStream();
+  return getActiveRemoteStream()!;
+}
+
+export function startRemoteMicSession(opts: {
+  relayUrl: string;
+  targetDevice: RemoteDevice;
+  passcode: string;
+  commandId: string;
+  streamKey: string;
+}): ActiveRemoteStreamSession {
+  const sameTarget = activeStream && activeStream.targetDeviceId === opts.targetDevice.deviceId;
+  activeStream = {
+    relayUrl: cleanRelayUrl(opts.relayUrl),
+    targetDeviceId: opts.targetDevice.deviceId,
+    targetName: opts.targetDevice.name,
+    targetSalt: opts.targetDevice.passcodeSalt,
+    passcode: opts.passcode,
+    cameraActive: sameTarget ? activeStream!.cameraActive : false,
+    cameraLens: sameTarget ? activeStream!.cameraLens : 'back',
+    cameraCommandId: sameTarget ? activeStream!.cameraCommandId : '',
+    cameraStreamKey: sameTarget ? activeStream!.cameraStreamKey : '',
+    micActive: true,
+    micCommandId: opts.commandId,
+    micStreamKey: opts.streamKey,
+  };
+  emitActiveStream();
+  return getActiveRemoteStream()!;
+}
+
+export function clearRemoteStreamFlags(opts: { camera?: boolean; mic?: boolean; targetDeviceId?: string }): void {
+  if (!activeStream) return;
+  if (opts.targetDeviceId && activeStream.targetDeviceId !== opts.targetDeviceId) return;
+  const nextCam = opts.camera ? false : activeStream.cameraActive;
+  const nextMic = opts.mic ? false : activeStream.micActive;
+  if (!nextCam && !nextMic) {
+    activeStream = null;
+  } else {
+    activeStream = {
+      ...activeStream,
+      cameraActive: nextCam,
+      cameraCommandId: opts.camera ? '' : activeStream.cameraCommandId,
+      cameraStreamKey: opts.camera ? '' : activeStream.cameraStreamKey,
+      micActive: nextMic,
+      micCommandId: opts.mic ? '' : activeStream.micCommandId,
+      micStreamKey: opts.mic ? '' : activeStream.micStreamKey,
+    };
+  }
+  emitActiveStream();
+}
+
+export async function stopActiveRemoteStreams(
+  opts: { camera?: boolean; mic?: boolean },
+  cfg: RemoteBridgeConfig = loadRemoteBridgeConfig(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const cur = activeStream;
+  if (!cur) return;
+  const stopCam = Boolean(opts.camera && cur.cameraActive);
+  const stopMic = Boolean(opts.mic && cur.micActive);
+  if (!stopCam && !stopMic) return;
+
+  // Clear UI state immediately so polling & playback stop without latency.
+  clearRemoteStreamFlags({ camera: stopCam, mic: stopMic });
+
+  const cleanTasks: Promise<unknown>[] = [];
+  if (stopCam && cur.cameraCommandId && cur.cameraStreamKey) {
+    cleanTasks.push(
+      clearRemoteStreamBuffer(cur.relayUrl, 'frame', cur.targetDeviceId, {
+        commandId: cur.cameraCommandId,
+        streamKey: cur.cameraStreamKey,
+      }, fetchImpl),
+    );
+  }
+  if (stopMic && cur.micCommandId && cur.micStreamKey) {
+    cleanTasks.push(
+      clearRemoteStreamBuffer(cur.relayUrl, 'audio', cur.targetDeviceId, {
+        commandId: cur.micCommandId,
+        streamKey: cur.micStreamKey,
+      }, fetchImpl),
+    );
+  }
+  if (cur.passcode && cur.targetSalt) {
+    const payload = signCommandPayload({
+      targetDevice: {
+        deviceId: cur.targetDeviceId,
+        name: cur.targetName,
+        passcodeSalt: cur.targetSalt,
+        capabilities: { screenshot: false, location: false, tasks: false, camera: true, mic: true },
+      },
+      controllerDeviceId: cfg.deviceId,
+      controllerName: cfg.deviceName,
+      passcode: cur.passcode,
+      screenshot: false,
+      location: false,
+      ...(stopCam ? { cameraAction: 'off' as const } : {}),
+      ...(stopMic ? { micAction: 'off' as const } : {}),
+      remoteTask: '',
+    });
+    cleanTasks.push(
+      fetchImpl(`${cleanRelayUrl(cur.relayUrl)}/relay/commands`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => undefined),
+    );
+  }
+  await Promise.allSettled(cleanTasks);
 }
 
 // ------------------------------------------------ target task execution guard

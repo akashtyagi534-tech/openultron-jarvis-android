@@ -19,7 +19,7 @@ import {
 import { routeTaskAgent } from '../agents/taskRouting';
 import { autocorrectTranscriptText } from './autocorrect';
 import { matchLocalCommand, type ProLiveStep } from './localRouter';
-import { parseRemoteCommandText } from '../remote/remoteBridge';
+import { parseRemoteCommandText, type RemoteCameraAction, type RemoteMicAction } from '../remote/remoteBridge';
 import {
   APP_AUTO_OPEN_SCORE,
   APP_META,
@@ -116,6 +116,8 @@ export type Intent =
       passcode: string;
       screenshot: boolean;
       location: boolean;
+      cameraAction?: RemoteCameraAction;
+      micAction?: RemoteMicAction;
       remoteTask: string;
       targetDevice?: string;
       raw: string;
@@ -263,6 +265,8 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       passcode: remoteParsed.passcode,
       screenshot: remoteParsed.screenshot,
       location: remoteParsed.location,
+      ...(remoteParsed.cameraAction ? { cameraAction: remoteParsed.cameraAction } : {}),
+      ...(remoteParsed.micAction ? { micAction: remoteParsed.micAction } : {}),
       remoteTask: remoteParsed.remoteTask,
       ...(remoteParsed.targetDevice ? { targetDevice: remoteParsed.targetDevice } : {}),
       raw: remoteParsed.raw,

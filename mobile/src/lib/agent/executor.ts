@@ -56,7 +56,13 @@ import { loadRepoRegistry, searchRepoRegistry } from '../repos/githubRegistry';
 import { runVoiceCloneCommand } from '../voice/velvetVoice';
 import { runVisualAgentLoop } from './visualAgent';
 import { executeFastScreenCommand } from './visionGrounding';
-import { loadRemoteBridgeConfig, sendRemoteCommand } from '../remote/remoteBridge';
+import {
+  clearRemoteStreamFlags,
+  loadRemoteBridgeConfig,
+  sendRemoteCommand,
+  startRemoteCameraSession,
+  startRemoteMicSession,
+} from '../remote/remoteBridge';
 import { actionEngine, brainEngine } from '../ultra';
 import {
   consumePendingAntigravityPrompt,
@@ -1010,15 +1016,45 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
             passcode: intent.passcode,
             screenshot: intent.screenshot,
             location: intent.location,
+            ...(intent.cameraAction ? { cameraAction: intent.cameraAction } : {}),
+            ...(intent.micAction ? { micAction: intent.micAction } : {}),
             remoteTask: intent.remoteTask,
             targetDevice: intent.targetDevice,
             raw: intent.raw,
           },
           cfg,
         );
+        if ((intent.cameraAction === 'front' || intent.cameraAction === 'back') && sent.streamKey) {
+          startRemoteCameraSession({
+            relayUrl: cfg.relayUrl,
+            targetDevice: sent.targetDevice,
+            passcode: intent.passcode,
+            commandId: sent.commandId,
+            streamKey: sent.streamKey,
+            lens: intent.cameraAction,
+          });
+        } else if (intent.cameraAction === 'off') {
+          clearRemoteStreamFlags({ camera: true, targetDeviceId: sent.targetDevice.deviceId });
+        }
+        if (intent.micAction === 'on' && sent.streamKey) {
+          startRemoteMicSession({
+            relayUrl: cfg.relayUrl,
+            targetDevice: sent.targetDevice,
+            passcode: intent.passcode,
+            commandId: sent.commandId,
+            streamKey: sent.streamKey,
+          });
+        } else if (intent.micAction === 'off') {
+          clearRemoteStreamFlags({ mic: true, targetDeviceId: sent.targetDevice.deviceId });
+        }
         const parts: string[] = [];
         if (intent.screenshot) parts.push('screenshot');
         if (intent.location) parts.push('location');
+        if (intent.cameraAction === 'front') parts.push('front live camera');
+        else if (intent.cameraAction === 'back') parts.push('live camera');
+        else if (intent.cameraAction === 'off') parts.push('camera off');
+        if (intent.micAction === 'on') parts.push('audio intercom on');
+        else if (intent.micAction === 'off') parts.push('mic off');
         if (intent.remoteTask) parts.push('task');
         return {
           text: `Remote request sent to ${sent.targetDevice.name} (${parts.join(', ') || 'command'}). Waiting for response.`,

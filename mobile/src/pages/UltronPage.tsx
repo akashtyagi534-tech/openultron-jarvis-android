@@ -12,9 +12,11 @@ import { buildVideoPrompt, extractVideoFrames, fileToDataUrl } from '../lib/medi
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
 import { ChatLineContent, PhoneHud, useBack, type Line as HudLine, type PhoneLook, type Sheet } from '../components/PhoneHud';
+import { RemoteStreamViewer } from '../components/RemoteStreamViewer';
 import { RemoteBridge } from '../plugins/remoteBridge';
 import {
   REMOTE_COMMAND_SENT_EVENT,
+  clearRemoteStreamFlags,
   handleIncomingRemoteTask,
   loadRemoteBridgeConfig,
   normalizeImageDataUrl,
@@ -715,6 +717,14 @@ export function UltronPage() {
         if (doneAt > maxAt) maxAt = doneAt;
         const imgUrl = normalizeImageDataUrl(entry.result?.imageBase64);
         const loc = entry.result?.location ?? undefined;
+        if (!entry.result?.ok) {
+          if (entry.cameraAction === 'front' || entry.cameraAction === 'back') {
+            clearRemoteStreamFlags({ camera: true, targetDeviceId: entry.targetDeviceId });
+          }
+          if (entry.micAction === 'on') {
+            clearRemoteStreamFlags({ mic: true, targetDeviceId: entry.targetDeviceId });
+          }
+        }
         say({
           role: 'ultron',
           text: entry.result?.statusText || (entry.result?.ok ? 'Remote command completed.' : 'Remote command declined.'),
@@ -2801,6 +2811,7 @@ export function UltronPage() {
       </header>
 
       <main className="jv-stage">
+        <RemoteStreamViewer />
         <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
           <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
             <h2>Transcript</h2>
