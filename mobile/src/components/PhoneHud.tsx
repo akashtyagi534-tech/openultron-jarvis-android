@@ -297,7 +297,7 @@ export function PhoneHud(p: {
   const busy = phase === 'thinking' || phase === 'speaking';
   const typed = !!p.draft.trim();
   const note = last?.role === 'system' ? last.text : '';
-  const recent = log.slice(-4);
+  const recent = note ? log.slice(0, -1).slice(-4) : log.slice(-4);
   const powerLabel = stats.power == null ? '--' : `${stats.power}%${stats.charging ? '⚡' : ''}`;
   const memPct = stats.memoryPct ?? 0;
   const memLabel = stats.memoryPct == null ? '--' : `${stats.memoryPct}%`;
@@ -528,7 +528,7 @@ export function PhoneHud(p: {
 
       {/* Compact Stage / Transcript */}
       <section className="ph-stage" aria-live="polite">
-        {note && <p className="ph-note">{note}</p>}
+        {note && <p className="ph-note" title={note}>{note}</p>}
         {recent.length > 0 ? (
           <div className="ph-chat" ref={chatRef}>
             {recent.map((l, i) => (
@@ -894,7 +894,8 @@ const CSS = `
 .ph-bubble{flex:none;margin:0;max-width:90%;padding:6px 10px;border-radius:12px;font-size:12.5px;line-height:1.35;overflow-wrap:anywhere;white-space:pre-line}
 .ph-bubble.ph-user{align-self:flex-end;background:color-mix(in srgb,var(--acc) 26%,#041720);border:1px solid color-mix(in srgb,var(--acc) 40%,transparent)}
 .ph-bubble.ph-ultron{align-self:flex-start;background:rgba(5,20,30,.86);border:1px solid color-mix(in srgb,var(--acc) 22%,transparent)}
-.ph-bubble.ph-system,.ph-note{align-self:center;margin:0;padding:4px 8px;border-radius:8px;background:rgba(255,154,46,.12);border:1px solid rgba(255,154,46,.3);font-size:11px;color:#ffd8a8;text-align:center}
+.ph-bubble.ph-system,.ph-note{align-self:center;margin:0;padding:4px 9px;border-radius:8px;background:rgba(255,154,46,.12);border:1px solid rgba(255,154,46,.3);font-size:10.5px;line-height:1.25;color:#ffd8a8;text-align:center;max-width:100%}
+.ph-note{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-overflow:ellipsis;flex:none}
 .ph-confirm{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 12px 6px;padding:8px 10px 8px 12px;border-radius:12px;
   background:rgba(255,154,46,.14);border:1px solid var(--acc2)}
 .ph-confirm b{font-size:12.5px;font-weight:600;color:#fff}

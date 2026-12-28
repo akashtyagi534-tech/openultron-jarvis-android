@@ -22,7 +22,7 @@ export const PROVIDER_503_COOLDOWN_MS = 45_000;
 const brainCooldowns = new Map<string, { until: number; reason: string }>();
 
 const BRAIN_BILLING_RE =
-  /\b(?:insufficient_quota|insufficient\s+credits?|out\s+of\s+credits?|billing|quota\s+exceeded|credit\s+balance|payment\s+required)\b/i;
+  /\b(?:insufficient_quota|insufficient\s+credits?|out\s+of\s+credits?|no\s+credits?(?:\s+remaining)?|credits?\s+remaining|exceeded\s+your\s+current\s+quota|organization\/billing|billing|quota\s+exceeded|credit\s+balance|payment\s+required)\b/i;
 
 export function clearBrainCooldowns(): void {
   brainCooldowns.clear();
@@ -99,9 +99,10 @@ const CLOUDS: Record<Provider, { name: string; base: string; text: string[]; see
     name: 'OpenRouter',
     base: 'https://openrouter.ai/api/v1',
     // Omit reasoning_effort: free Gemma/Nemotron routes reject it with HTTP 400.
+    // Give enough room so free reasoning models don't exhaust a 300-token cap with empty content.
     text: ['openrouter/free', 'google/gemma-4-26b-a4b-it:free'],
     sees: ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'],
-    more: {},
+    more: { max_tokens: 1400 },
   },
   google: {
     name: 'Google',
@@ -246,6 +247,15 @@ export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: stri
 }
 
 // --------------------------------------------------------------------- asking
+function cleanErrDetail(text: string): string {
+  return text
+    .replace(/(?:\s+(?:at|from|via|see))?\s*https?:\/\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*[.,;:]+$/, '')
+    .trim()
+    .slice(0, 160);
+}
+
 function shortErrDetail(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
@@ -256,11 +266,26 @@ function shortErrDetail(raw: string): string {
       j.message ||
       j.detail ||
       '';
-    if (m) return String(m).replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (m) return cleanErrDetail(String(m));
   } catch {
     /* plain text body */
   }
-  return trimmed.replace(/\s+/g, ' ').slice(0, 160);
+  return cleanErrDetail(trimmed);
+}
+
+function extractContentText(content: unknown): string | null {
+  if (typeof content === 'string') return content || null;
+  if (!Array.isArray(content)) return null;
+  const out = content
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+        return (part as { text: string }).text;
+      }
+      return '';
+    })
+    .join('');
+  return out || null;
 }
 
 /** One line of a streamed answer (or a non-streaming JSON response): its text, or null. Throws the service's error. */
@@ -273,10 +298,10 @@ export function sseText(line: string): string | null {
       try {
         const j = JSON.parse(trimmed) as {
           error?: { message?: string };
-          choices?: Array<{ message?: { content?: string }; delta?: { content?: string } }>;
+          choices?: Array<{ message?: { content?: unknown }; delta?: { content?: unknown } }>;
         };
         if (j.error) throw new Error(j.error.message || 'response error');
-        return j.choices?.[0]?.message?.content || j.choices?.[0]?.delta?.content || null;
+        return extractContentText(j.choices?.[0]?.message?.content) || extractContentText(j.choices?.[0]?.delta?.content) || null;
       } catch (e) {
         if (e instanceof SyntaxError) return null;
         throw e;
@@ -291,7 +316,7 @@ export function sseText(line: string): string | null {
     return null; // [DONE], keepalives
   }
   if (j.error) throw new Error(j.error.message || 'stream error');
-  return j.choices?.[0]?.delta?.content || j.choices?.[0]?.message?.content || null;
+  return extractContentText(j.choices?.[0]?.delta?.content) || extractContentText(j.choices?.[0]?.message?.content) || null;
 }
 
 /** Text as the app's own code (BrainPlugin.kt) sends it. */
@@ -389,9 +414,9 @@ export const LIVE_BRAIN_MODEL = 'gemini-3.8-flash';
 export const LIVE_BRAIN_FALLBACK_MODELS = [
   'gemini-3.8-flash',
   'gemini-3.5-flash',
+  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-4-hydrogen',
-  'gemini-2.5-flash',
 ] as const;
 const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_PREFERRED_RANK = [
@@ -536,6 +561,7 @@ async function* answerGroundedGoogle(
   const tried = new Set<string>();
   let discovered = false;
   let lastStatus = '404';
+  let saw503Status = '';
   const baseBody = geminiGroundingBody(messages, image);
 
   try {
@@ -551,12 +577,21 @@ async function* answerGroundedGoogle(
           delete copy.tools;
           return copy;
         })();
-        const r = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.key },
-          body: JSON.stringify(reqBody),
-          signal: both,
-        });
+        let r: Response;
+        try {
+          r = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': route.key },
+            body: JSON.stringify(reqBody),
+            signal: both,
+          });
+        } catch (fetchErr) {
+          if (!signal.aborted && saw503Status) {
+            maybeRecordBrainCooldown('Google', route.key, saw503Status);
+            throw new Error(saw503Status);
+          }
+          throw fetchErr;
+        }
         if (r.ok && r.body) {
           geminiResolvedModelCache.set(ck, {
             model,
@@ -590,11 +625,15 @@ async function* answerGroundedGoogle(
         if (useTools && (r.status === 400 || r.status === 429) && !/api[_\s-]?key/i.test(errText)) {
           continue;
         }
-        // Record cooldown on 401/402/429/503 so subsequent turns skip this key in 0ms.
-        maybeRecordBrainCooldown('Google', route.key, lastStatus);
-        // Auth/quota/overload errors: stop immediately — trying more models won't fix it.
-        if (r.status === 401 || r.status === 402 || r.status === 403 || r.status === 429 || r.status === 503 || (r.status === 400 && /api[_\s-]?key/i.test(errText))) {
+        // Auth/quota errors: stop immediately — trying more models won't fix the key or billing.
+        if (r.status === 401 || r.status === 402 || r.status === 403 || r.status === 429 || (r.status === 400 && /api[_\s-]?key/i.test(errText))) {
+          maybeRecordBrainCooldown('Google', route.key, lastStatus);
           throw new Error(lastStatus);
+        }
+        // 503 high demand is often model-specific — try the next Gemini Flash fallback model first.
+        if (r.status === 503) {
+          if (!saw503Status) saw503Status = lastStatus;
+          break;
         }
         // 404: discover active models once for this key and append any unseen candidates.
         if (r.status === 404 && !discovered) {
@@ -606,10 +645,13 @@ async function* answerGroundedGoogle(
         }
         // Break out of useTools loop and try next model in queue on 404/410/400.
         if (r.status === 404 || r.status === 410 || r.status === 400) break;
+        maybeRecordBrainCooldown('Google', route.key, lastStatus);
         throw new Error(lastStatus);
       }
     }
-    throw new Error(lastStatus);
+    const finalStatus = saw503Status && /^404\b/.test(lastStatus) ? saw503Status : lastStatus;
+    maybeRecordBrainCooldown('Google', route.key, finalStatus);
+    throw new Error(finalStatus);
   } finally {
     clearTimeout(timer);
   }
@@ -844,7 +886,7 @@ export function why(name: string, e: unknown): string {
   const m = String((e as Error)?.message ?? e).trim();
   const parsed = /^(\d{3})(?::\s*(.+))?$/.exec(m);
   const code = parsed?.[1] ?? '';
-  const detail = parsed?.[2]?.trim() ?? '';
+  const detail = parsed?.[2] ? cleanErrDetail(parsed[2]) : '';
   const suffix = detail ? `: ${detail.slice(0, 140)}` : '';
   const isKeyErr = /api[_\s-]?key|invalid.*key|unauthorized|auth/i.test(detail);
 
@@ -872,6 +914,62 @@ export function why(name: string, e: unknown): string {
   if ((code && /^5\d\d$/.test(code)) || /slow|Timeout/i.test(m)) return `${name} is busy right now${code ? ` (${code})` : ''}${suffix}. Try again in a moment.`;
   if (/fetch|network|UnknownHost|Connect|Socket/i.test(m)) return `${name} can’t be reached. Check your internet.`;
   return m.startsWith(name) ? m : `${name} didn’t answer (${m}).`;
+}
+
+/** Condense one or more provider failure messages into a compact HUD toast without raw URLs. */
+export function compactBrainReasons(reasons: string[]): string {
+  const unique = [...new Set(reasons.map((r) => r.trim()).filter(Boolean))];
+  if (!unique.length) return '';
+  const providerTags = new Map<string, { tag: string; rank: number }>();
+  const extras: string[] = [];
+  const providerRe = /^(Groq|Google|OpenRouter|NVIDIA|Claude|OpenAI|Gemma|Your AI|Your PC’s AI)\b(.*)$/i;
+
+  for (const r of unique) {
+    const clean = r.replace(/(?:\s+(?:at|from|via|see))?\s*https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+    const m = providerRe.exec(clean);
+    if (!m) {
+      extras.push(clean.slice(0, 80));
+      continue;
+    }
+    const name = m[1];
+    let tag = 'error';
+    let rank = 1;
+    if (BRAIN_BILLING_RE.test(clean) || /\b402\b/.test(clean) || /enough credits/i.test(clean)) {
+      tag = 'no credits';
+      rank = 5;
+    } else if (/invalid.*key|didn’t accept the key|\b40[13]\b/i.test(clean)) {
+      tag = 'bad key';
+      rank = 5;
+    } else if (/\b429\b|rate limit|limit is used up/i.test(clean)) {
+      tag = '429 limit';
+      rank = 4;
+    } else if (/\b503\b|high demand|cooling down after high demand/i.test(clean)) {
+      tag = '503 busy';
+      rank = 3;
+    } else if (/\b5\d\d\b|busy right now|slow|timeout/i.test(clean)) {
+      const code = /\b(5\d\d)\b/.exec(clean)?.[1];
+      tag = code ? `${code} busy` : 'timeout';
+      rank = 3;
+    } else if (/internet|can’t be reached/i.test(clean)) {
+      tag = 'offline';
+      rank = 4;
+    } else if (/\b404\b|\b410\b/.test(clean)) {
+      tag = 'model 404';
+      rank = 3;
+    } else if (/\bempty\b|khali jawab/i.test(clean)) {
+      tag = 'empty';
+      rank = 2;
+    }
+    const prev = providerTags.get(name);
+    if (!prev || rank > prev.rank) providerTags.set(name, { tag, rank });
+  }
+
+  const parts = [...providerTags.entries()].map(([name, { tag }]) => `${name} (${tag})`);
+  if (parts.length) {
+    const core = `AI unavailable: ${parts.join(' · ')}`;
+    return extras.length ? `${core} · ${extras[0]}` : `${core} — Settings → AI Keys`;
+  }
+  return extras.join(' · ');
 }
 
 /** Try a new key with a tiny question. Returns '' when it works, else what to do. */

@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, clearBrainCooldowns, clearGeminiModelCache, clearLastBrainFailure, copyPcKeys, GEMINI_SAFETY_SETTINGS_BLOCK_NONE, geminiGroundingBody, geminiSseText, gemmaArgs, getLastBrainFailure, isBrainProviderCooling, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, PATIENCE, pcKeys, raceAnswers, routes, sseText, TOTAL_TURN_TIMEOUT_MS, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, clearBrainCooldowns, clearGeminiModelCache, clearLastBrainFailure, compactBrainReasons, copyPcKeys, GEMINI_SAFETY_SETTINGS_BLOCK_NONE, geminiGroundingBody, geminiSseText, gemmaArgs, getBrainCooldownReason, getLastBrainFailure, isBrainProviderCooling, keyOwner, LIVE_BRAIN_MODEL, LIVE_BRAIN_SYSTEM, PATIENCE, pcKeys, raceAnswers, routes, sseText, TOTAL_TURN_TIMEOUT_MS, tryKey, warmGemma, why, type Route } from './brain';
 import { instantGreetingReply, isInstantGreetingText, parseCommand } from './voice/commands';
 import { loadLink } from './phone';
 import { saveExtendedPrefs } from './jarvis-prefs';
@@ -444,5 +444,84 @@ describe('Live Brain (Gemini 2.5 Flash + Google Search grounding)', () => {
     await expect(all(gOnly)).rejects.toThrow('cooling down');
     clearBrainCooldowns();
     saveExtendedPrefs({ customSystemPrompt: '', openRouterModel: '', preferOpenRouter: false });
+  });
+
+  it('falls back across Gemini models on 503, cools OpenAI "no credits remaining" for 15m, handles OpenRouter max_tokens & array content, and compacts error toasts', async () => {
+    clearGeminiModelCache();
+    clearBrainCooldowns();
+
+    // 1. Google 503 on primary model falls back to next Flash model without cooling down the key.
+    const gRoute = routes({ ...link, google: GO }, {}, ask, null, false)[0];
+    const hitModels: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const m = /models\/([^:]+):/.exec(url)?.[1] ?? '';
+        hitModels.push(m);
+        if (m === 'gemini-3.8-flash') {
+          return new Response(
+            JSON.stringify({ error: { message: 'This model is currently experiencing high demand.' } }),
+            { status: 503 },
+          );
+        }
+        return new Response(
+          `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Fallback Flash OK!' }] } }] })}\n\n`,
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }),
+    );
+    expect(await all(gRoute)).toBe('Fallback Flash OK!');
+    expect(hitModels).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash']);
+    expect(isBrainProviderCooling('Google', GO)).toBe(false);
+
+    // 2. OpenAI 429 "no credits remaining" gets billing (402) 15-min cooldown and strips raw URLs.
+    const oaRoute = routes({ ...link, openai: OA, paid: 'openai' }, {}, ask, null, false)[0];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              message:
+                'You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.',
+            },
+          }),
+          { status: 429 },
+        ),
+      ),
+    );
+    await expect(all(oaRoute)).rejects.toThrow(/no credits remaining/i);
+    expect(getBrainCooldownReason('OpenAI', OA)).toMatch(/^402: insufficient credits/);
+    expect(why('OpenAI', new Error('429: You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.'))).not.toMatch(/https?:\/\//);
+
+    // 3. OpenRouter overrides 300-token cap to 1400 so reasoning models don't emit empty content, and extracts array content parts.
+    const orRoute = routes({ ...link, openrouter: OR }, {}, ask, null, false, { max_tokens: 300 })[0];
+    expect('body' in orRoute && orRoute.body.max_tokens).toBe(1400);
+    expect(sseText(`data: ${JSON.stringify({ choices: [{ delta: { content: [{ type: 'text', text: 'Part A' }, { type: 'text', text: ' + B' }] } }] })}`)).toBe('Part A + B');
+
+    // 4. Google 503 followed by AbortError preserves 503 cooldown instead of reporting generic slow timeout.
+    clearGeminiModelCache();
+    clearBrainCooldowns();
+    let callN = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        callN += 1;
+        if (callN === 1) return new Response('high demand', { status: 503 });
+        throw new DOMException('aborted', 'AbortError');
+      }),
+    );
+    await expect(all(gRoute)).rejects.toThrow(/^503/);
+    expect(isBrainProviderCooling('Google', GO)).toBe(true);
+
+    // 5. compactBrainReasons collapses duplicates & verbose billing URLs into one compact HUD line.
+    const toast = compactBrainReasons([
+      'OpenAI refused (429): You have no credits remaining. Add credits at https://platform.openai.com/settings/organization/billing/.',
+      'Google is busy right now (503): This model is currently experiencing high demand. Please try again later.. Try again in a moment.',
+      'OpenRouter didn’t answer (empty).',
+      'OpenRouter didn’t answer (empty).',
+    ]);
+    expect(toast).toBe('AI unavailable: OpenAI (no credits) · Google (503 busy) · OpenRouter (empty) — Settings → AI Keys');
+    expect(toast).not.toMatch(/https?:\/\//);
   });
 });

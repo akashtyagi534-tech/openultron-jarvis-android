@@ -71,7 +71,7 @@ import { AI_KEYS_EVENT, loadPool } from '../lib/ai/router';
 import { checkCloudLink } from '../lib/linkStatus';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
-import { cloudNames, forgetPcKeys, gemmaState, pcKeys, raceAnswers, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
+import { cloudNames, compactBrainReasons, forgetPcKeys, gemmaState, pcKeys, raceAnswers, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
@@ -1623,7 +1623,7 @@ export function UltronPage() {
       }
       if (image && reasons.length && !loadLink().google) reasons.push('A free Google key helps with photos: Settings, Set up Ultron’s brain.');
       if (alone.length && !full)
-        setLog((l) => [...l.slice(0, -1), { role: 'system', text: [...new Set(reasons)].join(' ') }, l[l.length - 1]]);
+        setLog((l) => [...l.slice(0, -1), { role: 'system', text: compactBrainReasons(reasons) || 'AI unavailable — check Settings → AI Keys.' }, l[l.length - 1]]);
       if (!full && runId === runIdRef.current) {
         // An empty answer means the server heard Ultron's own voice (from this or the
         // desktop app) and dropped it: take the misheard line back out, quietly.
