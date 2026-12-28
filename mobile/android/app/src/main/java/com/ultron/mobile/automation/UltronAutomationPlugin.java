@@ -898,6 +898,72 @@ public class UltronAutomationPlugin extends Plugin {
         });
     }
 
+    /** ARTEMIS index-first tap with dynamic XML lookup and pixel gesture fallback. */
+    @PluginMethod
+    public void clickNodeByIndex(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final int idx = call.getInt("idx", -1);
+        final int x = call.getInt("x") != null ? call.getInt("x") : -1;
+        final int y = call.getInt("y") != null ? call.getInt("y") : -1;
+        if (idx < 0 && (x < 0 || y < 0)) {
+            call.reject("Give idx or fallback x/y coordinates.");
+            return;
+        }
+        call.setKeepAlive(true);
+        worker.execute(() -> {
+            try {
+                JSONObject res = svc.clickNodeByIndex(idx, x, y);
+                JSObject ret = JSObject.fromJSONObject(res);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? "Index tap failed." : e.getMessage());
+            }
+        });
+    }
+
+    /** Atomic indexed UI hierarchy tree + live screenshot capture (ARTEMIS Flash snapshot). */
+    @PluginMethod
+    public void captureIndexedSnapshot(PluginCall call) {
+        final UltronAccessibilityService svc = needAccessibility(call);
+        if (svc == null) return;
+        final int maxWidth = call.getInt("maxWidth", 720);
+        final int quality = call.getInt("quality", 64);
+        final JSONArray nodes = svc.getStructuredScreenNodes();
+        final String pkg = svc.activePackage();
+        call.setKeepAlive(true);
+        svc.captureScreenBase64(maxWidth, quality, new UltronAccessibilityService.ScreenshotResultCallback() {
+            @Override
+            public void onSuccess(String dataUrl, int width, int height, int screenWidth, int screenHeight) {
+                JSObject ret = new JSObject();
+                ret.put("nodes", nodes);
+                ret.put("pkg", pkg == null ? "" : pkg);
+                ret.put("image", dataUrl);
+                ret.put("width", width);
+                ret.put("height", height);
+                ret.put("screenWidth", screenWidth);
+                ret.put("screenHeight", screenHeight);
+                ret.put("timestamp", System.currentTimeMillis());
+                call.resolve(ret);
+            }
+
+            @Override
+            public void onFailure(String reason) {
+                JSObject ret = new JSObject();
+                ret.put("nodes", nodes);
+                ret.put("pkg", pkg == null ? "" : pkg);
+                ret.put("image", "");
+                ret.put("width", 0);
+                ret.put("height", 0);
+                ret.put("screenWidth", svc.getResources().getDisplayMetrics().widthPixels);
+                ret.put("screenHeight", svc.getResources().getDisplayMetrics().heightPixels);
+                ret.put("screenshotError", reason);
+                ret.put("timestamp", System.currentTimeMillis());
+                call.resolve(ret);
+            }
+        });
+    }
+
     /** ARTEMIS click_sequence: 2-3+ rapid back-to-back taps (120-250ms spacing) for transient UI. */
     @PluginMethod
     public void clickSequence(PluginCall call) {

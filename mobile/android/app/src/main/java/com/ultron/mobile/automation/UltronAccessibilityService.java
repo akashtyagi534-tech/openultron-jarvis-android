@@ -21,6 +21,7 @@ import android.util.Base64;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -29,10 +30,12 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -813,8 +816,8 @@ public class UltronAccessibilityService extends AccessibilityService {
         return dot >= 0 && dot + 1 < s.length() ? s.substring(dot + 1) : s;
     }
 
-    private void collectCompactVisible(AccessibilityNodeInfo n, List<JSONObject> out, int screenW, int screenH, int depth) {
-        if (n == null || depth > 40 || out.size() >= 220) return;
+    private void collectCompactVisible(AccessibilityNodeInfo n, List<JSONObject> out, Set<String> seen, int screenW, int screenH, int depth) {
+        if (n == null || depth > 45 || out.size() >= 260) return;
         try {
             if (n.isVisibleToUser()) {
                 Rect r = new Rect();
@@ -824,25 +827,45 @@ public class UltronAccessibilityService extends AccessibilityService {
                         && r.left < screenW && r.top < screenH;
                 String text = n.getText() == null ? "" : n.getText().toString().trim();
                 String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim();
-                boolean keep = inBounds && (!text.isEmpty() || !desc.isEmpty() || n.isEditable());
+                String resId = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().trim();
+                boolean clickable = n.isClickable();
+                boolean editable = n.isEditable();
+                boolean scrollable = n.isScrollable();
+                boolean keep = inBounds && (
+                        !text.isEmpty() || !desc.isEmpty() || editable
+                                || (clickable && !resId.isEmpty())
+                );
                 if (keep) {
-                    JSONObject o = new JSONObject();
-                    o.put("text", text.length() > 120 ? text.substring(0, 120) : text);
-                    o.put("desc", desc.length() > 120 ? desc.substring(0, 120) : desc);
-                    o.put("cls", shortClassName(n.getClassName()));
-                    JSONArray bounds = new JSONArray();
-                    bounds.put(Math.max(0, r.left));
-                    bounds.put(Math.max(0, r.top));
-                    bounds.put(Math.min(screenW, r.right));
-                    bounds.put(Math.min(screenH, r.bottom));
-                    o.put("bounds", bounds);
-                    o.put("cx", Math.max(0, Math.min(screenW, r.centerX())));
-                    o.put("cy", Math.max(0, Math.min(screenH, r.centerY())));
-                    out.add(o);
+                    int left = Math.max(0, r.left);
+                    int top = Math.max(0, r.top);
+                    int right = Math.min(screenW, r.right);
+                    int bottom = Math.min(screenH, r.bottom);
+                    String shortCls = shortClassName(n.getClassName());
+                    String dedupeKey = shortCls + "|" + text + "|" + desc + "|" + resId + "|" + left + "," + top + "," + right + "," + bottom;
+                    if (seen.add(dedupeKey)) {
+                        JSONObject o = new JSONObject();
+                        o.put("text", text.length() > 120 ? text.substring(0, 120) : text);
+                        o.put("desc", desc.length() > 120 ? desc.substring(0, 120) : desc);
+                        o.put("cls", shortCls);
+                        o.put("resourceId", resId.length() > 120 ? resId.substring(0, 120) : resId);
+                        o.put("clickable", clickable);
+                        o.put("editable", editable);
+                        o.put("scrollable", scrollable);
+                        o.put("enabled", n.isEnabled());
+                        JSONArray bounds = new JSONArray();
+                        bounds.put(left);
+                        bounds.put(top);
+                        bounds.put(right);
+                        bounds.put(bottom);
+                        o.put("bounds", bounds);
+                        o.put("cx", Math.max(0, Math.min(screenW, r.centerX())));
+                        o.put("cy", Math.max(0, Math.min(screenH, r.centerY())));
+                        out.add(o);
+                    }
                 }
             }
             for (int i = 0; i < n.getChildCount(); i++) {
-                collectCompactVisible(n.getChild(i), out, screenW, screenH, depth + 1);
+                collectCompactVisible(n.getChild(i), out, seen, screenW, screenH, depth + 1);
             }
         } catch (Exception ignored) {
             // Node may vanish mid-traversal.
@@ -850,17 +873,34 @@ public class UltronAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Compact JSON list of visible screen nodes sorted top-to-bottom (row index `idx`,
-     * left-to-right tie-break). Drops empty/invisible noise to keep Vision prompts tiny.
+     * Compact JSON list of visible screen nodes across active windows (dialogs,
+     * app UI, IME overlays — ARTEMIS HierarchyDumper pattern), sorted top-to-bottom
+     * with stable `idx`, `resourceId`, `clickable`, `editable`, `scrollable`, and bounds.
      */
     public JSONArray getStructuredScreenNodes() {
         JSONArray result = new JSONArray();
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return result;
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int screenH = getResources().getDisplayMetrics().heightPixels;
         List<JSONObject> raw = new ArrayList<>();
-        collectCompactVisible(root, raw, screenW, screenH, 0);
+        Set<String> seen = new HashSet<>();
+
+        List<AccessibilityWindowInfo> windows = null;
+        try {
+            windows = getWindows();
+        } catch (Exception ignored) {
+        }
+        if (windows != null && !windows.isEmpty()) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) continue;
+                AccessibilityNodeInfo wRoot = win.getRoot();
+                if (wRoot != null) collectCompactVisible(wRoot, raw, seen, screenW, screenH, 0);
+            }
+        }
+        if (raw.isEmpty()) {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) collectCompactVisible(root, raw, seen, screenW, screenH, 0);
+        }
+
         Collections.sort(raw, (a, b) -> {
             JSONArray ba = a.optJSONArray("bounds");
             JSONArray bb = b.optJSONArray("bounds");
@@ -881,6 +921,86 @@ public class UltronAccessibilityService extends AccessibilityService {
             }
         }
         return result;
+    }
+
+    /**
+     * Dynamic-first, coordinate-fallback targeting by structured UI tree index
+     * (`idx`). Resolves the live node's `resourceId`/`text` via `tapWithFallback`
+     * first, then falls back to exact pixel `dispatchGesture` at node center or
+     * caller-provided `(fallbackX, fallbackY)`.
+     */
+    public JSONObject clickNodeByIndex(int idx, int fallbackX, int fallbackY) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONArray nodes = getStructuredScreenNodes();
+            JSONObject match = null;
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject item = nodes.optJSONObject(i);
+                if (item != null && item.optInt("idx", -1) == idx) {
+                    match = item;
+                    break;
+                }
+            }
+            if (match != null) {
+                String resId = match.optString("resourceId", "").trim();
+                String text = match.optString("text", "").trim();
+                if (text.isEmpty()) text = match.optString("desc", "").trim();
+                int cx = match.optInt("cx", fallbackX);
+                int cy = match.optInt("cy", fallbackY);
+                if (!resId.isEmpty() || !text.isEmpty()) {
+                    JSONObject res = tapWithFallback(text, resId, cx, cy);
+                    if (res != null && res.optBoolean("ok", false)) {
+                        res.put("idx", idx);
+                        res.put("x", cx);
+                        res.put("y", cy);
+                        return res;
+                    }
+                }
+                if (cx >= 0 && cy >= 0) {
+                    boolean ok = tapAt(cx, cy);
+                    out.put("ok", ok);
+                    out.put("via", ok ? "coordinate_node_center" : "none");
+                    out.put("idx", idx);
+                    out.put("x", cx);
+                    out.put("y", cy);
+                    if (!ok) {
+                        recordNativeIncident("click_index[" + idx + "]", text.isEmpty() ? resId : text,
+                                "Center gesture dispatch failed.", "exec_error", "coordinate");
+                        out.put("incident", getLastIncident());
+                    }
+                    return out;
+                }
+            }
+            if (fallbackX >= 0 && fallbackY >= 0) {
+                boolean ok = tapAt(fallbackX, fallbackY);
+                out.put("ok", ok);
+                out.put("via", ok ? "coordinate_fallback" : "none");
+                out.put("idx", idx);
+                out.put("x", fallbackX);
+                out.put("y", fallbackY);
+                out.put("staleIndex", true);
+                if (!ok) {
+                    recordNativeIncident("click_index[" + idx + "]", "(" + fallbackX + "," + fallbackY + ")",
+                            "Index stale and coordinate fallback failed.", "exec_error", "coordinate");
+                    out.put("incident", getLastIncident());
+                }
+                return out;
+            }
+            recordNativeIncident("click_index[" + idx + "]", "idx:" + idx,
+                    "Node index not found in live UI tree and no fallback coordinates supplied.", "not_found", "index");
+            out.put("ok", false);
+            out.put("via", "none");
+            out.put("reason", "Node index not found.");
+            out.put("incident", getLastIncident());
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("via", "none");
+                out.put("reason", e.getMessage() == null ? "Index click failed." : e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 
     /**
@@ -1416,12 +1536,16 @@ public class UltronAccessibilityService extends AccessibilityService {
                             "Missing swipe coordinates.", "exec_error", "coordinate");
                 }
             } else {
-                // Default: tap (XML-first if text/viewId provided, coordinate fallback otherwise).
+                // Default: tap (index-first -> XML-first -> coordinate fallback).
+                int idx = act.has("idx") ? act.optInt("idx", -1) : -1;
                 String text = act.optString("text", "");
                 String viewId = act.optString("viewId", "");
                 int x = act.has("x") ? act.optInt("x", -1) : -1;
                 int y = act.has("y") ? act.optInt("y", -1) : -1;
-                if (!text.isEmpty() || !viewId.isEmpty()) {
+                if (idx >= 0) {
+                    JSONObject idxRes = clickNodeByIndex(idx, x, y);
+                    ok = idxRes != null && idxRes.optBoolean("ok", false);
+                } else if (!text.isEmpty() || !viewId.isEmpty()) {
                     JSONObject tapRes = tapWithFallback(text, viewId, x, y);
                     ok = tapRes != null && tapRes.optBoolean("ok", false);
                 } else if (x >= 0 && y >= 0) {
@@ -1471,6 +1595,7 @@ public class UltronAccessibilityService extends AccessibilityService {
                 try {
                     JSONObject a = new JSONObject();
                     a.put("type", "tap");
+                    if (p.has("idx")) a.put("idx", p.optInt("idx", -1));
                     if (p.has("x")) a.put("x", p.optInt("x", -1));
                     if (p.has("y")) a.put("y", p.optInt("y", -1));
                     if (p.has("text")) a.put("text", p.optString("text", ""));

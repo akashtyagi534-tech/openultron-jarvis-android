@@ -7,9 +7,16 @@ import {
   type GoalPlanStep,
   type TaskEngineState,
 } from '../lib/ultra/engines/brainEngine';
+import {
+  clearFlashAgentState,
+  stopFlashAgent,
+  subscribeFlashAgent,
+  type FlashAgentState,
+} from '../lib/agent/flashAgent';
 
 export type AutonomousTaskCardProps = {
   initialState?: TaskEngineState;
+  initialFlashState?: FlashAgentState;
 };
 
 function stepDot(status: GoalPlanStep['status']) {
@@ -22,17 +29,79 @@ function stepDot(status: GoalPlanStep['status']) {
 /**
  * Compact live progress & structured Task Report card for the Autonomous Task Engine.
  */
-export function AutonomousTaskCard({ initialState }: AutonomousTaskCardProps) {
+export function AutonomousTaskCard({ initialState, initialFlashState }: AutonomousTaskCardProps) {
   const [state, setState] = useState<TaskEngineState | null>(initialState ?? null);
+  const [flash, setFlash] = useState<FlashAgentState | null>(initialFlashState ?? null);
 
   useEffect(() => {
     if (initialState) return;
     return subscribeTaskEngine(setState);
   }, [initialState]);
 
-  if (!state || (state.phase === 'idle' && !state.running && !state.report)) {
+  useEffect(() => {
+    if (initialFlashState) return;
+    return subscribeFlashAgent(setFlash);
+  }, [initialFlashState]);
+
+  const showFlash = Boolean(flash && (flash.running || flash.phase !== 'idle'));
+  const showTask = Boolean(state && (state.phase !== 'idle' || state.running || state.report));
+
+  if (!showFlash && !showTask) {
     return null;
   }
+
+  if (showFlash && flash) {
+    const flashHeader = flash.running
+      ? `Flash ${flash.elapsedLabel} · Step ${Math.max(1, flash.step)}/${flash.maxSteps}`
+      : flash.phase === 'stopped'
+        ? `Flash Stopped (${flash.elapsedLabel})`
+        : flash.phase === 'paused_safety'
+          ? `Flash Paused — Confirmation Needed`
+          : `Flash Done (${flash.elapsedLabel})`;
+
+    return (
+      <section
+        className={`atc-card ${flash.running ? 'atc-running' : 'atc-done'}`}
+        aria-label="Live autonomous Flash execution"
+        aria-live="polite"
+      >
+        <style>{ATC_CSS}</style>
+        <div className="atc-head">
+          <div className="atc-title">
+            <b>{flashHeader}</b>
+            <small>{flash.goal}</small>
+          </div>
+          {flash.running ? (
+            <button type="button" className="atc-stop" onClick={stopFlashAgent}>
+              <Square size={10} fill="currentColor" aria-hidden /> Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="atc-close"
+              aria-label="Dismiss Flash execution card"
+              onClick={clearFlashAgentState}
+            >
+              <X size={13} aria-hidden />
+            </button>
+          )}
+        </div>
+        <div className="atc-step">
+          <span className="atc-icon">{stepDot(flash.running ? 'running' : flash.phase === 'failed' ? 'failed' : 'done')}</span>
+          <span className="atc-step-body">
+            <b>
+              {flash.lastAction || 'Ready'}
+              {flash.target ? ` → ${flash.target}` : ''}
+            </b>
+            {flash.summary && <small>{flash.summary}</small>}
+            {flash.lastIncident && <small style={{ color: '#ffcf86' }}>Recovery: {flash.lastIncident}</small>}
+          </span>
+        </div>
+      </section>
+    );
+  }
+
+  if (!state) return null;
 
   const headerLabel = state.running
     ? state.totalSteps > 0

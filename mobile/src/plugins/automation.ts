@@ -74,9 +74,26 @@ export type StructuredScreenNode = {
   text: string;
   desc: string;
   cls: string;
+  resourceId?: string;
+  clickable?: boolean;
+  editable?: boolean;
+  scrollable?: boolean;
+  enabled?: boolean;
   bounds: [number, number, number, number];
   cx: number;
   cy: number;
+};
+
+export type IndexedSnapshotResult = {
+  nodes: StructuredScreenNode[];
+  pkg: string;
+  image: string;
+  width: number;
+  height: number;
+  screenWidth: number;
+  screenHeight: number;
+  screenshotError?: string;
+  timestamp: number;
 };
 
 export type StructuredScreenResult = {
@@ -157,15 +174,16 @@ export type TapFallbackResult = {
 };
 
 export type ClickSequencePoint = {
-  x: number;
-  y: number;
+  idx?: number;
+  x?: number;
+  y?: number;
   text?: string;
   viewId?: string;
   delayMs?: number;
 };
 
 export type BurstAction =
-  | { type: 'tap'; x?: number; y?: number; text?: string; viewId?: string; delayMs?: number }
+  | { type: 'tap'; idx?: number; x?: number; y?: number; text?: string; viewId?: string; delayMs?: number }
   | { type: 'swipe'; x1: number; y1: number; x2: number; y2: number; durationMs?: number; delayMs?: number }
   | { type: 'wait'; delayMs: number };
 
@@ -221,6 +239,8 @@ export interface UltronAutomationPlugin {
   /** XML-first tap with PortalSafetyGuard pre-check, optional spatial position, and coordinate fallback. */
   tapWithFallback?(options: { text?: string; viewId?: string; position?: 'left' | 'right' | 'top' | 'bottom' | 'second'; x?: number; y?: number }): Promise<TapFallbackResult>;
   /** Execute 2–3+ back-to-back taps/swipes (120–250ms spacing) for transient UI controls without an LLM round-trip. */
+  clickNodeByIndex?(options: { idx: number; x?: number; y?: number }): Promise<ClickNodeResult>;
+  captureIndexedSnapshot?(options?: { maxWidth?: number; quality?: number }): Promise<IndexedSnapshotResult>;
   clickSequence?(options: { points: ClickSequencePoint[]; delayMs?: number }): Promise<ActionBurstResult>;
   runActionBurst?(options: { actions: BurstAction[]; delayMs?: number }): Promise<ActionBurstResult>;
   /** Latest native execution incident (cleared automatically when a subsequent action succeeds). */
