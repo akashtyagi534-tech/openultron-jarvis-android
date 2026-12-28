@@ -3,9 +3,9 @@
  * Jarvis dashboard sheet (PhoneHud). Works through a window event so the two
  * components don't need to know about each other.
  */
-export type JarvisTab = 'voice' | 'agents' | 'routines' | 'brain' | 'apps' | 'device' | 'intel' | 'personal' | 'security' | 'ecosystem' | 'upgrade' | 'settings';
+export type JarvisTab = 'voice' | 'agents' | 'leads' | 'routines' | 'brain' | 'apps' | 'device' | 'intel' | 'personal' | 'security' | 'ecosystem' | 'upgrade' | 'settings';
 
-export const JARVIS_TAB_IDS: JarvisTab[] = ['voice', 'agents', 'routines', 'brain', 'apps', 'device', 'intel', 'personal', 'security', 'ecosystem', 'upgrade', 'settings'];
+export const JARVIS_TAB_IDS: JarvisTab[] = ['voice', 'agents', 'leads', 'routines', 'brain', 'apps', 'device', 'intel', 'personal', 'security', 'ecosystem', 'upgrade', 'settings'];
 
 export const isJarvisTab = (v: unknown): v is JarvisTab =>
   typeof v === 'string' && (JARVIS_TAB_IDS as string[]).includes(v);
@@ -38,17 +38,15 @@ export function onOrbVoice(fn: () => void): () => void {
 }
 
 export type WarRoomLaunchDetail = {
-  subTab?: 'meet' | 'team' | 'board' | 'pipeline' | 'world';
-  autoStart?: 'standup' | 'cocreate';
+  subTab?: 'team' | 'leads' | 'pipeline';
   topic?: string;
   agents?: string[];
   format?: 'song' | 'poem' | 'script' | 'story';
 };
 
 export const WAR_ROOM_OPEN_EVENT = 'ultron:open-war-room';
-export const JOIN_WAR_ROOM_EVENT = 'ultron:join-war-room';
 
-export function openWarRoom(detail: WarRoomLaunchDetail = { subTab: 'meet' }): void {
+export function openWarRoom(detail: WarRoomLaunchDetail = { subTab: 'team' }): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent<WarRoomLaunchDetail>(WAR_ROOM_OPEN_EVENT, { detail }));
 }

@@ -26,12 +26,6 @@ import {
   syncNativeRemoteBridge,
 } from '../lib/remote/remoteBridge';
 import { AgentsPipelineTab, type AgentsSubTab } from '../components/AgentsPipelineTab';
-import {
-  VIRTUAL_WORLD_LOCK_EVENT,
-  isWorldUnlocked,
-  setWorldUnlocked,
-  tryUnlockWorld,
-} from '../lib/world/engine';
 import { RoutinesTab } from '../components/RoutinesTab';
 import { MobileAdvancedExtras, MobileExtras } from '../components/MobileExtras';
 import { GitHubRepoRegistryDialog, OPEN_REPO_DIALOG_EVENT } from '../components/GitHubRepoRegistryDialog';
@@ -40,7 +34,7 @@ import { AutoUpdatePrompt } from '../components/AutoUpdatePrompt';
 import { triggerUpdateCheck } from '../lib/updater';
 import { StudioPanel } from '../components/StudioPanel';
 import { SuperAgent } from '../components/SuperAgent';
-import { JOIN_WAR_ROOM_EVENT, WAR_ROOM_OPEN_EVENT, onOpenJarvis, onOrbVoice, type JarvisTab, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
+import { WAR_ROOM_OPEN_EVENT, onOpenJarvis, onOrbVoice, type JarvisTab, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
 import { UltronAutomation, type TargetApp } from '../plugins/automation';
 import { JarvisRoutines } from '../plugins/routines';
 import { cleanSpokenReply, voiceLoop } from '../lib/voice/loop';
@@ -323,18 +317,6 @@ export function UltronPage() {
   const [accessibilityLive, setAccessibilityLive] = useState(false);
   const bgBusyRef = useRef(false);
   const [agentsSubTab, setAgentsSubTab] = useState<AgentsSubTab>('agents');
-  const [worldUnlocked, setWorldUnlockedState] = useState<boolean>(false);
-  useEffect(() => {
-    setWorldUnlockedState(isWorldUnlocked());
-    const syncWorldLock = () => {
-      const unlocked = isWorldUnlocked();
-      setWorldUnlockedState(unlocked);
-      if (!unlocked) setAgentsSubTab((cur) => (cur === 'world' ? 'agents' : cur));
-    };
-    window.addEventListener(VIRTUAL_WORLD_LOCK_EVENT, syncWorldLock);
-    return () => window.removeEventListener(VIRTUAL_WORLD_LOCK_EVENT, syncWorldLock);
-  }, []);
-  const [autoStartMeet, setAutoStartMeet] = useState<'standup' | 'cocreate' | null>(null);
   const [extPrefs, setExtPrefs] = useState<ExtendedJarvisPrefs>(loadExtendedPrefs);
   useEffect(() => {
     const sync = () => setJp(loadJarvisSettings());
@@ -1133,16 +1115,6 @@ export function UltronPage() {
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
     async (rawText: string, spoken = false) => {
-      // Secret memory-only unlock trigger for Virtual World when active agent is Hacker.
-      // Intercepts before chat log, TTS, autocorrect, or any AI provider call.
-      if (tryUnlockWorld(rawText, getActiveAgentId())) {
-        setDraft('');
-        setWorldUnlockedState(true);
-        setAgentsSubTab('world');
-        setSheet('agents');
-        abortRef.current = null;
-        return;
-      }
       // Levenshtein transcript middleware: normalise STT typos / known entities
       // before instant commands, pending confirmation and intent parsing.
       const text = autocorrectTranscriptText(rawText).trim();
@@ -2044,13 +2016,6 @@ export function UltronPage() {
   const ask = (t: string) => {
     const text = t.trim();
     if (!text) return;
-    if (tryUnlockWorld(text, getActiveAgentId())) {
-      setDraft('');
-      setWorldUnlockedState(true);
-      setAgentsSubTab('world');
-      setSheet('agents');
-      return;
-    }
     const key = text.toLowerCase().replace(/\s+/g, ' ');
     const prev = lastRequestRef.current;
     if (prev.text === key && Date.now() - prev.at < 1500) return;
@@ -2154,8 +2119,7 @@ export function UltronPage() {
     };
     const sub = JarvisRoutines.addListener('routineFire', (ev) => {
       if (ev.joinWarRoom) {
-        setAgentsSubTab('meet');
-        setAutoStartMeet('standup');
+        setAgentsSubTab('team');
         setSheet('agents');
         return;
       }
@@ -2164,8 +2128,7 @@ export function UltronPage() {
     void JarvisRoutines.consumePending()
       .then(async (r) => {
         if (r?.joinWarRoom) {
-          setAgentsSubTab('meet');
-          setAutoStartMeet('standup');
+          setAgentsSubTab('team');
           setSheet('agents');
           return;
         }
@@ -2175,24 +2138,15 @@ export function UltronPage() {
         if (found?.command) fireCommand(found.command);
       })
       .catch(() => undefined);
-    const onJoinWarRoom = () => {
-      setAgentsSubTab('meet');
-      setAutoStartMeet('standup');
-      setSheet('agents');
-    };
     const onOpenWarRoomEv = (e: Event) => {
       const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
-      if (detail?.subTab === 'world' && !isWorldUnlocked()) return;
       setAgentsSubTab(
-        detail?.subTab === 'board'
-          ? 'board'
-          : detail?.subTab === 'world'
-            ? 'world'
-            : detail?.subTab === 'pipeline'
-              ? 'agents'
-              : 'meet',
+        detail?.subTab === 'leads'
+          ? 'leads'
+          : detail?.subTab === 'pipeline'
+            ? 'agents'
+            : 'team',
       );
-      if (detail?.autoStart) setAutoStartMeet(detail.autoStart);
       setSheet('agents');
     };
     const onWinRoutine = async (e: Event) => {
@@ -2219,14 +2173,12 @@ export function UltronPage() {
     window.addEventListener('ultron:routine-run', onWinRoutine);
     window.addEventListener('ultron:camera-ask', onCamAsk);
     window.addEventListener('ultron:phone-unlock', onUnlock);
-    window.addEventListener(JOIN_WAR_ROOM_EVENT, onJoinWarRoom);
     window.addEventListener(WAR_ROOM_OPEN_EVENT, onOpenWarRoomEv);
     return () => {
       void sub.then((h) => h.remove()).catch(() => undefined);
       window.removeEventListener('ultron:routine-run', onWinRoutine);
       window.removeEventListener('ultron:camera-ask', onCamAsk);
       window.removeEventListener('ultron:phone-unlock', onUnlock);
-      window.removeEventListener(JOIN_WAR_ROOM_EVENT, onJoinWarRoom);
       window.removeEventListener(WAR_ROOM_OPEN_EVENT, onOpenWarRoomEv);
     };
   }, [announce, say]);
@@ -2661,20 +2613,7 @@ export function UltronPage() {
           onPickImage={onPickAttachImage}
           onPickVideo={onPickAttachVideo}
           orb={<canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />}
-          agents={
-            <AgentsPipelineTab
-              initialSubTab={agentsSubTab}
-              autoStartMeet={autoStartMeet}
-              onClearAutoStartMeet={() => setAutoStartMeet(null)}
-              worldUnlocked={worldUnlocked}
-              onLockWorld={() => {
-                setWorldUnlocked(false);
-                setWorldUnlockedState(false);
-                setAgentsSubTab('agents');
-                setSheet(null);
-              }}
-            />
-          }
+          agents={<AgentsPipelineTab initialSubTab={agentsSubTab} />}
           routines={<RoutinesTab />}
           studio={<StudioPanel />}
           jarvis={<SuperAgent tab={jarvisTab} onTab={setJarvisTab} />}
@@ -3197,8 +3136,7 @@ export function UltronPage() {
                 }}
                 onOpenMeet={() => {
                   setShowSettings(false);
-                  setAgentsSubTab('meet');
-                  setAutoStartMeet('standup');
+                  setAgentsSubTab('team');
                   setSheet('agents');
                 }}
                 onOpenNotes={() => {

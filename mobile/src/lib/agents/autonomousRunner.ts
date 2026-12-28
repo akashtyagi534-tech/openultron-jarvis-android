@@ -35,7 +35,7 @@ import { agentPipeline } from './pipeline';
 import { buildAgentSystemPrompt, getActiveAgentId, getAgent, type AgentId } from './registry';
 import { SECURITY_TASK_RE, isCreativeTask, isTechnicalTask } from './taskRouting';
 import { putAgentTask, postAgentBoard } from './workspaceStore';
-import { requiresSentinelApproval } from './warRoom';
+import { requiresSentinelApproval } from './sentinelGuard';
 
 export type AutonomousToolKind =
   | 'sentinel_gate'

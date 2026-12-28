@@ -97,12 +97,14 @@ import { PersonalTab } from './PersonalTab';
 import { SecurityVisionTab } from './SecurityVisionTab';
 import { EcosystemTab } from './EcosystemTab';
 import { AgentsPipelineTab } from './AgentsPipelineTab';
+import { LeadCallerTab } from './LeadCallerTab';
 import { RoutinesTab } from './RoutinesTab';
 import { ConfirmButton, CopyBtn, SA_CSS, Section, Toggle, msg, openLink, when } from './superagent/ui';
 
 const TABS: Array<{ id: JarvisTab; en: string; hinglish: string; hi: string; Icon: typeof Mic }> = [
   { id: 'voice', en: 'Voice Orb', hinglish: 'Voice Orb', hi: 'वॉइस ऑर्ब', Icon: Mic },
   { id: 'agents', en: 'Agents', hinglish: 'Agents', hi: 'एजेंट्स', Icon: Workflow },
+  { id: 'leads', en: 'Lead Caller', hinglish: 'Lead Caller', hi: 'लीड कॉलर', Icon: ListChecks },
   { id: 'routines', en: 'Routines', hinglish: 'Routines', hi: 'रूटीन', Icon: AlarmClock },
   { id: 'brain', en: 'Notes & Brain', hinglish: 'Notes & Brain', hi: 'नोट्स और दिमाग', Icon: Brain },
   { id: 'apps', en: 'Apps & Workflows', hinglish: 'Apps & Workflows', hi: 'ऐप्स और वर्कफ़्लो', Icon: Boxes },
@@ -137,6 +139,7 @@ export function SuperAgent({ tab, onTab }: { tab: JarvisTab; onTab: (t: JarvisTa
       <div role="tabpanel" aria-label={bi('Jarvis panel', 'Jarvis panel')}>
         {tab === 'voice' && <VoiceTab />}
         {tab === 'agents' && <AgentsPipelineTab />}
+        {tab === 'leads' && <LeadCallerTab />}
         {tab === 'routines' && <RoutinesTab />}
         {tab === 'brain' && <BrainTab />}
         {tab === 'apps' && <AppsTab />}

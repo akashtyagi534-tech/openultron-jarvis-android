@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, Globe2, MessageSquare, Play, RotateCcw, ShieldCheck, Square, Users, Volume2, Workflow } from 'lucide-react';
+import { BookOpen, Check, PhoneCall, Play, RotateCcw, ShieldCheck, Square, Users, Volume2, Workflow } from 'lucide-react';
 import {
   ACTIVE_AGENT_EVENT,
   AGENTS_CHANGED_EVENT,
@@ -38,44 +38,28 @@ import {
 import { loadJarvisSettings, saveJarvisSettings } from '../lib/jarvis-settings';
 import { WAR_ROOM_OPEN_EVENT, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
 import { UltronAutomation } from '../plugins/automation';
-import { WarRoomMeetView } from './WarRoomMeetView';
 import { TeamMeetingHub } from './TeamMeetingHub';
-import { AgentBoardView } from './AgentBoardView';
+import { LeadCallerTab } from './LeadCallerTab';
 import { KnowledgeTrainerView } from './KnowledgeTrainerView';
-import { VirtualWorldView } from './VirtualWorldView';
-import { PairedTargetController } from './PairedTargetController';
-import { VIRTUAL_WORLD_LOCK_EVENT, isWorldUnlocked, setWorldUnlocked } from '../lib/world/engine';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
-export type AgentsSubTab = 'agents' | 'meet' | 'team' | 'board' | 'world' | 'knowledge';
+export type AgentsSubTab = 'agents' | 'team' | 'leads' | 'knowledge';
 
 /**
  * Agents & Pipeline screen:
- *  - 9 Agents & Free Keyless Microsoft Edge Neural Voices (+ Adaptive Memory)
- *  - Live Voice "War Room" (Google Meet-style 10-member call: Boss + 9 Agents)
- *  - Shared Agent Board / Hangout transcript (`agent_board` SQLite table)
+ *  - 9 Agents & Free On-Device Voices (+ Adaptive Memory)
+ *  - AI Team Meeting (Chiku, Golu, Pintu, Munna, Bablu)
+ *  - Lead Auto-Caller & Report System
+ *  - Local Knowledge Base trainer
  */
 export type AgentsPipelineTabProps = {
   initialSubTab?: AgentsSubTab;
-  autoStartMeet?: 'standup' | 'cocreate' | null;
-  onClearAutoStartMeet?: () => void;
-  worldUnlocked?: boolean;
-  onLockWorld?: () => void;
 };
 
 export function AgentsPipelineTab({
   initialSubTab = 'agents',
-  autoStartMeet = null,
-  onClearAutoStartMeet,
-  worldUnlocked: worldUnlockedProp,
-  onLockWorld,
 }: AgentsPipelineTabProps = {}) {
-  const [unlockedLocal, setUnlockedLocal] = useState<boolean>(isWorldUnlocked);
-  const worldUnlocked = worldUnlockedProp ?? unlockedLocal;
-  const [subTab, setSubTab] = useState<AgentsSubTab>(
-    initialSubTab === 'world' && !worldUnlocked ? 'agents' : initialSubTab,
-  );
-  const [pendingStart, setPendingStart] = useState<'standup' | 'cocreate' | null>(autoStartMeet);
+  const [subTab, setSubTab] = useState<AgentsSubTab>(initialSubTab);
   const [agents, setAgents] = useState<AgentDef[]>(loadAgents);
   const [activeAgent, setActiveAgent] = useState<AgentId>(getActiveAgentId);
   const [voices, setVoices] = useState<Record<AgentId, AgentVoiceConfig>>(loadVoiceConfigs);
@@ -101,39 +85,16 @@ export function AgentsPipelineTab({
   }, [expanded]);
 
   useEffect(() => {
-    const syncLock = () => setUnlockedLocal(isWorldUnlocked());
-    window.addEventListener(VIRTUAL_WORLD_LOCK_EVENT, syncLock);
-    return () => window.removeEventListener(VIRTUAL_WORLD_LOCK_EVENT, syncLock);
-  }, []);
-
-  useEffect(() => {
-    setSubTab(initialSubTab === 'world' && !worldUnlocked ? 'agents' : initialSubTab);
-  }, [initialSubTab, worldUnlocked]);
-
-  useEffect(() => {
-    if (!worldUnlocked && subTab === 'world') setSubTab('agents');
-  }, [worldUnlocked, subTab]);
-
-  useEffect(() => {
-    if (autoStartMeet) {
-      setSubTab('meet');
-      setPendingStart(autoStartMeet);
-    }
-  }, [autoStartMeet]);
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   useEffect(() => {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
-      if (detail?.subTab === 'meet' || detail?.subTab === 'team' || detail?.subTab === 'board') {
+      if (detail?.subTab === 'team' || detail?.subTab === 'leads') {
         setSubTab(detail.subTab);
-      } else if (detail?.subTab === 'world' && isWorldUnlocked()) {
-        setSubTab('world');
       } else if (detail?.subTab === 'pipeline') {
         setSubTab('agents');
-      }
-      if (detail?.autoStart) {
-        setSubTab('meet');
-        setPendingStart(detail.autoStart);
       }
     };
     window.addEventListener(WAR_ROOM_OPEN_EVENT, onOpen);
@@ -234,7 +195,7 @@ export function AgentsPipelineTab({
     <div className="sa">
       <style>{SA_CSS}</style>
 
-      {/* Sub-navigation: 9 Agents & Voices | War Room Meet | Agent Board | Knowledge */}
+      {/* Sub-navigation: Agents | Team | Leads | Docs */}
       <div className="sa-row" style={{ gap: 5, marginBottom: 10 }}>
         <button
           type="button"
@@ -246,14 +207,6 @@ export function AgentsPipelineTab({
         </button>
         <button
           type="button"
-          className={`sa-btn sm ${subTab === 'meet' ? 'primary' : ''}`}
-          style={{ flex: 1, paddingInline: 6 }}
-          onClick={() => setSubTab('meet')}
-        >
-          <Users size={12} aria-hidden /> Meet
-        </button>
-        <button
-          type="button"
           className={`sa-btn sm ${subTab === 'team' ? 'primary' : ''}`}
           style={{ flex: 1, paddingInline: 6 }}
           onClick={() => setSubTab('team')}
@@ -262,22 +215,12 @@ export function AgentsPipelineTab({
         </button>
         <button
           type="button"
-          className={`sa-btn sm ${subTab === 'board' ? 'primary' : ''}`}
+          className={`sa-btn sm ${subTab === 'leads' ? 'primary' : ''}`}
           style={{ flex: 1, paddingInline: 6 }}
-          onClick={() => setSubTab('board')}
+          onClick={() => setSubTab('leads')}
         >
-          <MessageSquare size={12} aria-hidden /> Board
+          <PhoneCall size={12} aria-hidden /> Leads
         </button>
-        {worldUnlocked && (
-          <button
-            type="button"
-            className={`sa-btn sm ${subTab === 'world' ? 'primary' : ''}`}
-            style={{ flex: 1, paddingInline: 6 }}
-            onClick={() => setSubTab('world')}
-          >
-            <Globe2 size={12} aria-hidden /> World
-          </button>
-        )}
         <button
           type="button"
           className={`sa-btn sm ${subTab === 'knowledge' ? 'primary' : ''}`}
@@ -288,32 +231,9 @@ export function AgentsPipelineTab({
         </button>
       </div>
 
-      {subTab === 'meet' && (
-        <WarRoomMeetView
-          autoStart={pendingStart}
-          onClearAutoStart={() => {
-            setPendingStart(null);
-            onClearAutoStartMeet?.();
-          }}
-        />
-      )}
-
       {subTab === 'team' && <TeamMeetingHub />}
 
-      {subTab === 'board' && <AgentBoardView />}
-
-      {worldUnlocked && subTab === 'world' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <PairedTargetController />
-          <VirtualWorldView
-            onLockAndHide={() => {
-              setWorldUnlocked(false);
-              setSubTab('agents');
-              onLockWorld?.();
-            }}
-          />
-        </div>
-      )}
+      {subTab === 'leads' && <LeadCallerTab />}
 
       {subTab === 'knowledge' && <KnowledgeTrainerView />}
 

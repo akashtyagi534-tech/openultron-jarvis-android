@@ -48,7 +48,6 @@ import { loadJarvisSettings, saveJarvisSettings } from '../jarvis-settings';
 import { assistantIdentityPrompt, extractStructuredAction, stripVendorSelfIntro, userAskedBackendApi } from '../identity';
 import { agentPipeline } from '../agents/pipeline';
 import { cycleNextAgent, getActiveAgentId, getAgent, setActiveAgentId, type AgentId } from '../agents/registry';
-import { runCreativeCoCreation, scheduleWarRoomStandup } from '../agents/warRoom';
 import { runAutonomousGoal } from '../agents/autonomousRunner';
 import { runGeminiUpgradeResearch } from './geminiResearch';
 import { checkGitHubReleaseUpdate, getInstalledVersion, latestGitHubRelease, triggerUpdateCheck } from '../updater';
@@ -522,31 +521,16 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       };
     }
     case 'warRoom': {
-      if (intent.action === 'schedule') {
-        const hour = intent.hour ?? 9;
-        const minute = intent.minute ?? 0;
-        const saved = await scheduleWarRoomStandup(hour, minute, true);
-        return {
-          text: `Daily War Room standup ${formatRoutineTime(saved.hour, saved.minute)} par schedule ho gaya. Notification me "Join Meet" dabate hi sabhi 9 agents join kar lenge.`,
-          agent: activeAgent,
-        };
-      }
-      openWarRoom({ subTab: 'meet', autoStart: 'standup' });
+      openWarRoom({ subTab: 'team' });
       return {
-        text: 'War Room meeting open kar raha hoon Boss — sabhi 9 agents join ho rahe hain.',
+        text: 'AI Team Meeting hub open kar diya hai — Chiku, Golu, Pintu, Munna, aur Bablu ready hain.',
         agent: activeAgent,
       };
     }
     case 'coCreate': {
-      openWarRoom({ subTab: 'meet' });
-      const res = await runCreativeCoCreation({
-        topic: intent.topic,
-        agents: intent.agents,
-        format: intent.format,
-        rounds: 4,
-      });
+      openWarRoom({ subTab: 'team' });
       return {
-        text: `${res.title} complete (${res.roundsRun} rounds) aur SQLite Brain me save ho gaya:\n${res.output.slice(0, 320)}`,
+        text: `AI Team Meeting open kar diya hai — "${intent.topic}" par Munna aur Pintu ke saath direct kaam karo.`,
         agent: 'jarvis',
       };
     }

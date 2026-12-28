@@ -8,7 +8,7 @@
 import { askWithMemory } from '../orchestrator';
 import { getActiveAgentId, normalizeAgentId, type AgentId } from './registry';
 import { getSpecialistSubRole, type SpecialistRoleId } from './specialistRoles';
-import { requiresSentinelApproval } from './warRoom';
+import { requiresSentinelApproval } from './sentinelGuard';
 import { looksLikeSecret } from '../memory/brain';
 
 export type TaskPriority = 'P0' | 'P1' | 'P2';
