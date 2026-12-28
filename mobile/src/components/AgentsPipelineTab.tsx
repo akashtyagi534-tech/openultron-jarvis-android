@@ -39,6 +39,7 @@ import { loadJarvisSettings, saveJarvisSettings } from '../lib/jarvis-settings';
 import { WAR_ROOM_OPEN_EVENT, type WarRoomLaunchDetail } from '../lib/jarvis-nav';
 import { UltronAutomation } from '../plugins/automation';
 import { WarRoomMeetView } from './WarRoomMeetView';
+import { TeamMeetingHub } from './TeamMeetingHub';
 import { AgentBoardView } from './AgentBoardView';
 import { KnowledgeTrainerView } from './KnowledgeTrainerView';
 import { VirtualWorldView } from './VirtualWorldView';
@@ -46,7 +47,7 @@ import { PairedTargetController } from './PairedTargetController';
 import { VIRTUAL_WORLD_LOCK_EVENT, isWorldUnlocked, setWorldUnlocked } from '../lib/world/engine';
 import { SA_CSS, Section, Toggle, msg } from './superagent/ui';
 
-export type AgentsSubTab = 'agents' | 'meet' | 'board' | 'world' | 'knowledge';
+export type AgentsSubTab = 'agents' | 'meet' | 'team' | 'board' | 'world' | 'knowledge';
 
 /**
  * Agents & Pipeline screen:
@@ -123,7 +124,7 @@ export function AgentsPipelineTab({
   useEffect(() => {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<WarRoomLaunchDetail>).detail;
-      if (detail?.subTab === 'meet' || detail?.subTab === 'board') {
+      if (detail?.subTab === 'meet' || detail?.subTab === 'team' || detail?.subTab === 'board') {
         setSubTab(detail.subTab);
       } else if (detail?.subTab === 'world' && isWorldUnlocked()) {
         setSubTab('world');
@@ -253,6 +254,14 @@ export function AgentsPipelineTab({
         </button>
         <button
           type="button"
+          className={`sa-btn sm ${subTab === 'team' ? 'primary' : ''}`}
+          style={{ flex: 1, paddingInline: 6 }}
+          onClick={() => setSubTab('team')}
+        >
+          <Users size={12} aria-hidden /> Team
+        </button>
+        <button
+          type="button"
           className={`sa-btn sm ${subTab === 'board' ? 'primary' : ''}`}
           style={{ flex: 1, paddingInline: 6 }}
           onClick={() => setSubTab('board')}
@@ -288,6 +297,8 @@ export function AgentsPipelineTab({
           }}
         />
       )}
+
+      {subTab === 'team' && <TeamMeetingHub />}
 
       {subTab === 'board' && <AgentBoardView />}
 

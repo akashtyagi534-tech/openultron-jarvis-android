@@ -376,6 +376,346 @@ export async function executeGoalPlan(
   };
 }
 
+export type TeamMemberId = 'chiku' | 'golu' | 'pintu' | 'munna' | 'bablu';
+
+export type TeamEmployeeDef = {
+  id: TeamMemberId;
+  name: string;
+  role: string;
+  shortRole: string;
+  specialty: string;
+  initials: string;
+  accentColor: string;
+  persona: string;
+  keywords: RegExp;
+};
+
+export const TEAM_EMPLOYEES: TeamEmployeeDef[] = [
+  {
+    id: 'chiku',
+    name: 'Chiku',
+    role: 'Social & Messages',
+    shortRole: 'Social & DMs',
+    specialty: 'Instagram/WhatsApp replies, captions, and DM drafts',
+    initials: 'CH',
+    accentColor: '#ff6b9d',
+    persona:
+      'You are Chiku, the snappy Social & Messages lead. Speak natural, witty Hinglish in 1–2 short sentences max. No robotic filler or greetings. Specialize in Instagram/WhatsApp replies, captions, and DM drafts.',
+    keywords: /\b(?:whatsapp|instagram|insta|ig|dm|message|msg|reply|caption|comment|story|hashtag|social|chat)\b/i,
+  },
+  {
+    id: 'golu',
+    name: 'Golu',
+    role: 'Research & Analytics',
+    shortRole: 'Research & Stats',
+    specialty: 'Live web search, numbers, stats, and summaries',
+    initials: 'GL',
+    accentColor: '#38bdf8',
+    persona:
+      'You are Golu, the sharp Research & Analytics nerd. Speak direct, data-focused Hinglish in 1–2 short sentences max. Never invent numbers or URLs; report real tool findings cleanly and skip filler.',
+    keywords: /\b(?:search|research|stats?|numbers?|analytics?|data|trend|report|summary|compare|price|news|google|find|check|pata|kitna)\b/i,
+  },
+  {
+    id: 'pintu',
+    name: 'Pintu',
+    role: 'Design & Thumbnails',
+    shortRole: 'Design & Visuals',
+    specialty: 'Image prompts, posters, and thumbnail ideas',
+    initials: 'PT',
+    accentColor: '#c084fc',
+    persona:
+      'You are Pintu, the bold Design & Thumbnails artist. Speak punchy, visual Hinglish in 1–2 short sentences max. Focus on eye-catching thumbnail text, color contrast, poster layouts, and image prompts. No filler.',
+    keywords: /\b(?:design|thumbnail|poster|banner|logo|image|photo|prompt|cover|color|layout|font|graphic|visual|art|edit\s+look)\b/i,
+  },
+  {
+    id: 'munna',
+    name: 'Munna',
+    role: 'Content & Scripts',
+    shortRole: 'Reels & Scripts',
+    specialty: 'Reels scripts, video ideas, and editing checklists',
+    initials: 'MN',
+    accentColor: '#fb923c',
+    persona:
+      'You are Munna, the high-energy Content & Scripts director. Speak crisp, street-smart Hinglish in 1–2 short sentences max. Lead with a killer hook, Reel idea, or tight edit beat. No filler.',
+    keywords: /\b(?:reel|reels|script|video|youtube|shorts?|hook|content|editing|edit|shot|viral|topic|dialogue|story|shoot|video\s+idea)\b/i,
+  },
+  {
+    id: 'bablu',
+    name: 'Bablu',
+    role: 'Emails & Deals',
+    shortRole: 'Emails & Deals',
+    specialty: 'Gmail drafts, client follow-ups, and business tasks',
+    initials: 'BB',
+    accentColor: '#34d399',
+    persona:
+      'You are Bablu, the smooth Emails & Deals closer. Speak confident, crisp Hinglish in 1–2 short sentences max. Focus on brand emails, Gmail drafts, pricing follow-ups, invoices, and client deals. No filler.',
+    keywords: /\b(?:email|gmail|mail|brand|deal|client|sponsor|sponsorship|follow[\s-]?up|invoice|bill|quote|proposal|pitch|business|meeting|lead|contract|payment)\b/i,
+  },
+];
+
+export type TeamSpeakerPlan = {
+  id: TeamMemberId;
+  subtask: string;
+};
+
+export type TeamMeetingMessage = {
+  id: string;
+  role: 'user' | 'agent';
+  speakerId: TeamMemberId | 'user';
+  speakerName: string;
+  text: string;
+  timestamp: number;
+  toolKind?: string;
+  toolSummary?: string;
+  pendingConfirm?: boolean;
+};
+
+export type TeamMeetingTurnResult = {
+  speakers: TeamSpeakerPlan[];
+  turns: TeamMeetingMessage[];
+  coordinatorVia: string;
+};
+
+export type TeamToolExecution = {
+  ran: boolean;
+  toolKind?: string;
+  summary?: string;
+  pendingConfirm?: boolean;
+};
+
+export type TeamMeetingDeps = {
+  llmCall?: (prompt: string, opts: { system: string; maxTokens?: number; timeoutMs?: number }) => Promise<{ text: string; via: string }>;
+  toolRunner?: (subtask: string, memberId: TeamMemberId) => Promise<TeamToolExecution>;
+  onTurnReady?: (msg: TeamMeetingMessage) => void;
+};
+
+const MAX_TEAM_TRANSCRIPT = 24;
+const VALID_TEAM_IDS = new Set<TeamMemberId>(['chiku', 'golu', 'pintu', 'munna', 'bablu']);
+const NON_TOOL_INTENTS = new Set<string>([
+  'chat',
+  'greeting',
+  'unknown',
+  'openUnknown',
+  'sleepVoice',
+  'warRoom',
+  'coCreate',
+]);
+
+let teamTranscript: TeamMeetingMessage[] = [];
+let teamMsgSeq = 0;
+
+export function getTeamEmployee(id: TeamMemberId): TeamEmployeeDef {
+  return TEAM_EMPLOYEES.find((e) => e.id === id) ?? TEAM_EMPLOYEES[0];
+}
+
+export function getTeamTranscript(): TeamMeetingMessage[] {
+  return teamTranscript.map((m) => ({ ...m }));
+}
+
+export function clearTeamTranscript(): void {
+  teamTranscript = [];
+}
+
+function appendTeamMessage(entry: Omit<TeamMeetingMessage, 'id' | 'timestamp'>): TeamMeetingMessage {
+  const msg: TeamMeetingMessage = {
+    ...entry,
+    id: `tm-${++teamMsgSeq}-${Date.now()}`,
+    timestamp: Date.now(),
+  };
+  teamTranscript = [...teamTranscript, msg].slice(-MAX_TEAM_TRANSCRIPT);
+  return msg;
+}
+
+function formatSharedMemory(limit = 8): string {
+  const recent = teamTranscript.slice(-limit);
+  if (!recent.length) return '(No earlier meeting messages yet.)';
+  return recent
+    .map((m) => `${m.speakerName}: ${m.text}${m.toolSummary ? ` [Tool: ${m.toolSummary}]` : ''}`)
+    .join('\n');
+}
+
+export function routeTeamHeuristic(input: string): TeamSpeakerPlan[] {
+  const clean = input.trim();
+  if (!clean) return [{ id: 'bablu', subtask: clean }];
+  const scored: Array<{ id: TeamMemberId; score: number }> = TEAM_EMPLOYEES.map((emp) => {
+    const matches = clean.match(new RegExp(emp.keywords.source, 'gi'));
+    return { id: emp.id, score: matches ? matches.length : 0 };
+  }).filter((s) => s.score > 0);
+
+  scored.sort((a, b) => b.score - a.score);
+  const multiClause = /\b(?:aur|and|plus|bhi|also|then|phir)\b|[&,;]/i.test(clean);
+  if (
+    scored.length >= 2 &&
+    (scored[1].score >= 2 || scored[1].score === scored[0].score || (multiClause && scored[1].score >= 1))
+  ) {
+    return scored.slice(0, 2).map((s) => ({ id: s.id, subtask: clean }));
+  }
+  if (scored.length >= 1) {
+    return [{ id: scored[0].id, subtask: clean }];
+  }
+  return [{ id: 'golu', subtask: clean }];
+}
+
+function parseCoordinatorResponse(rawText: string, fallbackInput: string): TeamSpeakerPlan[] | null {
+  try {
+    const match = rawText.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    const obj = JSON.parse(match[0]) as { speakers?: Array<{ id?: unknown; subtask?: unknown }> };
+    if (!Array.isArray(obj.speakers)) return null;
+    const picked: TeamSpeakerPlan[] = [];
+    const seen = new Set<TeamMemberId>();
+    for (const item of obj.speakers) {
+      const id = String(item?.id ?? '').trim().toLowerCase() as TeamMemberId;
+      if (!VALID_TEAM_IDS.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      const subtask = typeof item?.subtask === 'string' && item.subtask.trim()
+        ? item.subtask.trim().slice(0, 240)
+        : fallbackInput;
+      picked.push({ id, subtask });
+      if (picked.length >= 2) break;
+    }
+    return picked.length ? picked : null;
+  } catch {
+    return null;
+  }
+}
+
+async function defaultTeamLlmCall(
+  prompt: string,
+  opts: { system: string; maxTokens?: number; timeoutMs?: number },
+): Promise<{ text: string; via: string }> {
+  const { askRouted } = await import('../../ai/router');
+  return askRouted(prompt, {
+    system: opts.system,
+    timeoutMs: opts.timeoutMs ?? 6000,
+    totalTimeoutMs: Math.max(8000, (opts.timeoutMs ?? 6000) + 2000),
+  });
+}
+
+async function defaultExecuteTeamTool(subtask: string, _memberId: TeamMemberId): Promise<TeamToolExecution> {
+  try {
+    const [{ parseCommand }, { runIntent }] = await Promise.all([
+      import('../../voice/commands'),
+      import('../../agent/executor'),
+    ]);
+    const intent = parseCommand(subtask);
+    if (!intent || NON_TOOL_INTENTS.has(intent.kind)) {
+      return { ran: false };
+    }
+    const reply = await runIntent(intent);
+    return {
+      ran: true,
+      toolKind: intent.kind,
+      summary: (reply.text || '').trim().slice(0, 240),
+      pendingConfirm: Boolean(reply.pending),
+    };
+  } catch (e) {
+    return {
+      ran: false,
+      summary: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+export async function selectTeamSpeakers(
+  input: string,
+  deps: Pick<TeamMeetingDeps, 'llmCall'> = {},
+): Promise<{ speakers: TeamSpeakerPlan[]; via: string }> {
+  const clean = input.trim();
+  const llm = deps.llmCall ?? defaultTeamLlmCall;
+  const roster = TEAM_EMPLOYEES.map((e) => `- ${e.id} (${e.name} — ${e.role}): ${e.specialty}`).join('\n');
+  const system =
+    'You are the Team Coordinator for a 5-agent Hinglish call. Pick ONLY 1 or 2 most relevant agents for the user request and split subtasks cleanly. Reply ONLY with strict JSON: {"speakers":[{"id":"bablu","subtask":"..."}]}.';
+  const prompt = `Roster:\n${roster}\n\nRecent meeting context:\n${formatSharedMemory(5)}\n\nUser said: "${clean}"`;
+
+  try {
+    const res = await llm(prompt, { system, maxTokens: 140, timeoutMs: 5000 });
+    const parsed = parseCoordinatorResponse(res.text, clean);
+    if (parsed) return { speakers: parsed, via: res.via };
+  } catch {
+    // Fall back cleanly to deterministic routing when offline or no API key is configured.
+  }
+  return { speakers: routeTeamHeuristic(clean), via: 'heuristic-fallback' };
+}
+
+function buildOfflineTeamFallback(emp: TeamEmployeeDef, tool: TeamToolExecution, subtask: string): string {
+  if (tool.ran && tool.summary) {
+    return tool.pendingConfirm
+      ? `${emp.name}: Confirmation chahiye — ${tool.summary}`
+      : `${emp.name}: ${tool.summary}`;
+  }
+  if (emp.id === 'chiku') return `Chiku here: "${subtask.slice(0, 60)}" ke liye caption/DM angle ready hai — AI key connect hote hi final polish de dunga.`;
+  if (emp.id === 'golu') return `Golu here: "${subtask.slice(0, 60)}" par live stats ke liye search tool ya AI key connect karo.`;
+  if (emp.id === 'pintu') return `Pintu here: "${subtask.slice(0, 60)}" ke thumbnail me high-contrast text + bold subject rakho.`;
+  if (emp.id === 'munna') return `Munna here: "${subtask.slice(0, 60)}" ke liye pehle 2 sec ka tight hook pakdo, phir crisp payoff.`;
+  return `Bablu here: "${subtask.slice(0, 60)}" ka crisp follow-up angle note kar liya — AI key on hote hi full draft bana dunga.`;
+}
+
+export async function runTeamMeetingTurn(
+  userText: string,
+  deps: TeamMeetingDeps = {},
+): Promise<TeamMeetingTurnResult> {
+  const clean = userText.trim();
+  if (!clean) {
+    return { speakers: [], turns: [], coordinatorVia: 'none' };
+  }
+
+  const userMsg = appendTeamMessage({
+    role: 'user',
+    speakerId: 'user',
+    speakerName: 'Boss',
+    text: clean,
+  });
+  deps.onTurnReady?.(userMsg);
+
+  const llm = deps.llmCall ?? defaultTeamLlmCall;
+  const runTool = deps.toolRunner ?? defaultExecuteTeamTool;
+  const { speakers, via } = await selectTeamSpeakers(clean, { llmCall: llm });
+  const turns: TeamMeetingMessage[] = [];
+
+  for (const plan of speakers) {
+    const emp = getTeamEmployee(plan.id);
+    const tool = await runTool(plan.subtask, emp.id);
+    const sharedCtx = formatSharedMemory(8);
+    const system =
+      `${emp.persona} Strict rule: reply in 1–2 short, natural Hinglish sentences only. ` +
+      'Never invent completed actions, emails sent, URLs, or stats. If a tool returned a result or pending confirmation, report that exact fact honestly.';
+    const prompt = [
+      `Shared meeting memory:\n${sharedCtx}`,
+      `Your assigned subtask: ${plan.subtask}`,
+      tool.ran
+        ? `Real tool result (${tool.toolKind}${tool.pendingConfirm ? ' · NEEDS CONFIRMATION' : ''}): ${tool.summary || 'done'}`
+        : 'No phone tool ran for this subtask.',
+      `Give your brief spoken update as ${emp.name}.`,
+    ].join('\n\n');
+
+    let replyText = '';
+    try {
+      const llmRes = await llm(prompt, { system, maxTokens: 150, timeoutMs: 6000 });
+      replyText = llmRes.text.replace(/\s+/g, ' ').trim();
+    } catch {
+      replyText = '';
+    }
+    if (!replyText) {
+      replyText = buildOfflineTeamFallback(emp, tool, plan.subtask);
+    }
+
+    const agentMsg = appendTeamMessage({
+      role: 'agent',
+      speakerId: emp.id,
+      speakerName: emp.name,
+      text: replyText,
+      ...(tool.ran && tool.toolKind ? { toolKind: tool.toolKind } : {}),
+      ...(tool.ran && tool.summary ? { toolSummary: tool.summary } : {}),
+      ...(tool.pendingConfirm ? { pendingConfirm: true } : {}),
+    });
+    turns.push(agentMsg);
+    deps.onTurnReady?.(agentMsg);
+  }
+
+  return { speakers, turns, coordinatorVia: via };
+}
+
 export const brainEngine = {
   id: 'brain' as const,
   name: 'AI Brain Engine',
@@ -414,4 +754,10 @@ export const brainEngine = {
   subscribeTaskEngine,
   stopTaskEngine,
   clearTaskEngineReport,
+  TEAM_EMPLOYEES,
+  getTeamTranscript,
+  clearTeamTranscript,
+  routeTeamHeuristic,
+  selectTeamSpeakers,
+  runTeamMeetingTurn,
 };

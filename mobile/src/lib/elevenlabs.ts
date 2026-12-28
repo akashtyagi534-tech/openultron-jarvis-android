@@ -456,6 +456,11 @@ export type SpeakAsAgentOptions = {
   skipPreStop?: boolean;
   /** Keep the native speaking lock held until the caller releases it after the last queued sentence. */
   keepMicMuted?: boolean;
+  /** Optional per-call voice overrides (used by AI Team Meeting personas). */
+  pitch?: number;
+  rate?: number;
+  preferFemale?: boolean;
+  lang?: string;
 };
 
 export const TTS_STATUS_EVENT = 'ultron:tts-status';
@@ -519,24 +524,28 @@ export async function speakAsAgent(
     const chunks = chunkForSmoothSpeech(nativeSafe, 250);
     if (!chunks.length) return { engine: 'native' };
     const hasDevanagari = /[\u0900-\u097f]/.test(nativeSafe);
+    const effectivePitch = opts.pitch ?? voice.fallbackPitch ?? 1.0;
+    const effectiveRate = opts.rate ?? voice.fallbackRate ?? voice.speed;
+    const effectiveFemale = opts.preferFemale ?? voice.gender === 'F';
     const preferredLocale =
-      hasDevanagari || voice.lang === 'hi-IN'
+      opts.lang ||
+      (hasDevanagari || voice.lang === 'hi-IN'
         ? 'hi-IN'
         : lang === 'hi-IN'
           ? 'en-IN'
-          : (voice.lang || 'en-IN');
+          : (voice.lang || 'en-IN'));
 
     // Primary & only engine on Android: instant on-device built-in TextToSpeech.
     if (onPhone()) {
-      const nativeId = `android-tts:${preferredLocale}:${voice.gender ?? 'M'}:${norm}`;
+      const nativeId = `android-tts:${preferredLocale}:${effectiveFemale ? 'F' : 'M'}:${norm}`;
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
       try {
         for (const chunk of chunks) {
           if (mine !== playbackSeq) break;
           await speakNative(chunk, preferredLocale, {
-            pitch: voice.fallbackPitch ?? 1.0,
-            rate: voice.fallbackRate ?? voice.speed,
-            preferFemale: voice.gender === 'F',
+            pitch: effectivePitch,
+            rate: effectiveRate,
+            preferFemale: effectiveFemale,
             agentId: norm,
           }).catch(() => undefined);
         }
@@ -564,7 +573,7 @@ export async function speakAsAgent(
             const avail = speechSynthesis.getVoices();
             const target = preferredLocale.toLowerCase();
             const base = target.split('-')[0];
-            const preferF = voice.gender === 'F';
+            const preferF = effectiveFemale;
             const fRe = /\b(female|woman|girl|sara|aditi|kalpana|heera|lekha|priya|kavya|neerja|swara|aria|sonia|samantha|zira)\b/i;
             const mRe = /\b(male|man|boy|rishi|amit|deepak|rohan|prabhat|madhur|ryan|guy|christopher|daniel|david|mark)\b/i;
             const wantRe = preferF ? fRe : mRe;
@@ -579,8 +588,8 @@ export async function speakAsAgent(
           } catch {
             u.lang = preferredLocale;
           }
-          u.rate = voice.fallbackRate ?? voice.speed;
-          u.pitch = voice.fallbackPitch ?? 1.0;
+          u.rate = effectiveRate;
+          u.pitch = effectivePitch;
           u.onend = u.onerror = () => resolve();
           speechSynthesis.speak(u);
         });
@@ -588,7 +597,7 @@ export async function speakAsAgent(
         stopCadence();
       }
     }
-    const webId = `web:${preferredLocale}:${voice.gender ?? 'M'}:${norm}`;
+    const webId = `web:${preferredLocale}:${effectiveFemale ? 'F' : 'M'}:${norm}`;
     recordTtsUsed({
       agentId: norm,
       engine: 'web',
