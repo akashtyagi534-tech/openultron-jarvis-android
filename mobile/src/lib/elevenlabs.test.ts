@@ -1,4 +1,7 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { VoiceSettingsCard } from '../components/VoiceSettingsCard';
 
 const mockSpeakNative = vi.fn(async () => undefined);
 const mockStopNative = vi.fn();
@@ -31,9 +34,11 @@ import {
   chunkForSmoothSpeech,
   formatPitchPct,
   getLastTtsUsed,
+  getTtsProvider,
   loadVoiceConfigs,
   resetAllAgentVoices,
   saveAgentVoice,
+  setTtsProvider,
   speakAsAgent,
   stopAgentSpeech,
 } from './elevenlabs';
@@ -173,5 +178,31 @@ describe('Instant on-device local TTS 9-agent engine', () => {
   it('stops native TTS cleanly on barge-in', () => {
     stopAgentSpeech();
     expect(mockStopNative).toHaveBeenCalled();
+  });
+
+  it('defaults to local provider, falls back cleanly from opt-in ElevenLabs/Gemini, and renders VoiceSettingsCard', async () => {
+    expect(getTtsProvider()).toBe('local');
+    setTtsProvider('elevenlabs');
+    expect(getTtsProvider()).toBe('elevenlabs');
+
+    // Missing API key falls back silently to instant native Android TTS.
+    const elFallback = await speakAsAgent('Namaste test', 'dilruba', 'hi-IN', { providerOverride: 'elevenlabs' });
+    expect(elFallback.engine).toBe('native');
+    expect(elFallback.fallbackReason).toMatch(/key not set/i);
+
+    const gmFallback = await speakAsAgent('Namaste gemini', 'dilruba', 'hi-IN', { providerOverride: 'gemini' });
+    expect(gmFallback.engine).toBe('native');
+    expect(gmFallback.fallbackReason).toMatch(/key not set/i);
+
+    setTtsProvider('local');
+    const html = renderToStaticMarkup(createElement(VoiceSettingsCard, { initialAgent: 'dilruba', initialProvider: 'local' }));
+    expect(html).toContain('Voice Profile &amp; TTS');
+    expect(html).toContain('Local Android TTS (Default)');
+    expect(html).toContain('ElevenLabs (BYOK)');
+    expect(html).toContain('Gemini Audio (BYOK)');
+    expect(html).toContain('Speaking Speed');
+    expect(html).toContain('Stability');
+    expect(html).toContain('Expressiveness');
+    expect(html).toContain('Live Preview');
   });
 });

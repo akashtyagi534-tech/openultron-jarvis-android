@@ -163,7 +163,8 @@ export type StructuredToolAction =
   | { action: 'screen_vision'; ask?: string }
   | { action: 'camera_vision'; ask?: string }
   | { action: 'check_update' }
-  | { action: 'repo_registry'; query?: string };
+  | { action: 'repo_registry'; query?: string }
+  | { action: 'use_skill'; name: string };
 
 /**
  * Extract an optional structured tool action JSON returned by an AI model.
@@ -254,6 +255,12 @@ export function extractStructuredAction(text: string): StructuredToolAction | nu
     ) {
       const qRaw = obj.query ?? obj.q ?? obj.search;
       return { action: 'repo_registry', ...(typeof qRaw === 'string' && qRaw.trim() ? { query: qRaw.trim() } : {}) };
+    }
+    if (action === 'useskill' || action === 'loadskill' || action === 'runskill') {
+      const nameRaw = obj.name ?? obj.skill ?? obj.id;
+      if (typeof nameRaw === 'string' && nameRaw.trim()) {
+        return { action: 'use_skill', name: nameRaw.trim().toLowerCase() };
+      }
     }
     return null;
   } catch {

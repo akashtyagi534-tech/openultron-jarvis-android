@@ -1672,6 +1672,12 @@ export function UltronPage() {
           } else if (toolAction.action === 'repo_registry') {
             const r = await runIntent({ kind: 'repoRegistry', ...(toolAction.query ? { query: toolAction.query } : {}) });
             actionReplyText = r.text;
+          } else if (toolAction.action === 'use_skill') {
+            const { useSkill } = await import('../lib/skills/skillStore');
+            const loaded = useSkill(toolAction.name);
+            actionReplyText = loaded.ok
+              ? `Skill "${loaded.name}" loaded (v${loaded.version}): ${loaded.description}`
+              : loaded.error;
           }
         } catch (e) {
           actionReplyText = `Action fail hua: ${(e as Error)?.message || String(e)}`;

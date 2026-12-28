@@ -28,6 +28,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { UltronAutomation, type DeviceStats, type TargetApp } from '../plugins/automation';
+import { DeviceControl } from '../plugins/device-control';
 import type { ListenMode } from '../lib/jarvis-settings';
 import type { Theme } from '../lib/themes';
 import { fetchWeather, readCachedWeather, type WeatherInfo } from '../lib/weather';
@@ -54,6 +55,7 @@ import { EraCoreOrb } from './EraCoreOrb';
 import { OfflineTools } from './OfflineTools';
 import { AutonomousTaskCard } from './AutonomousTaskCard';
 import { RemoteStreamViewer } from './RemoteStreamViewer';
+import { VoiceWaveform, type HudVoiceState } from './VoiceWaveform';
 import { buildGoogleMapsUrl } from '../lib/remote/remoteBridge';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -204,6 +206,8 @@ export function PhoneHud(p: {
   const [now, setNow] = useState(() => new Date());
   const [weather, setWeather] = useState<WeatherInfo | null>(() => readCachedWeather());
   const [stats, setStats] = useState<DeviceStats>({ power: null, charging: false, memoryPct: null });
+  const [netLabel, setNetLabel] = useState<string>('NET');
+  const prevHudStateRef = useRef<HudVoiceState>('idle');
   const [agentEv, setAgentEv] = useState<PipelineEvent | null>(null);
   const [activeAgent, setActiveAgent] = useState<AgentDef>(() => getAgent(getActiveAgentId()));
   const [autoState, setAutoState] = useState<AutonomousState>(getAutonomousState);
@@ -227,12 +231,27 @@ export function PhoneHud(p: {
   useEffect(() => {
     let alive = true;
     const load = () => {
-      if (typeof UltronAutomation.deviceStats !== 'function') return;
-      UltronAutomation.deviceStats()
-        .then((s) => {
-          if (alive) setStats(s);
-        })
-        .catch(() => undefined);
+      if (typeof UltronAutomation.deviceStats === 'function') {
+        UltronAutomation.deviceStats()
+          .then((s) => {
+            if (alive) setStats(s);
+          })
+          .catch(() => undefined);
+      }
+      if (typeof DeviceControl.getTelemetry === 'function') {
+        DeviceControl.getTelemetry()
+          .then((t) => {
+            if (!alive) return;
+            const kind = t?.network?.type;
+            if (!t?.network?.connected || kind === 'none') setNetLabel('OFF');
+            else if (kind === 'wifi') setNetLabel('WI-FI');
+            else if (kind === 'cellular') setNetLabel('CELL');
+            else setNetLabel('NET');
+          })
+          .catch(() => {
+            if (alive && typeof navigator !== 'undefined') setNetLabel(navigator.onLine ? 'ONLINE' : 'OFF');
+          });
+      }
     };
     load();
     const id = window.setInterval(load, 20000);
@@ -304,6 +323,35 @@ export function PhoneHud(p: {
   const activeAccent2 = isDilruba ? '#ff80b5' : theme.id === 'jarvis' && activeAgent.id === 'jarvis' ? '#ff9a2e' : theme.accent2;
   const stateLabel = isDilruba && phase === 'thinking' ? 'Dilruba soch rahi hai...' : state;
 
+  const hasErrorNote = Boolean(note && /\b(error|fail|failed|offline|unavailable|denied|blocked)\b/i.test(note));
+  const hudVoiceState: HudVoiceState = hasErrorNote
+    ? 'error'
+    : phase === 'speaking'
+      ? 'speaking'
+      : phase === 'thinking'
+        ? 'thinking'
+        : phase === 'listening'
+          ? p.wakeWord && p.heard && p.heard.trim().length > 0
+            ? 'wake'
+            : 'listening'
+          : !p.linked && note.toLowerCase().includes('mute')
+            ? 'muted'
+            : 'idle';
+
+  useEffect(() => {
+    if (prevHudStateRef.current === hudVoiceState) return;
+    prevHudStateRef.current = hudVoiceState;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        if (hudVoiceState === 'wake') navigator.vibrate(25);
+        else if (hudVoiceState === 'listening') navigator.vibrate(14);
+        else if (hudVoiceState === 'error') navigator.vibrate([18, 30, 18]);
+      }
+    } catch {
+      // ignore unsupported haptics
+    }
+  }, [hudVoiceState]);
+
   return (
     <div
       className={`ph ph-theme-${theme.id} ${isDilruba ? 'ph-dilruba' : ''} ${p.vision ? 'ph-seeing' : ''}`}
@@ -365,6 +413,7 @@ export function PhoneHud(p: {
           <Wrench size={11} aria-hidden /> TOOLS
         </button>
         <span className="ph-pill ph-pwr-pill">PWR {powerLabel}</span>
+        <span className="ph-pill ph-net-pill" aria-label={`Network ${netLabel}`}>{netLabel}</span>
         <span className="ph-pill ph-ram-pill" aria-label={`RAM ${memLabel}`}>
           <span>RAM</span>
           <span className="ph-ram-bars" aria-hidden>
@@ -473,6 +522,9 @@ export function PhoneHud(p: {
           p.orb
         )}
       </button>
+
+      {/* Smooth 60 FPS dual gradient mic/speaker waveform + 6-state badge */}
+      <VoiceWaveform state={hudVoiceState} accent={activeAccent} accent2={activeAccent2} />
 
       {/* Compact Stage / Transcript */}
       <section className="ph-stage" aria-live="polite">

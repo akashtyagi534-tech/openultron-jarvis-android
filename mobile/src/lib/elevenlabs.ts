@@ -17,11 +17,16 @@ import { UltronAutomation } from '../plugins/automation';
 import { AGENT_IDS, normalizeAgentId, type AgentId } from './agents/registry';
 import { stripLeadingForcedOpener } from './identity';
 import { stripSpeechTags } from './tts/speechHumanizer';
-import { startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
+import { attachElementAnalyser, startSimulatedCadence, stopSpeechLevel } from './tts/audioLevel';
 import type { ThemeId } from './themes';
 
+export type TtsProvider = 'local' | 'elevenlabs' | 'gemini';
+
 export const ELEVENLABS_API_KEY = 'elevenlabs.apiKey';
+export const GEMINI_TTS_KEY = 'gemini.tts.apiKey';
+export const TTS_PROVIDER_KEY = 'jarvis.tts.provider.v1';
 export const DILRUBA_DEFAULT_VOICE_ID = 'hi-IN-SwaraNeural';
+const CLOUD_TTS_TIMEOUT_MS = 8000;
 const VOICE_CONFIG_KEY = 'jarvis.local.voices.v3';
 const LEGACY_EDGE_CONFIG_KEY = 'jarvis.edge.voices.v2';
 const LEGACY_VOICE_CONFIG_KEY = 'jarvis.elevenlabs.voices.v4';
@@ -69,6 +74,8 @@ export type AgentVoiceConfig = {
   fallbackRate?: number;
   /** Retained for config compatibility; local TTS is always enabled. */
   enabled: boolean;
+  /** Optional BYOK ElevenLabs Voice ID (used only when provider === 'elevenlabs'). */
+  elevenLabsVoiceId?: string;
 };
 
 // 9 distinct, warm, conversational on-device voice presets tuned for Indian hi-IN / en-IN voices.
@@ -329,6 +336,11 @@ export function saveAgentVoice(
       ? clamp(patch.fallbackRate, 0.7, 1.3, cur.fallbackRate ?? cur.speed)
       : (patch.speed !== undefined ? nextSpeed : cur.fallbackRate),
     enabled: patch.enabled !== undefined ? !!patch.enabled : cur.enabled,
+    ...(patch.elevenLabsVoiceId !== undefined
+      ? { elevenLabsVoiceId: patch.elevenLabsVoiceId.trim() }
+      : cur.elevenLabsVoiceId
+        ? { elevenLabsVoiceId: cur.elevenLabsVoiceId }
+        : {}),
   };
   try {
     localStorage.setItem(VOICE_CONFIG_KEY, JSON.stringify(all));
@@ -349,7 +361,43 @@ export function resetAllAgentVoices(): Record<AgentId, AgentVoiceConfig> {
   return loadVoiceConfigs();
 }
 
-// Compatibility no-ops/helpers (no ElevenLabs key needed anymore).
+export function getTtsProvider(): TtsProvider {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(TTS_PROVIDER_KEY) : null;
+    if (raw === 'elevenlabs' || raw === 'gemini' || raw === 'local') return raw;
+  } catch {
+    // ignore
+  }
+  return 'local';
+}
+
+export function setTtsProvider(provider: TtsProvider): TtsProvider {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(TTS_PROVIDER_KEY, provider);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ELEVENLABS_CHANGED_EVENT));
+  } catch {
+    // ignore
+  }
+  return provider;
+}
+
+export async function getGeminiTtsKey(): Promise<string> {
+  try {
+    const { value } = await SecureKeys.get({ key: GEMINI_TTS_KEY });
+    return (value ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function setGeminiTtsKey(key: string): Promise<void> {
+  const clean = key.trim();
+  if (clean) await SecureKeys.set({ key: GEMINI_TTS_KEY, value: clean });
+  else await SecureKeys.remove({ key: GEMINI_TTS_KEY });
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ELEVENLABS_CHANGED_EVENT));
+}
+
+// Optional BYOK ElevenLabs key helpers (never called when provider === 'local').
 export async function getElevenLabsKey(): Promise<string> {
   try {
     const { value } = await SecureKeys.get({ key: ELEVENLABS_API_KEY });
@@ -379,10 +427,22 @@ export async function fetchAndAssignElevenLabsVoices(): Promise<{
 }
 
 let playbackSeq = 0;
+let activeAudioEl: HTMLAudioElement | null = null;
 
 export function stopAgentSpeech(): void {
   playbackSeq += 1;
   stopSpeechLevel();
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.onended = null;
+      activeAudioEl.onerror = null;
+      activeAudioEl.pause();
+      activeAudioEl.src = '';
+    } catch {
+      // ignore
+    }
+    activeAudioEl = null;
+  }
   if (onPhone()) {
     // Release the native half-duplex guard even when speech is interrupted
     // mid-utterance (otherwise JarvisVoiceService would stay in SPEAKING).
@@ -446,7 +506,7 @@ export function chunkForSmoothSpeech(text: string, maxChars = 250): string[] {
 }
 
 export type SpeakResult = {
-  engine: 'velvet' | 'edge' | 'native' | 'web';
+  engine: 'velvet' | 'edge' | 'native' | 'web' | 'elevenlabs' | 'gemini';
   voiceId?: string;
   fallbackReason?: string;
 };
@@ -461,6 +521,8 @@ export type SpeakAsAgentOptions = {
   rate?: number;
   preferFemale?: boolean;
   lang?: string;
+  /** Optional provider override for Live Preview in Settings. */
+  providerOverride?: TtsProvider;
 };
 
 export const TTS_STATUS_EVENT = 'ultron:tts-status';
@@ -493,10 +555,154 @@ function recordTtsUsed(info: Omit<TtsStatusRecord, 'at'>): void {
   }
 }
 
+async function playAudioBlobWithLevel(blob: Blob, agentId: AgentId, text: string, mine: number): Promise<void> {
+  if (typeof Audio === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new Error('Audio playback unavailable in this environment.');
+  }
+  const url = URL.createObjectURL(blob);
+  const el = new Audio(url);
+  activeAudioEl = el;
+  const detach = attachElementAnalyser(el, agentId, text);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      el.onended = () => resolve();
+      el.onerror = () => reject(new Error('Audio element playback failed.'));
+      if (mine !== playbackSeq) {
+        resolve();
+        return;
+      }
+      void el.play().catch(reject);
+    });
+  } finally {
+    detach();
+    if (activeAudioEl === el) activeAudioEl = null;
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function trySpeakElevenLabs(
+  text: string,
+  voice: AgentVoiceConfig,
+  agentId: AgentId,
+  mine: number,
+): Promise<{ ok: true; voiceId: string } | { ok: false; reason: string }> {
+  const apiKey = await getElevenLabsKey();
+  if (!apiKey) return { ok: false, reason: 'ElevenLabs API key not set' };
+  const voiceId = (voice.elevenLabsVoiceId || '').trim() || 'EXAVITQu4vr4xnSDxMaL';
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), CLOUD_TTS_TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
+      method: 'POST',
+      signal: ac.signal,
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({
+        text: text.slice(0, 600),
+        model_id: 'eleven_multilingual_v2',
+        voice_settings: {
+          stability: voice.stability ?? 0.45,
+          similarity_boost: voice.similarityBoost ?? 0.78,
+          style: voice.style ?? 0.5,
+        },
+      }),
+    });
+    if (!res.ok) return { ok: false, reason: `ElevenLabs HTTP ${res.status}` };
+    const blob = await res.blob();
+    if (mine !== playbackSeq) return { ok: true, voiceId };
+    await playAudioBlobWithLevel(blob, agentId, text, mine);
+    return { ok: true, voiceId };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function pcmBase64ToWavBlob(b64: string, sampleRate = 24000): Blob {
+  const bin = atob(b64);
+  const pcmLen = bin.length;
+  const buf = new ArrayBuffer(44 + pcmLen);
+  const v = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  v.setUint32(4, 36 + pcmLen, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  v.setUint32(40, pcmLen, true);
+  const bytes = new Uint8Array(buf, 44);
+  for (let i = 0; i < pcmLen; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+async function trySpeakGeminiAudio(
+  text: string,
+  voice: AgentVoiceConfig,
+  agentId: AgentId,
+  mine: number,
+): Promise<{ ok: true; voiceId: string } | { ok: false; reason: string }> {
+  const apiKey = await getGeminiTtsKey();
+  if (!apiKey) return { ok: false, reason: 'Gemini API key not set' };
+  const voiceName = voice.gender === 'F' ? 'Aoede' : 'Charon';
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), CLOUD_TTS_TIMEOUT_MS);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      signal: ac.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: text.slice(0, 600) }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+        },
+      }),
+    });
+    if (!res.ok) return { ok: false, reason: `Gemini TTS HTTP ${res.status}` };
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }>;
+    };
+    const inline = json.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    if (!inline?.data) return { ok: false, reason: 'Gemini TTS returned no audio data' };
+    const mime = (inline.mimeType || '').toLowerCase();
+    const blob = mime.includes('pcm') || !mime.includes('wav')
+      ? pcmBase64ToWavBlob(inline.data, 24000)
+      : new Blob([Uint8Array.from(atob(inline.data), (c) => c.charCodeAt(0))], { type: 'audio/wav' });
+    if (mine !== playbackSeq) return { ok: true, voiceId: voiceName };
+    await playAudioBlobWithLevel(blob, agentId, text, mine);
+    return { ok: true, voiceId: voiceName };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Speak as any of the 9 agents directly via instant on-device Android
- * `TextToSpeech` (or Web `speechSynthesis` on desktop/browser).
- * Zero external voice servers, zero latency waits, zero HTTP 503 banners.
+ * Speak as any of the 9 agents.
+ * Default provider is `'local'` (instant on-device Android `TextToSpeech` / Web
+ * `speechSynthesis`, ZERO network fetches, zero HTTP 503 banners).
+ * Opt-in `'elevenlabs'` and `'gemini'` providers always fall back cleanly to
+ * local TTS on missing key, timeout, or HTTP error.
  */
 export async function speakAsAgent(
   text: string,
@@ -523,6 +729,25 @@ export async function speakAsAgent(
     const nativeSafe = stripLeadingForcedOpener(stripSpeechTags(raw));
     const chunks = chunkForSmoothSpeech(nativeSafe, 250);
     if (!chunks.length) return { engine: 'native' };
+
+    const provider = opts.providerOverride ?? getTtsProvider();
+    let fallbackReason: string | undefined;
+    if (provider === 'elevenlabs') {
+      const el = await trySpeakElevenLabs(nativeSafe, voice, norm, mine);
+      if (el.ok) {
+        recordTtsUsed({ agentId: norm, engine: 'elevenlabs', voiceId: el.voiceId });
+        return { engine: 'elevenlabs', voiceId: el.voiceId };
+      }
+      fallbackReason = el.reason;
+    } else if (provider === 'gemini') {
+      const gm = await trySpeakGeminiAudio(nativeSafe, voice, norm, mine);
+      if (gm.ok) {
+        recordTtsUsed({ agentId: norm, engine: 'gemini', voiceId: gm.voiceId });
+        return { engine: 'gemini', voiceId: gm.voiceId };
+      }
+      fallbackReason = gm.reason;
+    }
+
     const hasDevanagari = /[\u0900-\u097f]/.test(nativeSafe);
     const effectivePitch = opts.pitch ?? voice.fallbackPitch ?? 1.0;
     const effectiveRate = opts.rate ?? voice.fallbackRate ?? voice.speed;
@@ -535,7 +760,7 @@ export async function speakAsAgent(
           ? 'en-IN'
           : (voice.lang || 'en-IN'));
 
-    // Primary & only engine on Android: instant on-device built-in TextToSpeech.
+    // Primary default engine on Android: instant on-device built-in TextToSpeech.
     if (onPhone()) {
       const nativeId = `android-tts:${preferredLocale}:${effectiveFemale ? 'F' : 'M'}:${norm}`;
       const stopCadence = startSimulatedCadence(norm, nativeSafe);
@@ -556,10 +781,12 @@ export async function speakAsAgent(
         agentId: norm,
         engine: 'native',
         voiceId: nativeId,
+        ...(fallbackReason ? { fallbackReason } : {}),
       });
       return {
         engine: 'native',
         voiceId: nativeId,
+        ...(fallbackReason ? { fallbackReason } : {}),
       };
     }
 
@@ -602,10 +829,12 @@ export async function speakAsAgent(
       agentId: norm,
       engine: 'web',
       voiceId: webId,
+      ...(fallbackReason ? { fallbackReason } : {}),
     });
     return {
       engine: 'web',
       voiceId: webId,
+      ...(fallbackReason ? { fallbackReason } : {}),
     };
   } finally {
     if (mine === playbackSeq && !opts.keepMicMuted) {

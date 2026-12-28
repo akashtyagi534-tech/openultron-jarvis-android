@@ -36,6 +36,8 @@ import { OnboardingChecklist } from './SuperAgent';
 import { SecurityAndSyncSettings } from './BossVoiceprintSettings';
 import { PortalDeviceControlCard } from './PortalDeviceControlCard';
 import { RemoteBridgeCard } from './RemoteBridgeCard';
+import { SkillStoreCard } from './SkillStoreCard';
+import { VoiceSettingsCard } from './VoiceSettingsCard';
 import { AiControlCard } from './AiControlCard';
 import { UltraFeatureHub } from './UltraFeatureHub';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
@@ -174,6 +176,8 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
     <div className="mx">
       <style>{CSS}</style>
       <AlwaysReadyPermissionsCard hideWhenReady />
+      <VoiceSettingsCard />
+      <SkillStoreCard />
       <RemoteBridgeCard />
       <UpdatePanel />
       <LanguageField />

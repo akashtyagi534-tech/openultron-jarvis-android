@@ -90,6 +90,7 @@ import { PLAYSTORE_DEFAULT_REPO, runPlayStoreReview } from './playStoreAdvisor';
 import { openWarRoom } from '../jarvis-nav';
 import { saveRoutine, formatRoutineTime } from '../routines/scheduler';
 import { isSkillEnabled } from '../skills/registry';
+import { buildInstalledSkillsPromptIndex, useSkill } from '../skills/skillStore';
 import { buildLiveSystemStatus, buildMorningBriefing } from './morningBriefing';
 import { runReelPipeline } from './reelPipeline';
 import { runGeminiWebFallback } from './fallback';
@@ -150,21 +151,27 @@ const appLabel = (pkg: string): string =>
     android: 'System',
   })[pkg] ?? pkg.split('.').pop() ?? pkg;
 
-const truthSystem = (assistantName: string): string =>
-  `${assistantIdentityPrompt(assistantName)} ` +
-  'Never claim you already performed a phone action without returning its structured tool action JSON. ' +
-  'Never claim a task, fix, bug, report or device number is completed/verified without a real tool result in this same turn. ' +
-  'A pending task is ONLY pending. If a tool or real reading is unavailable, say: "Abhi real data nahi mila / yeh tool connected nahi hai." ' +
-  'You DO have built-in GitHub release/update check and repo_registry tools — never claim "mere paas tool nahi hai". ' +
-  'Available JSON actions: {"action":"open_app","app":"instagram|whatsapp|youtube|gemini|chatgpt|gmail|antigem"}, ' +
-  '{"action":"message","app":"whatsapp|instagram","to":"name","message":"text"}, ' +
-  '{"action":"play_music","query":"song"}, ' +
-  '{"action":"camera_vision","ask":"question"}, ' +
-  '{"action":"screen_vision","ask":"question"}, ' +
-  '{"action":"search","query":"topic"}, ' +
-  '{"action":"check_update"}, ' +
-  '{"action":"repo_registry","query":"optional search"}. ' +
-  'Never be sarcastic, rude, or dismissive.';
+const truthSystem = (assistantName: string): string => {
+  const skillsIdx = buildInstalledSkillsPromptIndex();
+  return (
+    `${assistantIdentityPrompt(assistantName)} ` +
+    'Never claim you already performed a phone action without returning its structured tool action JSON. ' +
+    'Never claim a task, fix, bug, report or device number is completed/verified without a real tool result in this same turn. ' +
+    'A pending task is ONLY pending. If a tool or real reading is unavailable, say: "Abhi real data nahi mila / yeh tool connected nahi hai." ' +
+    'You DO have built-in GitHub release/update check and repo_registry tools — never claim "mere paas tool nahi hai". ' +
+    'Available JSON actions: {"action":"open_app","app":"instagram|whatsapp|youtube|gemini|chatgpt|gmail|antigem"}, ' +
+    '{"action":"message","app":"whatsapp|instagram","to":"name","message":"text"}, ' +
+    '{"action":"play_music","query":"song"}, ' +
+    '{"action":"camera_vision","ask":"question"}, ' +
+    '{"action":"screen_vision","ask":"question"}, ' +
+    '{"action":"search","query":"topic"}, ' +
+    '{"action":"check_update"}, ' +
+    '{"action":"repo_registry","query":"optional search"}, ' +
+    '{"action":"use_skill","name":"skill-name"}. ' +
+    (skillsIdx ? `${skillsIdx} ` : '') +
+    'Never be sarcastic, rude, or dismissive.'
+  );
+};
 
 async function readAlerts(app?: TargetApp): Promise<AgentReply> {
   const st = await UltronAutomation.status().catch(() => null);
@@ -1671,6 +1678,18 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         }
         if (action.action === 'repo_registry') {
           return runIntent({ kind: 'repoRegistry', ...(action.query ? { query: action.query } : {}) }, deps);
+        }
+        if (action.action === 'use_skill') {
+          const loaded = useSkill(action.name);
+          if (!loaded.ok) return { text: loaded.error, agent: activeAgent };
+          const follow = await askWithMemory(
+            `Follow this verified skill playbook (${loaded.name} v${loaded.version}) to answer the user concisely without echoing raw markdown or JSON:\n\n${loaded.body}\n\nUser request: ${intent.text}`,
+            { agentId: activeAgent, system: truthSystem(aname) },
+          );
+          return {
+            text: stripVendorSelfIntro(follow, aname, userAskedBackendApi(intent.text)),
+            agent: activeAgent,
+          };
         }
       }
       const withSource = sources.length
