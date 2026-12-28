@@ -20,6 +20,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.TimeZone;
 
 /**
@@ -37,7 +39,7 @@ import java.util.TimeZone;
 public class CalendarPlugin extends Plugin {
 
     private boolean has(String perm) {
-        return ContextCompat.checkSelfPermission(getContext(), perm) == PackageManager.PERMISSION_GRANTED;
+        return PermissionManagerPlugin.hasPermission(getContext(), perm);
     }
 
     private JSObject statusObj() {
@@ -54,7 +56,14 @@ public class CalendarPlugin extends Plugin {
 
     @PluginMethod
     public void requestAccess(PluginCall call) {
-        requestPermissionForAliases(new String[]{"read", "write"}, call, "onPermResult");
+        List<String> missing = new ArrayList<>();
+        if (!has(Manifest.permission.READ_CALENDAR)) missing.add("read");
+        if (!has(Manifest.permission.WRITE_CALENDAR)) missing.add("write");
+        if (missing.isEmpty()) {
+            call.resolve(statusObj());
+            return;
+        }
+        requestPermissionForAliases(missing.toArray(new String[0]), call, "onPermResult");
     }
 
     @PermissionCallback

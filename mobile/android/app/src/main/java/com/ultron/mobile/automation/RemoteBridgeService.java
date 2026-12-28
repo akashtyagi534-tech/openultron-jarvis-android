@@ -37,6 +37,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.service.notification.StatusBarNotification;
 import android.util.Base64;
 import android.util.Log;
 import android.util.Size;
@@ -87,7 +88,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *    on every incoming request.
  *  - Verifies SHA-256 command signature + 5-minute timestamp window + unseen nonce
  *    (replay protection) before executing any action, and shows a visible Toast
- *    plus alert notification whenever a remote request executes.
+ *    plus grouped alert notifications whenever a remote request executes, while
+ *    recording non-sensitive entries in the local in-app activity log.
  *  - Live Camera & Audio Intercom streams display unmistakable ongoing
  *    notifications ("Live Camera Active" / "Audio Intercom Active") with a Stop
  *    action that immediately releases camera and microphone hardware.
@@ -101,7 +103,11 @@ public class RemoteBridgeService extends Service {
     private static final String CHANNEL_ID = "ultron_remote_bridge";
     private static final String STREAM_CHANNEL_ID = "ultron_remote_bridge_stream";
     private static final String ALERT_CHANNEL_ID = "ultron_remote_bridge_alerts";
+    private static final String ALERT_GROUP_KEY = "com.ultron.mobile.REMOTE_BRIDGE_ALERTS";
+    private static final String ACTIVITY_LOG_KEY = "activity_log_json";
+    private static final int MAX_ACTIVITY_LOG = 50;
     private static final int NOTIF_ID = 4401;
+    private static final int ALERT_SUMMARY_NOTIF_ID = 4499;
     private static final int ALERT_NOTIF_BASE = 4500;
     private static final long POLL_INTERVAL_SEC = 5L;
     private static final long MAX_CLOCK_SKEW_MS = 5 * 60_000L;
@@ -120,6 +126,8 @@ public class RemoteBridgeService extends Service {
     private static volatile RemoteBridgeService instance = null;
     private static volatile RemoteTaskListener taskListener = null;
     private static volatile StreamStateListener streamStateListener = null;
+    private static volatile ActivityLogListener activityLogListener = null;
+    private static final Object ACTIVITY_LOG_LOCK = new Object();
 
     private static volatile boolean cameraStreaming = false;
     private static volatile boolean micStreaming = false;
@@ -135,12 +143,20 @@ public class RemoteBridgeService extends Service {
         void onStreamStateChanged(JSONObject state);
     }
 
+    public interface ActivityLogListener {
+        void onActivityLogUpdated(JSONArray entries);
+    }
+
     public static void setTaskListener(RemoteTaskListener listener) {
         taskListener = listener;
     }
 
     public static void setStreamStateListener(StreamStateListener listener) {
         streamStateListener = listener;
+    }
+
+    public static void setActivityLogListener(ActivityLogListener listener) {
+        activityLogListener = listener;
     }
 
     public static boolean isRunning() {
@@ -442,7 +458,7 @@ public class RemoteBridgeService extends Service {
         boolean allowCam = sp.getBoolean("allow_camera", false);
         boolean allowMic = sp.getBoolean("allow_mic", false);
 
-        notifyRemoteExecution(controllerName, wantScreenshot, wantLocation, !remoteTask.isEmpty(), cameraAction, micAction);
+        notifyRemoteExecution(commandId, controllerName, wantScreenshot, wantLocation, !remoteTask.isEmpty(), cameraAction, micAction);
 
         JSONObject result = new JSONObject();
         StringBuilder status = new StringBuilder();
@@ -558,8 +574,10 @@ public class RemoteBridgeService extends Service {
             }
 
             httpPostJson(relayUrl + "/relay/commands/" + URLEncoder.encode(commandId, "UTF-8") + "/result", result.toString(), 15_000);
+            updateActivityOutcome(commandId, ok ? "ok" : "failed");
         } catch (Exception e) {
             Log.w(TAG, "Failed handling remote command: " + e.getMessage());
+            updateActivityOutcome(commandId, "error");
         }
     }
 
@@ -1390,7 +1408,113 @@ public class RemoteBridgeService extends Service {
         }
     }
 
+    private static String trimField(String value, int maxLen) {
+        if (value == null) return "";
+        String clean = value.trim();
+        return clean.length() > maxLen ? clean.substring(0, maxLen) : clean;
+    }
+
+    public static JSONArray readActivityLog(Context ctx) {
+        synchronized (ACTIVITY_LOG_LOCK) {
+            String raw = prefs(ctx).getString(ACTIVITY_LOG_KEY, "[]");
+            try {
+                return new JSONArray(raw);
+            } catch (Exception e) {
+                return new JSONArray();
+            }
+        }
+    }
+
+    public static void clearActivityLog(Context ctx) {
+        JSONArray empty = new JSONArray();
+        synchronized (ACTIVITY_LOG_LOCK) {
+            prefs(ctx).edit().remove(ACTIVITY_LOG_KEY).apply();
+        }
+        ActivityLogListener listener = activityLogListener;
+        if (listener != null) {
+            new Handler(Looper.getMainLooper()).post(() -> listener.onActivityLogUpdated(empty));
+        }
+    }
+
+    private void recordActivity(String commandId, String controllerName, String summary, String outcome) {
+        JSONArray snapshot;
+        synchronized (ACTIVITY_LOG_LOCK) {
+            JSONArray existing = readActivityLog(this);
+            JSONArray next = new JSONArray();
+            try {
+                JSONObject entry = new JSONObject();
+                entry.put("id", trimField(commandId, 80));
+                entry.put("timestamp", System.currentTimeMillis());
+                entry.put("controllerName", trimField(controllerName, 80));
+                entry.put("summary", trimField(summary, 160));
+                entry.put("outcome", trimField(outcome, 24));
+                next.put(entry);
+            } catch (Exception ignored) {
+            }
+            for (int i = 0; i < existing.length() && next.length() < MAX_ACTIVITY_LOG; i++) {
+                JSONObject item = existing.optJSONObject(i);
+                if (item != null) next.put(item);
+            }
+            prefs(this).edit().putString(ACTIVITY_LOG_KEY, next.toString()).apply();
+            snapshot = next;
+        }
+        emitActivityLog(snapshot);
+    }
+
+    private void updateActivityOutcome(String commandId, String outcome) {
+        if (commandId == null || commandId.trim().isEmpty()) return;
+        JSONArray snapshot = null;
+        synchronized (ACTIVITY_LOG_LOCK) {
+            JSONArray existing = readActivityLog(this);
+            for (int i = 0; i < existing.length(); i++) {
+                JSONObject item = existing.optJSONObject(i);
+                if (item != null && commandId.equals(item.optString("id", ""))) {
+                    try {
+                        item.put("outcome", trimField(outcome, 24));
+                        prefs(this).edit().putString(ACTIVITY_LOG_KEY, existing.toString()).apply();
+                        snapshot = existing;
+                    } catch (Exception ignored) {
+                    }
+                    break;
+                }
+            }
+        }
+        if (snapshot != null) emitActivityLog(snapshot);
+    }
+
+    private void emitActivityLog(JSONArray snapshot) {
+        ActivityLogListener listener = activityLogListener;
+        if (listener == null || snapshot == null) return;
+        final String serialized = snapshot.toString();
+        mainHandler.post(() -> {
+            ActivityLogListener current = activityLogListener;
+            if (current == null) return;
+            try {
+                current.onActivityLogUpdated(new JSONArray(serialized));
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private int countActiveGroupedAlerts(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null) {
+            try {
+                int count = 0;
+                for (StatusBarNotification sbn : nm.getActiveNotifications()) {
+                    if (sbn.getId() != ALERT_SUMMARY_NOTIF_ID
+                            && ALERT_GROUP_KEY.equals(sbn.getNotification().getGroup())) {
+                        count++;
+                    }
+                }
+                if (count > 0) return count;
+            } catch (Exception ignored) {
+            }
+        }
+        return Math.max(1, Math.min(alertSeq, 5));
+    }
+
     private void notifyRemoteExecution(
+            String commandId,
             String controllerName,
             boolean shot,
             boolean loc,
@@ -1416,7 +1540,12 @@ public class RemoteBridgeService extends Service {
             if (what.length() > 0) what.append(", ");
             what.append("task");
         }
-        final String msg = "Remote request from " + controllerName + ": " + (what.length() > 0 ? what : "command");
+        final String summary = what.length() > 0 ? what.toString() : "command";
+        final String safeController = (controllerName == null || controllerName.trim().isEmpty())
+                ? "Paired device"
+                : controllerName.trim();
+        final String msg = "Remote request from " + safeController + ": " + summary;
+        recordActivity(commandId, safeController, summary, "received");
         mainHandler.post(() -> {
             try {
                 Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
@@ -1425,13 +1554,50 @@ public class RemoteBridgeService extends Service {
             try {
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                 if (nm != null) {
+                    Intent openIntent = new Intent(this, MainActivity.class);
+                    PendingIntent openPi = PendingIntent.getActivity(
+                            this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                    int childId = ALERT_NOTIF_BASE + (alertSeq++ % 5);
                     Notification n = new NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
                             .setSmallIcon(android.R.drawable.ic_dialog_info)
                             .setContentTitle("Jarvis Remote Bridge")
                             .setContentText(msg)
+                            .setContentIntent(openPi)
+                            .setGroup(ALERT_GROUP_KEY)
+                            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                             .setAutoCancel(true)
                             .build();
-                    nm.notify(ALERT_NOTIF_BASE + (alertSeq++ % 5), n);
+                    nm.notify(childId, n);
+
+                    int activeCount = countActiveGroupedAlerts(nm);
+                    NotificationCompat.InboxStyle inbox = new NotificationCompat.InboxStyle();
+                    JSONArray logEntries = readActivityLog(this);
+                    int maxLines = Math.min(logEntries.length(), 5);
+                    for (int i = 0; i < maxLines; i++) {
+                        JSONObject item = logEntries.optJSONObject(i);
+                        if (item == null) continue;
+                        String who = item.optString("controllerName", "Paired device");
+                        String whatItem = item.optString("summary", "command");
+                        inbox.addLine(who + ": " + whatItem);
+                    }
+                    String summaryTitle = "Jarvis Remote Bridge";
+                    String summaryText = activeCount + " remote request" + (activeCount == 1 ? "" : "s") + " — latest: " + summary;
+                    inbox.setBigContentTitle(summaryTitle);
+                    inbox.setSummaryText(logEntries.length() + " logged in app");
+                    Notification groupSummary = new NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+                            .setSmallIcon(android.R.drawable.ic_dialog_info)
+                            .setContentTitle(summaryTitle)
+                            .setContentText(summaryText)
+                            .setStyle(inbox)
+                            .setNumber(activeCount)
+                            .setContentIntent(openPi)
+                            .setGroup(ALERT_GROUP_KEY)
+                            .setGroupSummary(true)
+                            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                            .setOnlyAlertOnce(true)
+                            .setAutoCancel(true)
+                            .build();
+                    nm.notify(ALERT_SUMMARY_NOTIF_ID, groupSummary);
                 }
             } catch (Exception ignored) {
             }

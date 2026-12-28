@@ -1,25 +1,34 @@
 package com.ultron.mobile;
 
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.WindowManager;
+import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 
 import androidx.activity.EdgeToEdge;
 
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.ultron.mobile.automation.BrainMemoryPlugin;
 import com.ultron.mobile.automation.CalendarPlugin;
 import com.ultron.mobile.automation.CallsSmsPlugin;
 import com.ultron.mobile.automation.DeviceControlPlugin;
 import com.ultron.mobile.automation.EdgeTtsPlugin;
+import com.ultron.mobile.automation.PermissionManagerPlugin;
 import com.ultron.mobile.automation.RemoteBridgePlugin;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import com.ultron.mobile.automation.RoutinePlugin;
 import com.ultron.mobile.automation.SafFilesPlugin;
 import com.ultron.mobile.automation.SecurityLockPlugin;
@@ -34,6 +43,25 @@ public class MainActivity extends BridgeActivity {
     public static final String KEY_KEEP_SCREEN_ON = "keep_screen_on";
     private static volatile MainActivity activeInstance;
     private BroadcastReceiver unlockReceiver;
+
+    private static int effectivePort(Uri uri) {
+        if (uri.getPort() != -1) return uri.getPort();
+        return "https".equals(uri.getScheme()) ? 443 : "http".equals(uri.getScheme()) ? 80 : -1;
+    }
+
+    private static boolean isAppOrigin(Bridge bridge, Uri origin) {
+        if (bridge == null || origin == null || origin.getHost() == null || origin.getScheme() == null) {
+            return false;
+        }
+        String appUrl = bridge.getAppUrl();
+        if (appUrl == null || appUrl.isEmpty()) return false;
+        Uri appUri = Uri.parse(appUrl);
+        return appUri.getScheme() != null
+                && appUri.getHost() != null
+                && appUri.getScheme().equals(origin.getScheme())
+                && appUri.getHost().equals(origin.getHost())
+                && effectivePort(appUri) == effectivePort(origin);
+    }
 
     public static boolean isKeepScreenOnEnabled(Context ctx) {
         try {
@@ -89,18 +117,53 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SafFilesPlugin.class);
         registerPlugin(CalendarPlugin.class);
         registerPlugin(SecurityLockPlugin.class);
+        registerPlugin(PermissionManagerPlugin.class);
         super.onCreate(savedInstanceState);
         activeInstance = this;
         EdgeToEdge.enable(this);
         applyKeepScreenOn(isKeepScreenOnEnabled(this));
         // Allow VelvetVoice WAV playback + Web Audio lip-sync to start after async
-        // Render generation without requiring a second WebView tap gesture.
+        // Render generation without requiring a second WebView tap gesture, and
+        // auto-grant trusted-origin WebView mic/camera requests when the OS runtime
+        // permission is already granted so users are never prompted twice.
         try {
             Bridge bridge = getBridge();
             WebView web = bridge != null ? bridge.getWebView() : null;
-            if (web != null) web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+            if (web != null) {
+                web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                web.setWebChromeClient(new BridgeWebChromeClient(bridge) {
+                    @Override
+                    public void onPermissionRequest(final PermissionRequest request) {
+                        if (request == null) return;
+                        String[] resources = request.getResources();
+                        if (resources == null || resources.length == 0) {
+                            super.onPermissionRequest(request);
+                            return;
+                        }
+                        List<String> requested = Arrays.asList(resources);
+                        List<String> needed = new ArrayList<>();
+                        if (requested.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                            needed.add(Manifest.permission.CAMERA);
+                        }
+                        if (requested.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                            needed.add(Manifest.permission.RECORD_AUDIO);
+                        }
+                        if (!needed.isEmpty() && isAppOrigin(bridge, request.getOrigin())) {
+                            String[] missing = PermissionManagerPlugin.missingPermissions(
+                                    MainActivity.this,
+                                    needed.toArray(new String[0])
+                            );
+                            if (missing.length == 0) {
+                                runOnUiThread(() -> request.grant(resources));
+                                return;
+                            }
+                        }
+                        super.onPermissionRequest(request);
+                    }
+                });
+            }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to relax WebView media gesture requirement", e);
+            Log.w(TAG, "Failed to configure WebView media/permission client", e);
         }
 
         // Dynamic ACTION_USER_PRESENT listener (Android 8+ restricts manifest receivers).

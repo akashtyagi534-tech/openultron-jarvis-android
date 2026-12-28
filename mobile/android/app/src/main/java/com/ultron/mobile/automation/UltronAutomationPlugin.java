@@ -159,34 +159,7 @@ public class UltronAutomationPlugin extends Plugin {
     @PluginMethod
     public void openSettings(PluginCall call) {
         String what = call.getString("what", "");
-        Intent i;
-        if ("accessibility".equals(what)) {
-            i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-        } else if ("notifications".equals(what)) {
-            i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
-        } else if ("overlay".equals(what)) {
-            i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    android.net.Uri.parse("package:" + getContext().getPackageName()));
-        } else if ("install".equals(what)) {
-            i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    android.net.Uri.parse("package:" + getContext().getPackageName()));
-        } else if ("battery".equals(what)) {
-            try {
-                i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        android.net.Uri.parse("package:" + getContext().getPackageName()));
-            } catch (Exception ignored) {
-                i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-            }
-        } else if ("assist".equals(what)) {
-            i = new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS);
-            if (i.resolveActivity(getContext().getPackageManager()) == null) {
-                i = new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
-            }
-        } else {
-            i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(android.net.Uri.parse("package:" + getContext().getPackageName()));
-        }
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent i = PermissionManagerPlugin.buildSpecialSettingsIntent(getContext(), what);
         getContext().startActivity(i);
         call.resolve();
     }
@@ -576,21 +549,15 @@ public class UltronAutomationPlugin extends Plugin {
 
     @PluginMethod
     public void batteryOptStatus(PluginCall call) {
-        boolean ignoring = false;
-        try {
-            PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
-            if (pm != null) ignoring = pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
-        } catch (Exception ignored) {
-        }
         JSObject ret = new JSObject();
-        ret.put("ignoring", ignoring);
+        ret.put("ignoring", PermissionManagerPlugin.isIgnoringBatteryOptimizations(getContext()));
         call.resolve(ret);
     }
 
     // --------------------------------------------------------- floating orb
     @PluginMethod
     public void showOrb(PluginCall call) {
-        if (!Settings.canDrawOverlays(getContext())) {
+        if (!PermissionManagerPlugin.canDrawOverlays(getContext())) {
             call.reject("Overlay permission is off. Enable \"Display over other apps\" for Ultron.");
             return;
         }
@@ -611,7 +578,7 @@ public class UltronAutomationPlugin extends Plugin {
     @PluginMethod
     public void orbStatus(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("permission", Settings.canDrawOverlays(getContext()));
+        ret.put("permission", PermissionManagerPlugin.canDrawOverlays(getContext()));
         ret.put("running", FloatingOrbService.running);
         // Live sync with AccessibilityService instance: the HUD/orb toggle can show the real state.
         ret.put("accessibility", UltronAccessibilityService.get() != null);

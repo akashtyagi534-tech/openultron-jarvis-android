@@ -696,6 +696,8 @@ describe('live camera & audio intercom', () => {
     expect(onHtml).toContain('Disable Remote Bridge');
     expect(onHtml).toContain('Active: Screenshot · GPS · Tasks · Live Camera · Audio Intercom');
     expect(onHtml).toContain('Open Controller');
+    expect(onHtml).toContain('Recent Activity (0)');
+    expect(onHtml).toContain('grouped alert notification');
   });
 
   it('renders PairedTargetController with active target selector, in-memory PIN input, and quick actions', () => {

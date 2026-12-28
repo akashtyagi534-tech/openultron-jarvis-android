@@ -52,6 +52,14 @@ export type RemoteCommandReceivedEvent = {
   controllerName: string;
 };
 
+export type RemoteActivityLogEntry = {
+  id: string;
+  timestamp: number;
+  controllerName: string;
+  summary: string;
+  outcome: string;
+};
+
 export type RemoteTaskResultInput = {
   commandId: string;
   ok: boolean;
@@ -69,6 +77,8 @@ export interface RemoteBridgePlugin {
   requestCameraPermission(): Promise<{ granted: boolean }>;
   requestMicPermission(): Promise<{ granted: boolean }>;
   getCurrentLocation(): Promise<RemoteLocation>;
+  getActivityLog(): Promise<{ entries: RemoteActivityLogEntry[] }>;
+  clearActivityLog(): Promise<{ ok: boolean }>;
   submitTaskResult(options: RemoteTaskResultInput): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'remoteCommandReceived',
@@ -77,6 +87,10 @@ export interface RemoteBridgePlugin {
   addListener(
     eventName: 'streamStateChanged',
     listenerFunc: (event: RemoteStreamStateEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'activityLogUpdated',
+    listenerFunc: (event: { entries: RemoteActivityLogEntry[] }) => void,
   ): Promise<PluginListenerHandle>;
 }
 

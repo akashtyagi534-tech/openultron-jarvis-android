@@ -63,7 +63,7 @@ public class CallsSmsPlugin extends Plugin {
     }
 
     private boolean has(String perm) {
-        return ContextCompat.checkSelfPermission(getContext(), perm) == PackageManager.PERMISSION_GRANTED;
+        return PermissionManagerPlugin.hasPermission(getContext(), perm);
     }
 
     private JSObject buildStatus() {
@@ -84,22 +84,34 @@ public class CallsSmsPlugin extends Plugin {
     @PluginMethod
     public void requestAccess(PluginCall call) {
         String scope = call.getString("scope", "all");
+        List<String> requested = new ArrayList<>();
         if ("contacts".equals(scope)) {
-            requestPermissionForAlias("contacts", call, "onAccessResult");
+            if (!has(Manifest.permission.READ_CONTACTS)) requested.add("contacts");
         } else if ("callPhone".equals(scope)) {
-            requestPermissionForAlias("callPhone", call, "onAccessResult");
+            if (!has(Manifest.permission.CALL_PHONE)) requested.add("callPhone");
         } else if ("callLog".equals(scope)) {
-            requestPermissionForAlias("callLog", call, "onAccessResult");
+            if (!has(Manifest.permission.READ_CALL_LOG)) requested.add("callLog");
         } else if ("readSms".equals(scope)) {
-            requestPermissionForAlias("readSms", call, "onAccessResult");
+            if (!has(Manifest.permission.READ_SMS)) requested.add("readSms");
         } else if ("sendSms".equals(scope)) {
-            requestPermissionForAlias("sendSms", call, "onAccessResult");
+            if (!has(Manifest.permission.SEND_SMS)) requested.add("sendSms");
         } else {
-            requestPermissionForAliases(
-                    new String[]{"contacts", "callPhone", "callLog", "readSms", "sendSms"},
-                    call,
-                    "onAccessResult"
-            );
+            if (!has(Manifest.permission.READ_CONTACTS)) requested.add("contacts");
+            if (!has(Manifest.permission.CALL_PHONE)) requested.add("callPhone");
+            if (!has(Manifest.permission.READ_CALL_LOG)) requested.add("callLog");
+            if (!has(Manifest.permission.READ_SMS)) requested.add("readSms");
+            if (!has(Manifest.permission.SEND_SMS)) requested.add("sendSms");
+        }
+        if (requested.isEmpty()) {
+            JSObject ret = buildStatus();
+            ret.put("contactsState", has(Manifest.permission.READ_CONTACTS));
+            call.resolve(ret);
+            return;
+        }
+        if (requested.size() == 1) {
+            requestPermissionForAlias(requested.get(0), call, "onAccessResult");
+        } else {
+            requestPermissionForAliases(requested.toArray(new String[0]), call, "onAccessResult");
         }
     }
 

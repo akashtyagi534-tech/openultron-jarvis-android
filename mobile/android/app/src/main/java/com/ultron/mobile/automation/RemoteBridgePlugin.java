@@ -16,6 +16,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -59,12 +60,18 @@ public class RemoteBridgePlugin extends Plugin {
             ev.put("micController", state.optString("micController", ""));
             notifyListeners("streamStateChanged", ev);
         });
+        RemoteBridgeService.setActivityLogListener(entries -> {
+            JSObject ev = new JSObject();
+            ev.put("entries", entries == null ? new JSONArray() : entries);
+            notifyListeners("activityLogUpdated", ev);
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
         RemoteBridgeService.setTaskListener(null);
         RemoteBridgeService.setStreamStateListener(null);
+        RemoteBridgeService.setActivityLogListener(null);
         super.handleOnDestroy();
     }
 
@@ -116,14 +123,10 @@ public class RemoteBridgePlugin extends Plugin {
     @PluginMethod
     public void getStatus(PluginCall call) {
         SharedPreferences sp = RemoteBridgeService.prefs(getContext());
-        boolean fine = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        boolean coarse = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        boolean cam = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
-                == PackageManager.PERMISSION_GRANTED;
-        boolean mic = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED;
+        boolean fine = PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION);
+        boolean coarse = PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION);
+        boolean cam = PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.CAMERA);
+        boolean mic = PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.RECORD_AUDIO);
         JSObject ret = new JSObject();
         ret.put("running", RemoteBridgeService.isRunning());
         ret.put("enabled", sp.getBoolean("enabled", false));
@@ -196,7 +199,7 @@ public class RemoteBridgePlugin extends Plugin {
 
     @PluginMethod
     public void requestLocationPermission(PluginCall call) {
-        if (getPermissionState("location") == PermissionState.GRANTED) {
+        if (PermissionManagerPlugin.hasLocationPermission(getContext())) {
             JSObject ret = new JSObject();
             ret.put("granted", true);
             call.resolve(ret);
@@ -208,14 +211,13 @@ public class RemoteBridgePlugin extends Plugin {
     @PermissionCallback
     private void locationPermCallback(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("granted", getPermissionState("location") == PermissionState.GRANTED);
+        ret.put("granted", PermissionManagerPlugin.hasLocationPermission(getContext()));
         call.resolve(ret);
     }
 
     @PluginMethod
     public void requestCameraPermission(PluginCall call) {
-        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
-                == PackageManager.PERMISSION_GRANTED) {
+        if (PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.CAMERA)) {
             JSObject ret = new JSObject();
             ret.put("granted", true);
             call.resolve(ret);
@@ -227,15 +229,13 @@ public class RemoteBridgePlugin extends Plugin {
     @PermissionCallback
     private void cameraPermCallback(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("granted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
-                == PackageManager.PERMISSION_GRANTED);
+        ret.put("granted", PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.CAMERA));
         call.resolve(ret);
     }
 
     @PluginMethod
     public void requestMicPermission(PluginCall call) {
-        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED) {
+        if (PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.RECORD_AUDIO)) {
             JSObject ret = new JSObject();
             ret.put("granted", true);
             call.resolve(ret);
@@ -247,8 +247,7 @@ public class RemoteBridgePlugin extends Plugin {
     @PermissionCallback
     private void micPermCallback(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("granted", ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED);
+        ret.put("granted", PermissionManagerPlugin.hasPermission(getContext(), Manifest.permission.RECORD_AUDIO));
         call.resolve(ret);
     }
 
@@ -264,6 +263,22 @@ public class RemoteBridgePlugin extends Plugin {
         ret.put("longitude", loc.optDouble("longitude"));
         ret.put("accuracy", loc.optDouble("accuracy", 0));
         ret.put("timestamp", loc.optLong("timestamp", System.currentTimeMillis()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getActivityLog(PluginCall call) {
+        JSONArray entries = RemoteBridgeService.readActivityLog(getContext());
+        JSObject ret = new JSObject();
+        ret.put("entries", entries);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearActivityLog(PluginCall call) {
+        RemoteBridgeService.clearActivityLog(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
         call.resolve(ret);
     }
 

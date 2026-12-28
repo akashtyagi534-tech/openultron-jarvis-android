@@ -2949,7 +2949,7 @@ export function UltronPage() {
       </>
       )}
 
-      {onPhone() && !setup && !scan && <SetupGateModal />}
+      {onPhone() && !setup && !scan && <SetupGateModal link={phoneLink} onSaveLink={savePhoneLink} />}
       {repoDialog && <GitHubRepoRegistryDialog onClose={() => setRepoDialog(false)} />}
 
       {actions && (

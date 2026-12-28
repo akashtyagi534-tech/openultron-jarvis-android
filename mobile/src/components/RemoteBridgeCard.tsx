@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { RemoteBridge, type RemoteBridgeNativeStatus } from '../plugins/remoteBridge';
+import { RemoteBridge, type RemoteActivityLogEntry, type RemoteBridgeNativeStatus } from '../plugins/remoteBridge';
 import { PairedTargetController } from './PairedTargetController';
 import {
   applyNewPasscode,
@@ -30,11 +30,37 @@ export function RemoteBridgeCard() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [showController, setShowController] = useState(false);
+  const [activityLog, setActivityLog] = useState<RemoteActivityLogEntry[]>([]);
+
+  const refreshActivityLog = async () => {
+    if (!Capacitor.isNativePlatform()) return;
+    const res = await RemoteBridge.getActivityLog().catch(() => null);
+    if (res && Array.isArray(res.entries)) {
+      setActivityLog(res.entries);
+    }
+  };
+
+  const handleClearActivityLog = async () => {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      await RemoteBridge.clearActivityLog();
+      setActivityLog([]);
+      setNotice('Remote activity log cleared.');
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
 
   const refreshStatusAndDevices = async (relayUrl = cfg.relayUrl) => {
     if (Capacitor.isNativePlatform()) {
-      const st = await RemoteBridge.getStatus().catch(() => null);
+      const [st, logRes] = await Promise.all([
+        RemoteBridge.getStatus().catch(() => null),
+        RemoteBridge.getActivityLog().catch(() => null),
+      ]);
       setNativeStatus(st);
+      if (logRes && Array.isArray(logRes.entries)) {
+        setActivityLog(logRes.entries);
+      }
       if (st?.deviceModel) {
         setCfg((prev) => {
           if (prev.deviceName && prev.deviceName !== 'Jarvis Phone') return prev;
@@ -67,8 +93,14 @@ export function RemoteBridgeCard() {
           : prev,
       );
     }).catch(() => null);
+    const activityListenerPromise = RemoteBridge.addListener('activityLogUpdated', (ev) => {
+      if (Array.isArray(ev.entries)) {
+        setActivityLog(ev.entries);
+      }
+    }).catch(() => null);
     return () => {
       void listenerPromise.then((h) => h?.remove()).catch(() => undefined);
+      void activityListenerPromise.then((h) => h?.remove()).catch(() => undefined);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -530,6 +562,57 @@ export function RemoteBridgeCard() {
               </ul>
             )}
           </div>
+        </details>
+
+        <details className="mx-details" style={{ gap: 10 }}>
+          <summary style={{ fontSize: 13.5, minHeight: 38 }}>
+            Recent Activity ({activityLog.length})
+          </summary>
+
+          <div className="mx-actions">
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ minHeight: 32, padding: '0 10px', fontSize: 11.5 }}
+              onClick={() => void refreshActivityLog()}
+            >
+              Refresh Log
+            </button>
+            <button
+              type="button"
+              className="mx-secondary"
+              style={{ minHeight: 32, padding: '0 10px', fontSize: 11.5 }}
+              disabled={activityLog.length === 0}
+              onClick={() => void handleClearActivityLog()}
+            >
+              Clear Log
+            </button>
+          </div>
+
+          {activityLog.length === 0 ? (
+            <p className="mx-hint" style={{ fontSize: 12 }}>
+              No remote requests logged yet. Incoming requests keep their grouped alert notification and are also recorded here.
+            </p>
+          ) : (
+            <ul className="mx-caps">
+              {activityLog.map((entry, idx) => (
+                <li key={`${entry.id || entry.timestamp}-${idx}`} style={{ padding: '8px 12px' }}>
+                  <div className="mx-cap-head">
+                    <b style={{ fontSize: 12.5 }}>{entry.controllerName || 'Paired device'}</b>
+                    <span
+                      className={`mx-badge ${entry.outcome === 'ok' ? 'mx-ok' : 'mx-off'}`}
+                      style={{ fontSize: 10 }}
+                    >
+                      {entry.outcome || 'received'}
+                    </span>
+                  </div>
+                  <p style={{ fontSize: 11.5 }}>
+                    {entry.summary || 'command'} · {new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
         </details>
       </div>
     </section>
