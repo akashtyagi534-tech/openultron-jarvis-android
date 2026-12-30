@@ -68,8 +68,10 @@ describe('Offline-first engine & 3-class router', () => {
     expect(parseCommand('flashlight band karo')).toEqual({ kind: 'torch', on: false });
     expect(parseCommand('torch toggle')).toEqual({ kind: 'torchToggle' });
     expect(parseCommand('flash available hai kya')).toEqual({ kind: 'flashlightStatus' });
-    expect(parseCommand('battery kitni hai')).toEqual({ kind: 'batteryStatus' });
+    expect(parseCommand('battery kitni hai')).toEqual({ kind: 'systemStatus' });
     expect(parseCommand('phone charging par laga hai')).toEqual({ kind: 'batteryStatus' });
+    expect(parseCommand('battery health check')).toEqual({ kind: 'batteryStatus' });
+    expect(parseCommand('battery temperature')).toEqual({ kind: 'batteryStatus' });
     expect(parseCommand('storage kitna free hai')).toEqual({ kind: 'storageStatus' });
     expect(parseCommand('volume 65%')).toEqual({ kind: 'deviceControl', action: 'volume_set', value: 65 });
     expect(parseCommand('alarm volume 80%')).toEqual({ kind: 'deviceControl', action: 'alarm_volume_set', value: 80 });

@@ -967,12 +967,11 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     if (/\b(on|chalu|jala|jalao|open|enable|start)\b|चालू|जला/.test(low)) return { kind: 'torch', on: true };
   }
 
-  // 0a-offline. Battery / charging intelligence & storage checks (Class 1 local telemetry).
+  // 0a-offline. Detailed charging/health/temp telemetry (plain "battery kitni hai" stays on `systemStatus`).
   if (
     /\b(battery|batry|charging|charger|charge)\b|बैटरी|चार्जिंग/.test(low) &&
     !/\b(usage|settings?|saver|optimization)\b/i.test(low) &&
-    (/\b(kitni|kitna|percent|pct|level|status|health|temp|temperature|source|connected|laga|lagi|plugged|kya|batao|check|full|low)\b|कितनी|प्रतिशत/.test(low) ||
-      /^(?:battery|charging|battery\s+status)$/i.test(low))
+    /\b(charging|charger|charge|health|temp|temperature|source|connected|laga|lagi|plugged|full)\b/.test(low)
   ) {
     return { kind: 'batteryStatus' };
   }
