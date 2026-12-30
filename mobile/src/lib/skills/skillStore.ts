@@ -16,9 +16,37 @@
  *    `sha256` changes.
  */
 import { sha256Hex } from '../remote/remoteBridge';
+import { recordSkillExecution } from '../offline/offlineEngine';
 
 export const DEFAULT_SKILL_STORE_REPO = 'akashtyagi534-tech/dilruba-jarvis-skills';
+export const VANI_SKILL_CATALOG_REPO = 'akashtyagi534-tech/vani-skills-catalog';
 export const DEFAULT_SKILL_STORE_BRANCH = 'main';
+
+export const SKILL_STORE_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  repo: string;
+  branch: string;
+  license: string;
+  countHint: number;
+}> = [
+  {
+    id: 'dilruba',
+    label: 'Dilruba & Jarvis (8)',
+    repo: DEFAULT_SKILL_STORE_REPO,
+    branch: 'main',
+    license: 'Clean-room',
+    countHint: 8,
+  },
+  {
+    id: 'vani',
+    label: 'Vani MIT Catalog (22)',
+    repo: VANI_SKILL_CATALOG_REPO,
+    branch: 'main',
+    license: 'MIT',
+    countHint: 22,
+  },
+];
 export const SKILL_STORE_CONFIG_KEY = 'jarvis.skill.store.config.v1';
 export const SKILL_STORE_INSTALLED_KEY = 'jarvis.skill.store.installed.v1';
 export const SKILL_STORE_CHANGED_EVENT = 'jarvis:skill-store-changed';
@@ -38,11 +66,15 @@ export type SkillStoreConfig = {
 
 export type SkillStoreEntry = {
   name: string;
+  title?: string;
   description: string;
   version: string;
   author: string;
+  category?: string;
+  license?: string;
   type: string;
   requirements: string[];
+  permissions?: string[];
   path: string;
   file: string;
   files?: string[];
@@ -301,22 +333,42 @@ export async function fetchSkillStoreIndex(
   }
   const validSkills: SkillStoreEntry[] = data.skills
     .filter((s): s is SkillStoreEntry => Boolean(s && typeof s.name === 'string' && typeof s.description === 'string'))
-    .map((s) => ({
-      name: s.name.trim(),
-      description: s.description.trim(),
-      version: typeof s.version === 'string' ? s.version : '1.0.0',
-      author: typeof s.author === 'string' ? s.author : 'unknown',
-      type: typeof s.type === 'string' ? s.type.trim().toLowerCase() : 'playbook',
-      requirements: Array.isArray(s.requirements) ? s.requirements.map(String) : [],
-      path: typeof s.path === 'string' && s.path.trim() ? s.path.trim() : `skills/${s.name.trim()}`,
-      file: typeof s.file === 'string' && s.file.trim() ? s.file.trim() : `skills/${s.name.trim()}/SKILL.md`,
-      ...(Array.isArray(s.files) ? { files: s.files.map(String) } : {}),
-      ...(typeof s.sha256 === 'string' && s.sha256.trim() ? { sha256: s.sha256.trim().toLowerCase() } : {}),
-      updated: typeof s.updated === 'string' ? s.updated.trim() : '',
-    }));
+    .map((s) => {
+      const cleanName = s.name.trim();
+      const rawPerms = Array.isArray((s as { permissions?: unknown }).permissions)
+        ? ((s as { permissions: unknown[] }).permissions).map(String)
+        : [];
+      const reqs = Array.isArray(s.requirements) ? s.requirements.map(String) : rawPerms;
+      return {
+        name: cleanName,
+        ...(typeof (s as { title?: unknown }).title === 'string' ? { title: String((s as { title: string }).title).trim() } : {}),
+        description: s.description.trim(),
+        version: typeof s.version === 'string' ? s.version : '1.0.0',
+        author: typeof s.author === 'string' ? s.author : 'unknown',
+        ...(typeof (s as { category?: unknown }).category === 'string' ? { category: String((s as { category: string }).category).trim() } : {}),
+        ...(typeof (s as { license?: unknown }).license === 'string'
+          ? { license: String((s as { license: string }).license).trim() }
+          : typeof (data as { license?: unknown }).license === 'string'
+            ? { license: String((data as { license: string }).license).trim() }
+            : {}),
+        type: typeof s.type === 'string' ? s.type.trim().toLowerCase() : 'playbook',
+        requirements: reqs,
+        ...(rawPerms.length ? { permissions: rawPerms } : {}),
+        path: typeof s.path === 'string' && s.path.trim() ? s.path.trim() : `skills/${cleanName}`,
+        file: typeof s.file === 'string' && s.file.trim() ? s.file.trim() : `skills/${cleanName}/SKILL.md`,
+        ...(Array.isArray(s.files) ? { files: s.files.map(String) } : {}),
+        ...(typeof s.sha256 === 'string' && s.sha256.trim() ? { sha256: s.sha256.trim().toLowerCase() } : {}),
+        updated: typeof s.updated === 'string' ? s.updated.trim() : '',
+      };
+    });
   saveSkillStoreConfig({ ...cfg, lastSyncedAt: Date.now() });
   return {
-    marketplace: typeof data.marketplace === 'string' ? data.marketplace : 'Dilruba & Jarvis Skills',
+    marketplace:
+      typeof data.marketplace === 'string'
+        ? data.marketplace
+        : typeof (data as { catalog?: unknown }).catalog === 'string'
+          ? String((data as { catalog: string }).catalog)
+          : 'Dilruba & Jarvis Skills',
     version: typeof data.version === 'number' ? data.version : 1,
     updated: typeof data.updated === 'string' ? data.updated : '',
     repo: cfg.repo,
@@ -437,15 +489,53 @@ export function buildInstalledSkillsPromptIndex(): string {
   return `INSTALLED SKILLS (load full instructions on demand with {"action":"use_skill","name":"<skill-name>"}):\n${lines.join('\n')}`;
 }
 
+/** Match an installed enabled skill offline via natural Hindi/Hinglish/English keywords. */
+export function matchLocalSkillTrigger(query: string): InstalledStoreSkill | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  const tokens = q.split(/[\s,.:;!?-]+/).filter((t) => t.length >= 3);
+  if (!tokens.length) return null;
+  let best: { skill: InstalledStoreSkill; score: number } | null = null;
+  for (const s of listInstalledStoreSkills()) {
+    if (!s.enabled) continue;
+    const slugWords = s.name.toLowerCase().split('-').filter((w) => w.length >= 3);
+    const desc = s.description.toLowerCase();
+    let score = 0;
+    if (q.includes(s.name.toLowerCase().replace(/-/g, ' '))) score += 5;
+    for (const t of tokens) {
+      if (slugWords.includes(t)) score += 3;
+      else if (desc.includes(t)) score += 1;
+    }
+    if (score >= 3 && (!best || score > best.score)) {
+      best = { skill: s, score };
+    }
+  }
+  return best ? best.skill : null;
+}
+
 /** On-demand `use_skill` loader returning the verified playbook body (<=6000 chars). */
-export function useSkill(name: string):
+export function useSkill(name: string, trigger = 'use_skill'):
   | { ok: true; name: string; description: string; body: string; version: string; sha256: string }
   | { ok: false; error: string } {
   const clean = name.trim().toLowerCase();
   const hit = listInstalledStoreSkills().find((s) => s.name === clean && s.enabled);
   if (!hit) {
+    recordSkillExecution({
+      skillName: name,
+      source: 'local-store',
+      trigger,
+      ok: false,
+      note: 'Not installed or disabled',
+    });
     return { ok: false, error: `Skill "${name}" is not installed or is disabled.` };
   }
+  recordSkillExecution({
+    skillName: hit.name,
+    source: hit.repo,
+    trigger,
+    ok: true,
+    note: `v${hit.version}`,
+  });
   return {
     ok: true,
     name: hit.name,

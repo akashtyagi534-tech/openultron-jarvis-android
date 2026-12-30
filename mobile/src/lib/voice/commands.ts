@@ -52,21 +52,45 @@ export type Intent =
   | { kind: 'openApp'; app: TargetApp }
   | { kind: 'openUnknown'; heard: string; suggestion?: TargetApp; label?: string }
   | { kind: 'torch'; on: boolean }
+  | { kind: 'torchToggle' }
+  | { kind: 'flashlightStatus' }
+  | { kind: 'batteryStatus' }
+  | { kind: 'storageStatus' }
+  | { kind: 'cameraLaunch'; mode: 'front' | 'rear' | 'video' }
+  | { kind: 'mediaNowPlaying' }
+  | { kind: 'scrollDir'; direction: 'left' | 'right' }
+  | { kind: 'navExtended'; action: 'recents' | 'notifications' | 'quickSettings' | 'screenshot' }
+  | { kind: 'copyText'; text: string }
   | {
       kind: 'deviceControl';
       action:
         | 'volume_up'
         | 'volume_down'
+        | 'volume_set'
+        | 'alarm_volume_set'
+        | 'ring_volume_set'
+        | 'set_ringer_mode'
         | 'mute'
         | 'unmute'
         | 'media_play_pause'
+        | 'media_play'
+        | 'media_pause'
+        | 'media_resume'
+        | 'media_stop'
         | 'media_next'
         | 'media_prev'
+        | 'media_seek_forward'
+        | 'media_seek_backward'
+        | 'brightness_up'
+        | 'brightness_down'
+        | 'set_brightness'
         | 'wifi_settings'
         | 'bluetooth_settings'
         | 'display_settings'
         | 'sound_settings'
         | 'set_alarm';
+      value?: number;
+      mode?: 'normal' | 'vibrate' | 'silent';
       hour?: number;
       minute?: number;
       label?: string;
@@ -159,7 +183,13 @@ export type Intent =
         | 'battery'
         | 'apps'
         | 'accessibility'
+        | 'accessibilityShortcut'
         | 'location'
+        | 'nfc'
+        | 'privacy'
+        | 'downloads'
+        | 'appPermissions'
+        | 'mediaControls'
         | 'developer'
         | 'autoStart';
     }
@@ -927,10 +957,64 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     }
   }
 
-  // 0a. Torch / flashlight ("torch on kar do", "flashlight band karo").
-  if (/\b(torch|flashlight|flash\s*light|light)\b|टॉर्च|फ्लैश/.test(low)) {
+  // 0a. Torch / flashlight ("torch on kar do", "light jala do", "flashlight band karo", "torch toggle", "flash available?").
+  if (/\b(torch|flashlight|flash\s*light|flash|roshni|light)\b|टॉर्च|फ्लैश/.test(low)) {
+    if (/\b(available|check|status|hai\s+kya|kya\s+.*\s+hai)\b/.test(low) && /\b(torch|flashlight|flash)\b/.test(low)) {
+      return { kind: 'flashlightStatus' };
+    }
+    if (/\b(toggle|palat|switch)\b/.test(low)) return { kind: 'torchToggle' };
     if (/\b(off|band|close|bujha|bujhao|disable)\b|बंद/.test(low)) return { kind: 'torch', on: false };
     if (/\b(on|chalu|jala|jalao|open|enable|start)\b|चालू|जला/.test(low)) return { kind: 'torch', on: true };
+  }
+
+  // 0a-offline. Battery / charging intelligence & storage checks (Class 1 local telemetry).
+  if (
+    /\b(battery|batry|charging|charger|charge)\b|बैटरी|चार्जिंग/.test(low) &&
+    !/\b(usage|settings?|saver|optimization)\b/i.test(low) &&
+    (/\b(kitni|kitna|percent|pct|level|status|health|temp|temperature|source|connected|laga|lagi|plugged|kya|batao|check|full|low)\b|कितनी|प्रतिशत/.test(low) ||
+      /^(?:battery|charging|battery\s+status)$/i.test(low))
+  ) {
+    return { kind: 'batteryStatus' };
+  }
+  if (
+    /\b(storage|space|free\s+space|disk|memory\s+kitni)\b|स्टोरेज/.test(low) &&
+    !/\bsettings?\b/i.test(low) &&
+    /\b(kitna|kitni|check|status|free|usage|batao|dikhao|available|used)\b/.test(low)
+  ) {
+    return { kind: 'storageStatus' };
+  }
+
+  // 0a-nav. Extended Accessibility navigation & copy text (Class 1 local).
+  if (/\b(recent\s+apps?|recents|background\s+apps|multitasking)\b/.test(low)) {
+    return { kind: 'navExtended', action: 'recents' };
+  }
+  if (/\b(notification\s+panel|notification\s+shade|notifications?\s+kholo|notification\s+drawer)\b/.test(low)) {
+    return { kind: 'navExtended', action: 'notifications' };
+  }
+  if (/\b(quick\s+settings?|control\s+panel)\b/.test(low)) {
+    return { kind: 'navExtended', action: 'quickSettings' };
+  }
+  if (/\b(scroll\s+left|baayen?\s+scroll|left\s+scroll)\b/.test(low)) {
+    return { kind: 'scrollDir', direction: 'left' };
+  }
+  if (/\b(scroll\s+right|daayen?\s+scroll|right\s+scroll)\b/.test(low)) {
+    return { kind: 'scrollDir', direction: 'right' };
+  }
+  if (/\b(phone\s+peeche|peeche\s+jao|piche\s+jao|back\s+jao)\b/.test(low)) {
+    return { kind: 'nav', action: 'back' };
+  }
+  if (/\b(front\s+camera|selfie\s+camera)\b/.test(low)) {
+    return { kind: 'cameraLaunch', mode: 'front' };
+  }
+  if (/\b(back\s+camera|rear\s+camera)\b/.test(low)) {
+    return { kind: 'cameraLaunch', mode: 'rear' };
+  }
+  if (/\b(video\s+camera|record\s+video\s+camera|camera\s+video)\b/.test(low)) {
+    return { kind: 'cameraLaunch', mode: 'video' };
+  }
+  const copyMatch = clean.match(/^(?:copy\s+(?:text|this)?|clipboard\s+(?:me|mein)\s+copy(?:\s+karo)?)\s*[:\-]?\s+(.+)$/i);
+  if (copyMatch && copyMatch[1].trim()) {
+    return { kind: 'copyText', text: cleanText(copyMatch[1]) };
   }
 
   // 0a-p2. JARVIS ULTRA Phase 2: DND, Timers, Power Menu, Extended System Settings, Calls & SMS.
@@ -969,13 +1053,25 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
       | 'battery'
       | 'apps'
       | 'accessibility'
+      | 'accessibilityShortcut'
       | 'location'
+      | 'nfc'
+      | 'privacy'
+      | 'downloads'
+      | 'appPermissions'
+      | 'mediaControls'
       | 'developer',
     ]
   > = [
     [/\bhotspot\b/i, 'hotspot'],
     [/\bstorage\s+(?:settings?|kholo|open|dikhao)\b/i, 'storage'],
     [/\bbattery\s+(?:usage|settings?|stats)\b/i, 'battery'],
+    [/\bnfc\s*(?:settings?|kholo|open|panel)?\b/i, 'nfc'],
+    [/\bprivacy\s+(?:dashboard|settings?|kholo|open)\b/i, 'privacy'],
+    [/\b(?:downloads?\s+(?:kholo|open|folder|dikhao)|open\s+downloads?)\b/i, 'downloads'],
+    [/\bapp\s+permissions?\b|\bpermission\s+settings?\b/i, 'appPermissions'],
+    [/\baccessibility\s+shortcut\b/i, 'accessibilityShortcut'],
+    [/\bmedia\s+controls?\s+settings?\b/i, 'mediaControls'],
     [/\bdeveloper\s+(?:options?|settings?)\b/i, 'developer'],
     [/\blocation\s+settings?\b/i, 'location'],
     [/\baccessibility\s+settings?\b/i, 'accessibility'],
@@ -1083,29 +1179,69 @@ export function parseCommand(raw: string, opts: ParseOptions = {}): Intent {
     return { kind: 'whatsapp', to: cleanText(sendMsgDraftMatch[1]), message: '', send: false };
   }
 
-  // 0a3. Native hardware controls: volume, media, wifi/bluetooth/display/sound, alarm.
+  // 0a3. Native hardware controls: volume, ringer, media, wifi/bluetooth/brightness, alarm.
+  if (/\b(ringer|ring\s*mode|silent\s+mode|vibrate\s+mode|normal\s+mode|phone\s+silent|phone\s+vibrate)\b/.test(low)) {
+    if (/\bsilent\b/.test(low)) return { kind: 'deviceControl', action: 'set_ringer_mode', mode: 'silent' };
+    if (/\bvibrate\b/.test(low)) return { kind: 'deviceControl', action: 'set_ringer_mode', mode: 'vibrate' };
+    if (/\bnormal|ring\b/.test(low)) return { kind: 'deviceControl', action: 'set_ringer_mode', mode: 'normal' };
+  }
   if (/\b(volume|awaaz|awaz|sound)\b/.test(low)) {
+    const pctMatch = low.match(/(\d{1,3})\s*%?/);
+    if (pctMatch) {
+      const value = Math.max(0, Math.min(100, parseInt(pctMatch[1], 10)));
+      if (/\balarm\b/.test(low)) return { kind: 'deviceControl', action: 'alarm_volume_set', value };
+      if (/\bring(?:tone|er)?\b/.test(low)) return { kind: 'deviceControl', action: 'ring_volume_set', value };
+      return { kind: 'deviceControl', action: 'volume_set', value };
+    }
     if (/\b(mute|band|chup|silent)\b/.test(low)) return { kind: 'deviceControl', action: 'mute' };
     if (/\b(unmute|chalu)\b/.test(low)) return { kind: 'deviceControl', action: 'unmute' };
-    if (/\b(kam|down|lower|slow|ghata|ghatao)\b/.test(low)) return { kind: 'deviceControl', action: 'volume_down' };
+    if (/\b(kam|down|lower|slow|ghata|ghatao|decrease)\b/.test(low)) return { kind: 'deviceControl', action: 'volume_down' };
     if (/\b(badha|badhao|up|high|zyada|jyada|tez|louder|increase)\b/.test(low)) return { kind: 'deviceControl', action: 'volume_up' };
+  }
+  if (/\b(kaunsa|konsa|which|current|currently\s+playing)\b/.test(low) && /\b(gaana|gana|song|music|track)\b/.test(low)) {
+    return { kind: 'mediaNowPlaying' };
+  }
+  if (/\b(music|song|gaana|gana)\s+(stop|band|roko)\b|\b(stop\s+music|gaana\s+roko)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_stop' };
+  }
+  if (/\b(music|song|gaana|gana)\s+pause\b|\bpause\s+(music|song|gaana)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_pause' };
+  }
+  if (/\b(music|song|gaana|gana)\s+resume\b|\bresume\s+(music|song|gaana)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_resume' };
+  }
+  if (/\b(seek\s+forward|aage\s+badhao|10\s*sec(?:onds?)?\s+aage|fast\s+forward)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_seek_forward' };
+  }
+  if (/\b(seek\s+back(?:ward)?|peeche\s+karo\s+song|10\s*sec(?:onds?)?\s+peeche|rewind)\b/.test(low)) {
+    return { kind: 'deviceControl', action: 'media_seek_backward' };
   }
   if (/\b(pause|resume|play\/pause)\b/.test(low) && !/(gaana|song|music|youtube)/.test(low)) {
     return { kind: 'deviceControl', action: 'media_play_pause' };
   }
-  if (/\b(next\s+(song|track|gaana)|agla\s+gaana)\b/.test(low)) {
+  if (/\b(next\s+(song|track|gaana|gana)|agla\s+(?:gaana|gana)|gaana\s+badlo|gana\s+badlo)\b/.test(low)) {
     return { kind: 'deviceControl', action: 'media_next' };
   }
-  if (/\b(prev(?:ious)?\s+(song|track|gaana)|pichhla\s+gaana)\b/.test(low)) {
+  if (/\b(prev(?:ious)?\s+(song|track|gaana|gana)|pichhla\s+(?:gaana|gana)|pichla\s+(?:gaana|gana))\b/.test(low)) {
     return { kind: 'deviceControl', action: 'media_prev' };
   }
-  if (/\b(wi-?fi|hotspot)\b/.test(low) && /(settings?|on|off|kholo|open|band|chalu)/.test(low)) {
+  if (/\b(wi-?fi|hotspot)\b/.test(low) && /(settings?|on|off|kholo|open|band|chalu|panel)/.test(low)) {
     return { kind: 'deviceControl', action: 'wifi_settings' };
   }
-  if (/\bbluetooth\b/.test(low) && /(settings?|on|off|kholo|open|band|chalu)/.test(low)) {
+  if (/\bbluetooth\b/.test(low) && /(settings?|on|off|kholo|open|band|chalu|panel)/.test(low)) {
     return { kind: 'deviceControl', action: 'bluetooth_settings' };
   }
   if (/\bbrightness\b/.test(low)) {
+    const bPct = low.match(/(\d{1,3})\s*%?/);
+    if (bPct) {
+      return { kind: 'deviceControl', action: 'set_brightness', value: Math.max(5, Math.min(100, parseInt(bPct[1], 10))) };
+    }
+    if (/\b(badha|badhao|up|high|zyada|jyada|increase|full)\b/.test(low)) {
+      return { kind: 'deviceControl', action: 'brightness_up' };
+    }
+    if (/\b(kam|down|low|lower|decrease|ghata|ghatao)\b/.test(low)) {
+      return { kind: 'deviceControl', action: 'brightness_down' };
+    }
     return { kind: 'deviceControl', action: 'display_settings' };
   }
   const alarmMatch = low.match(/\b(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*(am|pm|baje)?\s*(?:ka\s+|par\s+)?alarm\b/)

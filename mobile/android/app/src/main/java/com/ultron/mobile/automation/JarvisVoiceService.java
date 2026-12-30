@@ -521,6 +521,30 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         if (inst != null) inst.enterSleepMode();
     }
 
+    /**
+     * Reuse the existing on-device TextToSpeech engine for offline device event
+     * announcements (charger, battery low/full, headset, Bluetooth). Returns true
+     * only when the running service accepted the utterance.
+     */
+    public static boolean speakEvent(Context ctx, String text) {
+        JarvisVoiceService inst = instance;
+        if (inst == null || text == null || text.trim().isEmpty()) return false;
+        if (!inst.nativeTtsReady || inst.nativeTts == null || inst.stopped) return false;
+        final String clean = text.trim();
+        inst.handler.post(() -> {
+            if (inst.nativeTts == null || !inst.nativeTtsReady) return;
+            try {
+                Bundle params = new Bundle();
+                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                inst.nativeTts.speak(clean, TextToSpeech.QUEUE_ADD, params, "ultron-evt-" + System.currentTimeMillis());
+            } catch (Exception ignored) {
+            }
+        });
+        return true;
+    }
+
+    private DeviceEventReceiver deviceEventReceiver;
+
     /** Quiet sleep mode: pauses listener, cancels watchdog restart, releases all WakeLocks. */
     private void enterSleepMode() {
         handler.post(() -> {
@@ -591,6 +615,16 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         super.onCreate();
         instance = this;
         initNativeTts();
+        try {
+            deviceEventReceiver = new DeviceEventReceiver();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(deviceEventReceiver, DeviceEventReceiver.buildDynamicFilter(), Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(deviceEventReceiver, DeviceEventReceiver.buildDynamicFilter());
+            }
+        } catch (Exception ignored) {
+            deviceEventReceiver = null;
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Jarvis voice", NotificationManager.IMPORTANCE_LOW);
@@ -1799,6 +1833,13 @@ public class JarvisVoiceService extends Service implements RecognitionListener, 
         stopped = true;
         running = false;
         if (instance == this) instance = null;
+        if (deviceEventReceiver != null) {
+            try {
+                unregisterReceiver(deviceEventReceiver);
+            } catch (Exception ignored) {
+            }
+            deviceEventReceiver = null;
+        }
         restoreBeepStreams();
         handler.removeCallbacksAndMessages(null);
         stopBargeInMonitor();

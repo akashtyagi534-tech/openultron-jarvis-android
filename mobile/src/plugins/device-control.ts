@@ -1,9 +1,11 @@
-import { registerPlugin } from '@capacitor/core';
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export type DeviceTelemetry = {
   battery: {
     pct: number | null;
     charging: boolean;
+    plugged?: 'ac' | 'usb' | 'wireless' | 'none';
+    status?: 'charging' | 'full' | 'not_charging' | 'discharging' | 'unknown';
     tempC: number;
     voltageMv: number;
     health: string;
@@ -45,16 +47,58 @@ export type DeviceTelemetry = {
   audio: {
     music: number;
     musicMax: number;
+    musicPct?: number;
     ring: number;
     ringMax: number;
     alarm: number;
     alarmMax: number;
+    ringerMode?: 'normal' | 'vibrate' | 'silent';
+  };
+  capabilities?: {
+    hasFlashlight: boolean;
+    canWriteSettings: boolean;
+    dndGranted: boolean;
+    notificationAccess: boolean;
+    accessibilityEnabled: boolean;
+    bluetoothConnectGranted: boolean;
   };
   device: {
     model: string;
     androidVersion: string;
     sdk: number;
   };
+};
+
+export type EventAnnouncementConfig = {
+  chargerConnected: boolean;
+  chargerDisconnected: boolean;
+  batteryLow: boolean;
+  batteryFull: boolean;
+  headset: boolean;
+  bluetooth: boolean;
+  notifications: boolean;
+  ownerName: string;
+};
+
+export type NativeDeviceEvent = {
+  type:
+    | 'charger_connected'
+    | 'charger_disconnected'
+    | 'battery_low'
+    | 'battery_critical'
+    | 'battery_full'
+    | 'headset_connected'
+    | 'headset_disconnected'
+    | 'bluetooth_connected'
+    | 'bluetooth_disconnected'
+    | 'test';
+  message: string;
+  timestamp: number;
+  charging: boolean;
+  source: string;
+  batteryPct?: number;
+  deviceName?: string;
+  spokenNatively?: boolean;
 };
 
 export type SystemSettingsTarget =
@@ -69,7 +113,13 @@ export type SystemSettingsTarget =
   | 'battery'
   | 'apps'
   | 'accessibility'
+  | 'accessibilityShortcut'
   | 'location'
+  | 'nfc'
+  | 'privacy'
+  | 'downloads'
+  | 'appPermissions'
+  | 'mediaControls'
   | 'developer'
   | 'appInfo'
   | 'autoStart';
@@ -100,6 +150,11 @@ export interface DeviceControlPlugin {
   powerDialog(): Promise<{ ok: boolean }>;
   listInstalledApps(options?: { includeSystem?: boolean }): Promise<{ apps: InstalledAppSummary[]; total: number }>;
   getAppPermissions(options: { pkg: string }): Promise<AppPermissionsDetail>;
+  getEventAnnouncementConfig?(): Promise<EventAnnouncementConfig>;
+  setEventAnnouncementConfig?(options: Partial<EventAnnouncementConfig>): Promise<EventAnnouncementConfig>;
+  consumePendingDeviceEvents?(): Promise<{ events: NativeDeviceEvent[] }>;
+  testEventAnnouncement?(): Promise<{ ok: boolean }>;
+  addListener?(event: 'deviceEvent', cb: (ev: NativeDeviceEvent) => void): Promise<PluginListenerHandle>;
 }
 
 export const DeviceControl = registerPlugin<DeviceControlPlugin>('DeviceControl');

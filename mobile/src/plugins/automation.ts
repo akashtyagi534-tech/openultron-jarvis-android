@@ -249,7 +249,7 @@ export interface UltronAutomationPlugin {
   typeText(options: { text: string }): Promise<void>;
   /** Focus the active app's input field (or tap Search icon first) and set text via AccessibilityService. */
   searchOrType(options: { text: string }): Promise<{ ok?: boolean; via?: 'set_text' | 'paste' } | void>;
-  press(options: { action: 'back' | 'home' | 'recents' | 'power' | 'lock' }): Promise<void>;
+  press(options: { action: 'back' | 'home' | 'recents' | 'notifications' | 'quickSettings' | 'screenshot' | 'power' | 'lock' }): Promise<void>;
   /** Toggle Android FLAG_KEEP_SCREEN_ON on MainActivity (persisted in SharedPreferences). */
   setKeepScreenOn?(options: { on: boolean }): Promise<{ ok: boolean; on: boolean }>;
   getKeepScreenOn?(): Promise<{ on: boolean }>;
@@ -353,22 +353,55 @@ export interface UltronAutomationPlugin {
       | 'volume_up'
       | 'volume_down'
       | 'volume_set'
+      | 'alarm_volume_set'
+      | 'ring_volume_set'
+      | 'set_ringer_mode'
       | 'mute'
       | 'unmute'
       | 'media_play_pause'
+      | 'media_play'
+      | 'media_pause'
+      | 'media_resume'
+      | 'media_stop'
       | 'media_next'
       | 'media_prev'
+      | 'media_seek_forward'
+      | 'media_seek_backward'
+      | 'media_now_playing'
+      | 'has_flashlight'
+      | 'torch_toggle'
+      | 'brightness_up'
+      | 'brightness_down'
       | 'set_brightness'
+      | 'open_camera_front'
+      | 'open_camera_rear'
+      | 'open_camera_video'
+      | 'copy_text'
       | 'wifi_settings'
       | 'bluetooth_settings'
       | 'display_settings'
       | 'sound_settings'
       | 'set_alarm';
     value?: number;
+    mode?: 'normal' | 'vibrate' | 'silent';
     hour?: number;
     minute?: number;
     label?: string;
-  }): Promise<{ ok?: boolean; action?: string; openedSettings?: boolean }>;
+    on?: boolean;
+  }): Promise<{
+    ok?: boolean;
+    action?: string;
+    openedSettings?: boolean;
+    hasFlashlight?: boolean;
+    on?: boolean;
+    brightnessPct?: number;
+    playing?: boolean;
+    title?: string;
+    artist?: string;
+    app?: string;
+    needsNotificationAccess?: boolean;
+    reason?: string;
+  }>;
   openAppByName(options: { name: string }): Promise<{ app: string; pkg: string }>;
   prepareReelUpload(options: { app: 'instagram' | 'youtube'; caption: string; videoPath?: string }): Promise<{ staged: boolean; note?: string }>;
 

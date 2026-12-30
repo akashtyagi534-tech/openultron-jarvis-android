@@ -152,6 +152,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- Offline battery & charging event announcements (respects user toggles, no polling). -->
+        <receiver
+            android:name=".automation.DeviceEventReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Standard user-confirmed PackageInstaller.Session callback receiver for in-app updates. -->
         <receiver
             android:name=".ApkInstallResultReceiver"
@@ -172,6 +182,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- JARVIS ULTRA Phase 2 (Option B — personal sideload APK, runtime consent +
          Sentinel confirmation gate before placing calls or sending SMS). -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />

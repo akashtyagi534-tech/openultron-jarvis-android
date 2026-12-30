@@ -38,6 +38,7 @@ import { PortalDeviceControlCard } from './PortalDeviceControlCard';
 import { RemoteBridgeCard } from './RemoteBridgeCard';
 import { SkillStoreCard } from './SkillStoreCard';
 import { VoiceSettingsCard } from './VoiceSettingsCard';
+import { OfflineJarvisCard } from './OfflineJarvisCard';
 import { AiControlCard } from './AiControlCard';
 import { UltraFeatureHub } from './UltraFeatureHub';
 import { openGitHubRepoDialog } from './GitHubRepoRegistryDialog';
@@ -177,6 +178,7 @@ export function MobileExtras(p: MobileExtrasProps = {}) {
       <style>{CSS}</style>
       <AlwaysReadyPermissionsCard hideWhenReady />
       <VoiceSettingsCard />
+      <OfflineJarvisCard />
       <SkillStoreCard />
       <RemoteBridgeCard />
       <UpdatePanel />

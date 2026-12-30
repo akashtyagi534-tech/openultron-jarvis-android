@@ -3,8 +3,10 @@ package com.ultron.mobile.automation;
 import android.Manifest;
 import android.accessibilityservice.AccessibilityService;
 import android.app.ActivityManager;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -13,6 +15,10 @@ import android.content.pm.ResolveInfo;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
@@ -1113,6 +1119,16 @@ public class UltronAutomationPlugin extends Plugin {
             action = AccessibilityService.GLOBAL_ACTION_HOME;
         } else if ("recents".equals(kind)) {
             action = AccessibilityService.GLOBAL_ACTION_RECENTS;
+        } else if ("notifications".equals(kind)) {
+            action = AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS;
+        } else if ("quickSettings".equals(kind)) {
+            action = AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS;
+        } else if ("screenshot".equals(kind)) {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+                call.reject("Android 9+ required for screenshot action.");
+                return;
+            }
+            action = AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT;
         } else if ("power".equals(kind)) {
             action = AccessibilityService.GLOBAL_ACTION_POWER_DIALOG;
         } else if ("lock".equals(kind)) {
@@ -1912,8 +1928,59 @@ public class UltronAutomationPlugin extends Plugin {
                     }
                     break;
                 }
+                case "alarm_volume_set": {
+                    int pct = Math.max(0, Math.min(100, call.getInt("value", 70)));
+                    if (am != null) {
+                        int max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+                        am.setStreamVolume(AudioManager.STREAM_ALARM, Math.round(max * pct / 100f), AudioManager.FLAG_SHOW_UI);
+                    }
+                    break;
+                }
+                case "ring_volume_set": {
+                    int pct = Math.max(0, Math.min(100, call.getInt("value", 60)));
+                    if (am != null) {
+                        int max = am.getStreamMaxVolume(AudioManager.STREAM_RING);
+                        am.setStreamVolume(AudioManager.STREAM_RING, Math.round(max * pct / 100f), AudioManager.FLAG_SHOW_UI);
+                    }
+                    break;
+                }
+                case "set_ringer_mode": {
+                    String mode = call.getString("mode", "normal").trim().toLowerCase();
+                    if (am == null) {
+                        call.reject("AudioManager unavailable.");
+                        return;
+                    }
+                    if ("silent".equals(mode)) {
+                        NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null && !nm.isNotificationPolicyAccessGranted()) {
+                            getContext().startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            JSObject r = new JSObject();
+                            r.put("ok", false);
+                            r.put("openedSettings", true);
+                            r.put("reason", "DND Access permission required for silent mode.");
+                            call.resolve(r);
+                            return;
+                        }
+                        am.setRingerMode(AudioManager.RINGER_MODE_SILENT);
+                    } else if ("vibrate".equals(mode)) {
+                        am.setRingerMode(AudioManager.RINGER_MODE_VIBRATE);
+                    } else {
+                        am.setRingerMode(AudioManager.RINGER_MODE_NORMAL);
+                    }
+                    break;
+                }
                 case "media_play_pause":
                     dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                    break;
+                case "media_play":
+                case "media_resume":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                    break;
+                case "media_pause":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PAUSE);
+                    break;
+                case "media_stop":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_STOP);
                     break;
                 case "media_next":
                     dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT);
@@ -1921,6 +1988,86 @@ public class UltronAutomationPlugin extends Plugin {
                 case "media_prev":
                     dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS);
                     break;
+                case "media_seek_forward":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD);
+                    break;
+                case "media_seek_backward":
+                    dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_REWIND);
+                    break;
+                case "media_now_playing": {
+                    JSObject np = queryNowPlaying(getContext());
+                    call.resolve(np);
+                    return;
+                }
+                case "has_flashlight": {
+                    boolean has = hasFlashlightAvailable(getContext());
+                    JSObject r = new JSObject();
+                    r.put("ok", true);
+                    r.put("hasFlashlight", has);
+                    r.put("on", torchState);
+                    call.resolve(r);
+                    return;
+                }
+                case "torch_toggle": {
+                    setTorch(call);
+                    return;
+                }
+                case "brightness_up":
+                case "brightness_down": {
+                    int delta = "brightness_up".equals(action) ? 15 : -15;
+                    if (Settings.System.canWrite(getContext())) {
+                        int raw = 128;
+                        try {
+                            raw = Settings.System.getInt(getContext().getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
+                        } catch (Exception ignored) {
+                        }
+                        int pct = Math.max(5, Math.min(100, Math.round(raw * 100f / 255f) + delta));
+                        Settings.System.putInt(getContext().getContentResolver(),
+                                Settings.System.SCREEN_BRIGHTNESS, Math.round(pct * 2.55f));
+                        JSObject r = new JSObject();
+                        r.put("ok", true);
+                        r.put("action", action);
+                        r.put("brightnessPct", pct);
+                        call.resolve(r);
+                        return;
+                    } else {
+                        Intent disp = new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(disp);
+                        JSObject r = new JSObject();
+                        r.put("ok", true);
+                        r.put("openedSettings", true);
+                        call.resolve(r);
+                        return;
+                    }
+                }
+                case "open_camera_front":
+                case "open_camera_rear":
+                case "open_camera_video": {
+                    Intent cam = "open_camera_video".equals(action)
+                            ? new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA)
+                            : new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+                    if ("open_camera_front".equals(action)) {
+                        cam.putExtra("android.intent.extras.CAMERA_FACING", 1);
+                        cam.putExtra("android.intent.extras.LENS_FACING_FRONT", 1);
+                        cam.putExtra("android.intent.extra.USE_FRONT_CAMERA", true);
+                    } else if ("open_camera_rear".equals(action)) {
+                        cam.putExtra("android.intent.extras.CAMERA_FACING", 0);
+                        cam.putExtra("android.intent.extra.USE_FRONT_CAMERA", false);
+                    }
+                    cam.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(cam);
+                    break;
+                }
+                case "copy_text": {
+                    String clip = call.getString("label", "");
+                    ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm == null) {
+                        call.reject("Clipboard unavailable.");
+                        return;
+                    }
+                    cm.setPrimaryClip(ClipData.newPlainText("Jarvis", clip));
+                    break;
+                }
                 case "set_brightness": {
                     int pct = Math.max(5, Math.min(100, call.getInt("value", 50)));
                     if (Settings.System.canWrite(getContext())) {
@@ -1978,6 +2125,73 @@ public class UltronAutomationPlugin extends Plugin {
         if (am == null) return;
         am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
         am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+    }
+
+    private static boolean hasFlashlightAvailable(Context ctx) {
+        try {
+            CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+            if (cm == null) return false;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                Boolean hasFlash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                Integer lens = cc.get(CameraCharacteristics.LENS_FACING);
+                if (Boolean.TRUE.equals(hasFlash)
+                        && (lens == null || lens == CameraCharacteristics.LENS_FACING_BACK)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static JSObject queryNowPlaying(Context ctx) {
+        JSObject ret = new JSObject();
+        if (!UltronNotificationListener.isConnected()) {
+            ret.put("ok", false);
+            ret.put("needsNotificationAccess", true);
+            ret.put("reason", "Notification Access ON nahi hai — active media metadata padhne ke liye allow karo.");
+            return ret;
+        }
+        try {
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) {
+                ret.put("ok", false);
+                ret.put("reason", "MediaSessionManager unavailable.");
+                return ret;
+            }
+            ComponentName cn = new ComponentName(ctx, UltronNotificationListener.class);
+            java.util.List<MediaController> controllers = msm.getActiveSessions(cn);
+            if (controllers == null || controllers.isEmpty()) {
+                ret.put("ok", true);
+                ret.put("playing", false);
+                ret.put("title", "");
+                ret.put("artist", "");
+                ret.put("app", "");
+                return ret;
+            }
+            MediaController picked = controllers.get(0);
+            for (MediaController mc : controllers) {
+                PlaybackState st = mc.getPlaybackState();
+                if (st != null && st.getState() == PlaybackState.STATE_PLAYING) {
+                    picked = mc;
+                    break;
+                }
+            }
+            MediaMetadata meta = picked.getMetadata();
+            PlaybackState st = picked.getPlaybackState();
+            boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+            ret.put("ok", true);
+            ret.put("playing", playing);
+            ret.put("app", picked.getPackageName() == null ? "" : picked.getPackageName());
+            ret.put("title", meta == null ? "" : String.valueOf(meta.getText(MediaMetadata.METADATA_KEY_TITLE) == null ? "" : meta.getText(MediaMetadata.METADATA_KEY_TITLE)));
+            ret.put("artist", meta == null ? "" : String.valueOf(meta.getText(MediaMetadata.METADATA_KEY_ARTIST) == null ? "" : meta.getText(MediaMetadata.METADATA_KEY_ARTIST)));
+            return ret;
+        } catch (Exception e) {
+            ret.put("ok", false);
+            ret.put("reason", e.getMessage() == null ? "Media query failed." : e.getMessage());
+            return ret;
+        }
     }
 
     /** Launch ANY installed app by fuzzy label match (requires QUERY_ALL_PACKAGES). */

@@ -72,6 +72,8 @@ import { checkCloudLink } from '../lib/linkStatus';
 import { LinkQr, PhoneLinkSettings, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { cloudNames, compactBrainReasons, forgetPcKeys, gemmaState, pcKeys, raceAnswers, routes as phoneRoutes, warmGemma, why } from '../lib/brain';
+import { DeviceControl, type NativeDeviceEvent } from '../plugins/device-control';
+import { buildHonestOfflineReply, isDeviceOnline, recordCommandExecution } from '../lib/offline/offlineEngine';
 import { PhoneVision } from '../components/PhoneVision';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
@@ -1466,6 +1468,18 @@ export function UltronPage() {
             .then((g) => g.state === 'ready')
             .catch(() => false);
       const brainExtra = { temperature: body.temperature, max_tokens: body.max_tokens };
+      if (!isSynced() && !isDeviceOnline()) {
+        const gemmaReady = await gemmaReadyP;
+        if (runId !== runIdRef.current) return;
+        if (!gemmaReady) {
+          const msg = buildHonestOfflineReply(text);
+          recordCommandExecution({ kind: 'chat', summary: msg, ok: false, error: 'offline' });
+          historyRef.current.pop();
+          say({ role: 'system', text: msg });
+          abortRef.current = null;
+          return resume();
+        }
+      }
       const cloudAlone = isSynced() ? [] : phoneRoutes(loadLink(), pcKeys(), messages, image, false, brainExtra);
       if (!isSynced() && !cloudAlone.length) {
         // No cloud key on the phone: only on-device Gemma can answer, so wait for it.
@@ -2085,11 +2099,28 @@ export function UltronPage() {
         setAccessibilityLive(!!o?.accessibility);
       });
     };
+    const handleDeviceEvent = (ev: NativeDeviceEvent) => {
+      if (!ev?.message) return;
+      say({ role: 'system', text: ev.message });
+      if (!ev.spokenNatively) {
+        void speakAsAgent(ev.message, getActiveAgentId(), jpRef.current.ttsLang).catch(() => undefined);
+      }
+    };
+    const drainDeviceEvents = () => {
+      void DeviceControl.consumePendingDeviceEvents?.()
+        .then((res) => {
+          for (const ev of res?.events ?? []) handleDeviceEvent(ev);
+        })
+        .catch(() => undefined);
+    };
     sync();
+    drainDeviceEvents();
     const onResume = () => {
       sync();
+      drainDeviceEvents();
       void voiceLoop.refresh().catch(() => undefined);
     };
+    const deviceEventSub = DeviceControl.addListener?.('deviceEvent', handleDeviceEvent);
     window.addEventListener('ultron:app-resume', onResume);
     document.addEventListener('visibilitychange', onResume);
     const onSleep = () => {
@@ -2112,6 +2143,7 @@ export function UltronPage() {
       window.removeEventListener('ultron:voice-sleep', onSleep);
       unbindWake();
       void stopSub.then((h) => h.remove()).catch(() => undefined);
+      void deviceEventSub?.then((h) => h.remove()).catch(() => undefined);
     };
   }, [say]);
 

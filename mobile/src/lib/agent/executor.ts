@@ -34,6 +34,7 @@ import { releaseJsWakeLock } from '../voice/screenPower';
 import { sanitizeAssistantName } from '../voice/fuzzy';
 import { formatMathResult } from '../offline/math';
 import { timeReply } from '../offline/time';
+import { buildHonestOfflineReply, isDeviceOnline, recordCommandExecution } from '../offline/offlineEngine';
 import {
   compressOfflineFile,
   deleteOfflineFile,
@@ -219,7 +220,13 @@ const SETTINGS_LABELS: Record<SystemSettingsTarget, string> = {
   battery: 'Battery Settings',
   apps: 'App Settings',
   accessibility: 'Accessibility Settings',
+  accessibilityShortcut: 'Accessibility Shortcut Settings',
   location: 'Location Settings',
+  nfc: 'NFC Settings',
+  privacy: 'Privacy Dashboard',
+  downloads: 'Downloads',
+  appPermissions: 'App Permissions',
+  mediaControls: 'Media & Sound Settings',
   developer: 'Developer Options',
   appInfo: 'App Info Settings',
   autoStart: 'AutoStart Settings',
@@ -321,14 +328,20 @@ export async function runIntent(intent: Intent, deps: AgentDeps = {}): Promise<A
     // Use the monotonic sequence (not timestamps) so a handler recording within
     // the same millisecond is still recognized as already recorded.
     const handlerAlreadyRecorded = getLastToolSeq() > beforeSeq;
+    const ok = !/(fail|nahi hua|nahi mila|nahi khul|nahi khula|nahi khuli|nahi paya|error|unknown app|offline hai|refused)/i.test(reply.text);
     if (!handlerAlreadyRecorded) {
-      const ok = !/(fail|nahi hua|nahi mila|nahi khul|nahi khula|nahi khuli|nahi paya|error|unknown app)/i.test(reply.text);
       recordLastToolEvent({
         action: intent.kind,
         ok,
         summary: reply.text,
       });
     }
+    recordCommandExecution({
+      kind: intent.kind,
+      summary: reply.text,
+      ok,
+      ...(ok ? {} : { error: reply.text }),
+    });
     // Force re-read active agent from localStorage after the command,
     // so the voice loop and UI immediately reflect the switch.
     const currentActive = getActiveAgentId();
@@ -1109,23 +1122,171 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
         return { text: `Torch toggle nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
       }
     }
+    case 'torchToggle': {
+      if (!isSkillEnabled('torch')) {
+        return { text: 'Torch skill off hai. Skills & Routines me enable karo.', agent: activeAgent };
+      }
+      const owner = loadExtendedPrefs().ownerTitle || 'Boss';
+      try {
+        const res = await UltronAutomation.setTorch({});
+        return {
+          text: res.on ? `Torch on kar diya ${owner}.` : `Torch band kar diya ${owner}.`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Torch toggle nahi hua: ${short(errMsg(e), 160)}`, agent: activeAgent };
+      }
+    }
+    case 'flashlightStatus': {
+      try {
+        const res = await UltronAutomation.deviceControl({ action: 'has_flashlight' });
+        return {
+          text: res.hasFlashlight
+            ? `Flashlight available hai (abhi ${res.on ? 'ON' : 'OFF'} hai).`
+            : 'Is phone me back flashlight available nahi hai.',
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Flashlight check fail: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'batteryStatus': {
+      try {
+        const tel = await DeviceControl.getTelemetry();
+        const b = tel.battery;
+        const pct = b.pct == null ? 'unknown' : `${b.pct}%`;
+        const src = b.plugged && b.plugged !== 'none' ? ` (${b.plugged.toUpperCase()})` : '';
+        const state = b.charging ? `charging par hai${src}` : 'charging par nahi hai';
+        const extra = [
+          b.tempC ? `${b.tempC}°C` : '',
+          b.health && b.health !== 'Unknown' ? `health ${b.health}` : '',
+        ].filter(Boolean).join(', ');
+        return {
+          text: `Battery ${pct} hai aur phone ${state}${extra ? ` · ${extra}` : ''}.`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Battery status read nahi hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'storageStatus': {
+      try {
+        const tel = await DeviceControl.getTelemetry();
+        const s = tel.storage;
+        const freeGb = (s.freeBytes / (1024 * 1024 * 1024)).toFixed(1);
+        const totalGb = (s.totalBytes / (1024 * 1024 * 1024)).toFixed(1);
+        return {
+          text: `Storage ${s.pct}% used hai — ${freeGb} GB free (${totalGb} GB total).`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Storage check fail: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'cameraLaunch': {
+      try {
+        const action =
+          intent.mode === 'front'
+            ? 'open_camera_front'
+            : intent.mode === 'video'
+              ? 'open_camera_video'
+              : 'open_camera_rear';
+        await UltronAutomation.deviceControl({ action });
+        const label = intent.mode === 'front' ? 'Front camera' : intent.mode === 'video' ? 'Video camera' : 'Rear camera';
+        return { text: `${label} khol diya. Capture/record ke liye khud tap karo.`, agent: activeAgent };
+      } catch (e) {
+        return { text: `Camera open nahi hua: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'mediaNowPlaying': {
+      try {
+        const np = await UltronAutomation.deviceControl({ action: 'media_now_playing' });
+        if (np.needsNotificationAccess) {
+          return { text: 'Active media metadata ke liye Notification Access ON karo.', agent: activeAgent };
+        }
+        if (!np.ok) {
+          return { text: `Media info fail: ${short(np.reason || 'unavailable', 140)}`, agent: activeAgent };
+        }
+        if (!np.title && !np.artist) {
+          return { text: 'Abhi koi active media track nahi mil raha.', agent: activeAgent };
+        }
+        return {
+          text: `${np.playing ? 'Chal raha hai' : 'Paused hai'}: ${np.title || 'Unknown track'}${np.artist ? ` — ${np.artist}` : ''}.`,
+          agent: activeAgent,
+        };
+      } catch (e) {
+        return { text: `Media info fail: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'scrollDir': {
+      try {
+        if (intent.direction === 'left') await UltronAutomation.scrollLeft?.();
+        else await UltronAutomation.scrollRight?.();
+        return { text: `${intent.direction === 'left' ? 'Left' : 'Right'} scroll kar diya.`, agent: activeAgent };
+      } catch (e) {
+        return { text: `Scroll fail: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'navExtended': {
+      try {
+        await UltronAutomation.press({ action: intent.action });
+        const label =
+          intent.action === 'recents'
+            ? 'Recent apps'
+            : intent.action === 'notifications'
+              ? 'Notification panel'
+              : intent.action === 'quickSettings'
+                ? 'Quick settings'
+                : 'Screenshot';
+        return { text: `${label} action execute ho gaya.`, agent: activeAgent };
+      } catch (e) {
+        return { text: `Navigation fail (Accessibility ON hai?): ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
+    case 'copyText': {
+      try {
+        await UltronAutomation.deviceControl({ action: 'copy_text', label: intent.text });
+        return { text: `Clipboard me copy kar diya: "${short(intent.text, 60)}".`, agent: activeAgent };
+      } catch (e) {
+        return { text: `Copy fail: ${short(errMsg(e), 140)}`, agent: activeAgent };
+      }
+    }
     case 'deviceControl': {
       if (!isSkillEnabled(intent.action === 'set_alarm' ? 'reminder' : 'torch')) {
         return { text: 'Ye hardware skill off hai. Skills & Routines me on karo.', agent: activeAgent };
       }
       const owner = loadExtendedPrefs().ownerTitle || 'Boss';
       try {
-        await UltronAutomation.deviceControl({
+        const res = await UltronAutomation.deviceControl({
           action: intent.action,
+          value: intent.value,
+          mode: intent.mode,
           hour: intent.hour,
           minute: intent.minute,
           label: intent.label,
         });
+        if (res?.openedSettings) {
+          return {
+            text: res.reason
+              ? `${res.reason} Settings khol diya hai.`
+              : `Direct change restricted tha — Settings khol diya ${owner}.`,
+            agent: activeAgent,
+          };
+        }
         if (intent.action === 'set_alarm') {
           return {
             text: `Alarm set kar diya ${owner}: ${formatRoutineTime(intent.hour ?? 7, intent.minute ?? 0)}.`,
             agent: activeAgent,
           };
+        }
+        if (typeof res?.brightnessPct === 'number') {
+          return { text: `Brightness ${res.brightnessPct}% kar diya ${owner}.`, agent: activeAgent };
+        }
+        if (intent.action === 'set_ringer_mode' && intent.mode) {
+          return { text: `Ringer mode ${intent.mode.toUpperCase()} kar diya ${owner}.`, agent: activeAgent };
+        }
+        if (typeof intent.value === 'number' && /(volume|brightness)/.test(intent.action)) {
+          return { text: `${intent.action.replace(/_/g, ' ')} → ${intent.value}% (${owner}).`, agent: activeAgent };
         }
         return { text: `Ho gaya ${owner}: ${intent.action.replace(/_/g, ' ')}.`, agent: activeAgent };
       } catch (e) {
@@ -1609,6 +1770,9 @@ async function runIntentInner(intent: Intent, deps: AgentDeps = {}): Promise<Age
       return { text: rep.hindi, agent: activeAgent };
     }
     case 'search': {
+      if (!isDeviceOnline()) {
+        return { text: buildHonestOfflineReply(intent.query), agent: activeAgent };
+      }
       const aname = loadJarvisSettings().assistantName;
       const ans = await askWithMemory(
         `Search these for: ${intent.query}. Gar latest info pata ho to batao, warna clearly bolo ki live search nahi hua. Hindi me chhota jawab.`,

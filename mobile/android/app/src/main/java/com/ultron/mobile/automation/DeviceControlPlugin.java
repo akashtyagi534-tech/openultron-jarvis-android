@@ -1,5 +1,6 @@
 package com.ultron.mobile.automation;
 
+import android.Manifest;
 import android.accessibilityservice.AccessibilityService;
 import android.app.ActivityManager;
 import android.app.NotificationManager;
@@ -10,6 +11,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -23,12 +26,17 @@ import android.os.StatFs;
 import android.provider.AlarmClock;
 import android.provider.Settings;
 
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
@@ -55,9 +63,41 @@ public class DeviceControlPlugin extends Plugin {
     private long lastRxBytes = -1L;
     private long lastTxBytes = -1L;
     private long lastSampleMs = 0L;
+    private DeviceEventReceiver pluginEventReceiver;
+
+    @Override
+    public void load() {
+        super.load();
+        DeviceEventReceiver.setLiveListener(event -> {
+            try {
+                JSObject payload = JSObject.fromJSONObject(event);
+                notifyListeners("deviceEvent", payload, true);
+            } catch (Exception ignored) {
+            }
+        });
+        try {
+            pluginEventReceiver = new DeviceEventReceiver();
+            Context ctx = getContext();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(pluginEventReceiver, DeviceEventReceiver.buildDynamicFilter(), Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                ctx.registerReceiver(pluginEventReceiver, DeviceEventReceiver.buildDynamicFilter());
+            }
+        } catch (Exception ignored) {
+            pluginEventReceiver = null;
+        }
+    }
 
     @Override
     protected void handleOnDestroy() {
+        DeviceEventReceiver.setLiveListener(null);
+        if (pluginEventReceiver != null) {
+            try {
+                getContext().unregisterReceiver(pluginEventReceiver);
+            } catch (Exception ignored) {
+            }
+            pluginEventReceiver = null;
+        }
         worker.shutdownNow();
     }
 
@@ -81,8 +121,11 @@ public class DeviceControlPlugin extends Plugin {
                 int tempTenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
                 int voltageMv = bat.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
                 int health = bat.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
+                int plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
                 batObj.put("pct", pct >= 0 ? pct : JSONObjectNull());
                 batObj.put("charging", charging);
+                batObj.put("plugged", DeviceEventReceiver.pluggedLabel(plugged));
+                batObj.put("status", batteryStatusLabel(status));
                 batObj.put("tempC", Math.round(tempTenths) / 10.0);
                 batObj.put("voltageMv", voltageMv);
                 batObj.put("health", batteryHealthLabel(health));
@@ -200,14 +243,30 @@ public class DeviceControlPlugin extends Plugin {
             JSObject audioObj = new JSObject();
             AudioManager aud = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (aud != null) {
-                audioObj.put("music", aud.getStreamVolume(AudioManager.STREAM_MUSIC));
-                audioObj.put("musicMax", aud.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                int music = aud.getStreamVolume(AudioManager.STREAM_MUSIC);
+                int musicMax = aud.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                audioObj.put("music", music);
+                audioObj.put("musicMax", musicMax);
+                audioObj.put("musicPct", musicMax > 0 ? Math.round((music * 100f) / musicMax) : 0);
                 audioObj.put("ring", aud.getStreamVolume(AudioManager.STREAM_RING));
                 audioObj.put("ringMax", aud.getStreamMaxVolume(AudioManager.STREAM_RING));
                 audioObj.put("alarm", aud.getStreamVolume(AudioManager.STREAM_ALARM));
                 audioObj.put("alarmMax", aud.getStreamMaxVolume(AudioManager.STREAM_ALARM));
+                audioObj.put("ringerMode", ringerModeLabel(aud.getRingerMode()));
             }
             out.put("audio", audioObj);
+
+            // Live device capabilities (honest OS permission & hardware flags)
+            JSObject capObj = new JSObject();
+            capObj.put("hasFlashlight", hasBackFlashlight(ctx));
+            capObj.put("canWriteSettings", Settings.System.canWrite(ctx));
+            capObj.put("dndGranted", nm != null && nm.isNotificationPolicyAccessGranted());
+            capObj.put("notificationAccess", UltronNotificationListener.isConnected());
+            capObj.put("accessibilityEnabled", UltronAccessibilityService.get() != null);
+            capObj.put("bluetoothConnectGranted", Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                    || ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT)
+                    == PackageManager.PERMISSION_GRANTED);
+            out.put("capabilities", capObj);
 
             // Device info
             JSObject devObj = new JSObject();
@@ -313,8 +372,29 @@ public class DeviceControlPlugin extends Plugin {
                 case "accessibility":
                     i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
                     break;
+                case "accessibilityShortcut":
+                    i = new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS");
+                    break;
                 case "location":
                     i = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+                    break;
+                case "nfc":
+                    i = new Intent(Settings.ACTION_NFC_SETTINGS);
+                    break;
+                case "privacy":
+                    i = new Intent(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? Settings.ACTION_PRIVACY_SETTINGS
+                            : Settings.ACTION_SECURITY_SETTINGS);
+                    break;
+                case "downloads":
+                    i = new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS);
+                    break;
+                case "appPermissions":
+                    i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            .setData(Uri.parse("package:" + (pkg.isEmpty() ? getContext().getPackageName() : pkg)));
+                    break;
+                case "mediaControls":
+                    i = new Intent(Settings.ACTION_SOUND_SETTINGS);
                     break;
                 case "developer":
                     i = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
@@ -530,6 +610,98 @@ public class DeviceControlPlugin extends Plugin {
             case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: return "Over-voltage";
             case BatteryManager.BATTERY_HEALTH_COLD: return "Cold";
             default: return "Unknown";
+        }
+    }
+
+    @PluginMethod
+    public void getEventAnnouncementConfig(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(DeviceEventReceiver.getConfig(getContext())));
+        } catch (Exception e) {
+            call.reject("Config read failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void setEventAnnouncementConfig(PluginCall call) {
+        try {
+            JSONObject patch = new JSONObject();
+            String[] boolKeys = new String[]{
+                    "chargerConnected", "chargerDisconnected", "batteryLow",
+                    "batteryFull", "headset", "bluetooth", "notifications"
+            };
+            for (String k : boolKeys) {
+                Boolean v = call.getBoolean(k);
+                if (v != null) patch.put(k, v);
+            }
+            if (call.getData().has("ownerName")) {
+                patch.put("ownerName", call.getString("ownerName", "Akash"));
+            }
+            JSONObject updated = DeviceEventReceiver.updateConfig(getContext(), patch);
+            call.resolve(JSObject.fromJSONObject(updated));
+        } catch (Exception e) {
+            call.reject("Config update failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void consumePendingDeviceEvents(PluginCall call) {
+        try {
+            JSONArray raw = DeviceEventReceiver.consumePending();
+            JSArray out = new JSArray();
+            for (int i = 0; i < raw.length(); i++) {
+                JSONObject row = raw.optJSONObject(i);
+                if (row != null) out.put(JSObject.fromJSONObject(row));
+            }
+            JSObject ret = new JSObject();
+            ret.put("events", out);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Event queue read failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void testEventAnnouncement(PluginCall call) {
+        DeviceEventReceiver.emitTestEvent(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private static boolean hasBackFlashlight(Context ctx) {
+        try {
+            CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+            if (cm == null) return false;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                Boolean hasFlash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                Integer lens = cc.get(CameraCharacteristics.LENS_FACING);
+                if (Boolean.TRUE.equals(hasFlash)
+                        && (lens == null || lens == CameraCharacteristics.LENS_FACING_BACK)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static String batteryStatusLabel(int status) {
+        switch (status) {
+            case BatteryManager.BATTERY_STATUS_CHARGING: return "charging";
+            case BatteryManager.BATTERY_STATUS_FULL: return "full";
+            case BatteryManager.BATTERY_STATUS_NOT_CHARGING: return "not_charging";
+            case BatteryManager.BATTERY_STATUS_DISCHARGING: return "discharging";
+            default: return "unknown";
+        }
+    }
+
+    private static String ringerModeLabel(int mode) {
+        switch (mode) {
+            case AudioManager.RINGER_MODE_SILENT: return "silent";
+            case AudioManager.RINGER_MODE_VIBRATE: return "vibrate";
+            default: return "normal";
         }
     }
 

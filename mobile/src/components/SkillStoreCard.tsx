@@ -4,6 +4,7 @@ import {
   DEFAULT_SKILL_STORE_BRANCH,
   DEFAULT_SKILL_STORE_REPO,
   SKILL_STORE_CHANGED_EVENT,
+  SKILL_STORE_PRESETS,
   fetchSkillStoreIndex,
   installOrUpdateStoreSkill,
   listInstalledStoreSkills,
@@ -47,16 +48,18 @@ export function SkillStoreCard({ initialCatalog, initialInstalled }: SkillStoreC
     return () => window.removeEventListener(SKILL_STORE_CHANGED_EVENT, sync);
   }, []);
 
-  const refreshCatalog = async (autoCheck = true) => {
+  const refreshCatalog = async (autoCheck = true, override?: { repo: string; branch: string }) => {
     setBusy(true);
     setError('');
     setNotice('');
     try {
       const nextCfg = saveSkillStoreConfig({
-        repo: repoInput.trim() || DEFAULT_SKILL_STORE_REPO,
-        branch: branchInput.trim() || DEFAULT_SKILL_STORE_BRANCH,
+        repo: override?.repo ?? (repoInput.trim() || DEFAULT_SKILL_STORE_REPO),
+        branch: override?.branch ?? (branchInput.trim() || DEFAULT_SKILL_STORE_BRANCH),
       });
       setCfg(nextCfg);
+      setRepoInput(nextCfg.repo);
+      setBranchInput(nextCfg.branch);
       const index = await fetchSkillStoreIndex(nextCfg);
       setCatalog(index.skills);
       if (autoCheck && nextCfg.autoUpdate && listInstalledStoreSkills().length > 0) {
@@ -125,6 +128,23 @@ export function SkillStoreCard({ initialCatalog, initialInstalled }: SkillStoreC
       </p>
 
       <div className="mx-card" style={{ gap: 8, padding: 12 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }} role="group" aria-label="Skill catalog presets">
+          {SKILL_STORE_PRESETS.map((preset) => {
+            const active = repoInput.trim().toLowerCase() === preset.repo.toLowerCase();
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={active ? 'mx-primary' : 'mx-secondary'}
+                disabled={busy}
+                style={{ minHeight: 28, padding: '0 9px', fontSize: 10.5 }}
+                onClick={() => void refreshCatalog(true, { repo: preset.repo, branch: preset.branch })}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 6 }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11.5 }}>
             <span>GitHub Repo (owner/repo)</span>
@@ -245,7 +265,11 @@ export function SkillStoreCard({ initialCatalog, initialInstalled }: SkillStoreC
                   </div>
                   <p style={{ fontSize: 11, margin: 0 }}>{entry.description}</p>
                   <small style={{ fontSize: 10, opacity: 0.68 }}>
-                    v{entry.version} · {entry.type} · Updated {entry.updated || '—'}
+                    v{entry.version} · {entry.type}
+                    {entry.license ? ` · ${entry.license}` : ''}
+                    {entry.category ? ` · ${entry.category}` : ''}
+                    {entry.requirements.length ? ` · perms: ${entry.requirements.join(', ')}` : ' · offline'}
+                    {' · '}Updated {entry.updated || '—'}
                     {entry.sha256 ? ` · SHA ${entry.sha256.slice(0, 8)}…` : ''}
                   </small>
                 </li>
